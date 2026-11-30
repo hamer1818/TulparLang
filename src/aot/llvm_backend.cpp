@@ -17859,6 +17859,33 @@ static int expr_has_lambda(ASTNode_C *n) {
   return 0;
 }
 
+// Whether any node of the subtree (statements AND expressions, every child
+// slot) is an `await`. Used by native_abi_eligible: a promise cannot live in a
+// native i64 local, so a function that awaits must take the boxed ABI.
+static int subtree_has_await(ASTNode_C *n) {
+  if (!n) return 0;
+  if (n->type == AST_AWAIT) return 1;
+  // Ic ice fonksiyon/kapanis kendi govdesini kendi ABI karariyla uretir.
+  if (n->type == AST_FUNCTION_DECL || n->type == AST_LAMBDA) return 0;
+  ASTNode_C *kids[] = {n->left,        n->right,       n->body,
+                       n->receiver,    n->callee,      n->condition,
+                       n->then_branch, n->else_branch, n->init,
+                       n->increment,   n->iterable,    n->return_value,
+                       n->index,       n->try_block,   n->catch_block,
+                       n->finally_block, n->throw_expr};
+  for (ASTNode_C *k : kids)
+    if (subtree_has_await(k)) return 1;
+  for (int i = 0; n->statements && i < n->statement_count; i++)
+    if (subtree_has_await(n->statements[i])) return 1;
+  for (int i = 0; n->arguments && i < n->argument_count; i++)
+    if (subtree_has_await(n->arguments[i])) return 1;
+  for (int i = 0; n->elements && i < n->element_count; i++)
+    if (subtree_has_await(n->elements[i])) return 1;
+  for (int i = 0; n->object_values && i < n->object_count; i++)
+    if (subtree_has_await(n->object_values[i])) return 1;
+  return 0;
+}
+
 // Whether the native codegen path can correctly emit every statement in `body`.
 // `body` is expected to be an AST_BLOCK. The native path's body walker handles
 // only a fixed set of statement types (return / if / var-decl / assignment /
@@ -18072,6 +18099,14 @@ static bool native_abi_eligible(LLVMBackend *backend, ASTNode_C *node) {
       return false;
   }
   if (!is_all_int_params(node)) return false;
+  // Govdenin HERHANGI bir yerinde `await` varsa kutulu yol. Native yol her
+  // yereli ciplak i64 alloca'da tutar: `var p = ikiye(x)` promise'in yalniz
+  // yukunu (adresini) saklar, etiket kaybolur; `await p` sonra bir INT alir
+  // ve aot_await int'i beklemeden oldugu gibi dondurur — fonksiyon promise'in
+  // adresini "sonuc" diye verir, gorev hazir kuyrukta kalir. `int a = await p`
+  // ve `var a = await p` ikisi de; yalniz `: int` donuslu (native) fonksiyon-
+  // larda. Olculdu 2026-11-30 (thread yasam katmani, ana thread + isci ayni).
+  if (subtree_has_await(node->body)) return false;
   // `: int` ve tum parametreler int olsa bile native yol deyimlerin ancak bir
   // alt kumesini uretebiliyor. Govde bunun disina cikiyorsa (json/dizgi yerel
   // degiskeni, tek basina cagri, throw, ...) kutulu VMValue yoluna dusulur —

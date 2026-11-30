@@ -771,7 +771,14 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
     // Future olmayanda kimlik (dil kurali, tests/async.test.tpr).
     if (un->op == TOKEN_AWAIT) {
       DataType inner = TYPE_UNKNOWN;
-      if (is_future_expr(ctx, un->operand.get(), &inner)) return inner;
+      // Donus tipi yazilmamis async fonksiyon (`async func f(int x) {...}`)
+      // TYPE_UNSPECIFIED kaydediyor; await'in sonucu o zaman DINAMIK. Eskiden
+      // UNSPECIFIED oldugu gibi donuyordu: "unknown" diye basiliyor ama
+      // "bilinmeyene karsi isaretleme" muafiyetine (TYPE_UNKNOWN) girmiyordu,
+      // `func f(): int { var a = await p; return a; }` sahte "Return type
+      // mismatch ... got unknown" uyarisi veriyordu (2026-11-30).
+      if (is_future_expr(ctx, un->operand.get(), &inner))
+        return inner == TYPE_UNSPECIFIED ? TYPE_UNKNOWN : inner;
       return operand_type;
     }
     if (un->op == TOKEN_BANG) {

@@ -2600,6 +2600,23 @@ bariyerin kendi tanımıyla sor; ve yeşil suite'e değil, değiştirdiğin sema
 **Ders:** sabotaj yeşilse önce sabotajın gerçekten uygulandığını kanıtla (çıktı farkı,
 hangi arşiv), sonra kapıya güven. [[Testing]]
 
+## 7aa. Dönüş tipini yazmak ABI'yi değiştirir — `: int` ekleyince `await` beklemez (2026-11-30)
+`func f(int x): int { var p = ikiye(x); int a = await p; return a; }` promise'in adresini
+döndürüyordu; `: int` silinince 6. Sebep `native_abi_eligible`: `: int` + int parametreler
+fonksiyonu native (i64) yola sokar, orada **her yerel çıplak i64** — `var` bile. Promise'in
+yükü saklanır, etiketi kaybolur; `await` bir INT görür ve kimlik kuralıyla (await 7 → 7)
+hemen döner. Kapı ifade *şekline* bakıyordu (subscript/lambda/literal), değerin *türüne*
+değil; `var p = <async çağrı>` "int gibi" görünüyordu. Düzeltme: gövdede `await` varsa
+kutulu yol. Aynı sınıf açık kalıyor (ölçüldü): await'siz `var p = uzun(x); bool c =
+cancel(p);` native fonksiyonda `false` döner (kutulu yolda `true`) — promise yine i64'e
+iner. Kapatmak için gövdedeki async çağrıyı görmek gerek, ama `backend->functions[].is_async`
+imza ön bildiriminde (Geçiş 1a) yalnız *önceden* bildirilmiş fonksiyonlar için dolu:
+sonradan bildirilen async'i gören bir kapı imzayı native, gövdeyi kutulu üretir. Önce
+programı async adları için tara. Ayrıca ilk rapor "`var a = await p`
+doğru" diyordu — ölçünce o da yanlıştı; doğru olan, dönüş tipinin yazılmadığı sürümdü.
+**Ders:** "X çalışıyor, Y çalışmıyor" raporunda iki sürümün *yalnız* o farkla ayrıldığını
+ölç. [[Concurrency]]
+
 ## İlgili
 [[Testing]] · [[Editor]] · [[Scene3D]] · [[Build System]] · [[Decisions]]
 

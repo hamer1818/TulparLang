@@ -72,7 +72,8 @@ async func _ikiye(int x) {
 }
 
 // Async baglami (coroutine arenasi + zamanlayici durumu) thread bitince gider.
-// `var` ile: fonksiyon icinde `int a = await p` beklemiyor (ayri hata).
+// Donus tipi yok: `: int` donuslu fonksiyonda await 2026-11-30'a kadar
+// beklemiyordu (native i64 yolu; STATUS "Runtime + codegen").
 func _async_isci(int x) {
     var p1 = _ikiye(x);
     var p2 = _ikiye(x + 1);

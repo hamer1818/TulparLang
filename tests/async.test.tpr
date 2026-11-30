@@ -287,6 +287,61 @@ func run_async_in_threads() {
     assert_eq_int(top, 7200);
 }
 
+// --- Fonksiyon icinde tipli await (2026-11-30) ------------------------------
+// `: int` donuslu, int parametreli bir fonksiyon native (i64) ABI'ye dusuyordu;
+// native yol her yereli ciplak i64'te tuttugu icin `var p = double_it(x)`
+// promise'in etiketini kaybediyordu ve `int a = await p` promise'in ADRESINI
+// donduruyordu (gorev hazir kuyrukta kaliyordu). Ana thread ve thread_create
+// iscisi ayni. Bu fonksiyonlarin sekli native kapiyi gecmeli — subscript,
+// tek basina cagri, else ekleme; yoksa test kutulu yolu olcer.
+func _ta_int(int x): int {
+    var p = double_it(x);
+    int a = await p;
+    return a;
+}
+func _ta_var(int x): int {
+    var p = double_it(x);
+    var a = await p;
+    return a;
+}
+func _ta_dogrudan(int x): int {
+    int a = await double_it(x);
+    return a + 1;
+}
+func _ta_donus(int x): int {
+    return await double_it(x);
+}
+async func _ta_selam(str ad) {
+    return "merhaba " + ad;
+}
+func _ta_str(int x): str {
+    var p = _ta_selam("dunya");
+    str s = await p;
+    return s;
+}
+async func _ta_paket(int x) {
+    return {"v": x, "w": x + 1};
+}
+func _ta_json(int x): int {
+    var p = _ta_paket(x);
+    json j = await p;
+    return j["v"] + j["w"];
+}
+func run_typed_await_in_function() {
+    assert_eq_int(_ta_int(3), 6);
+    assert_eq_int(_ta_var(4), 8);
+    assert_eq_int(_ta_dogrudan(5), 11);
+    assert_eq_int(_ta_donus(6), 12);
+    assert_eq_str(_ta_str(0), "merhaba dunya");
+    assert_eq_int(_ta_json(7), 15);
+}
+func run_typed_await_in_thread() {
+    var t1 = thread_create(_ta_int, 21);
+    var t2 = thread_create(_ta_donus, 50);
+    assert_eq_int(thread_join(t1), 42);
+    assert_eq_int(thread_join(t2), 100);
+}
+
 // --- Zaman asimi + iptal (K112, plan 06 PR6, 2026-09-28) -------------------
 // Hata degerleri yerelden bagimsiz, iki dilli sabit metin: "zaman asimi /
 // timeout", "iptal edildi / cancelled".
@@ -379,6 +434,8 @@ test("with_timeout: fires, rejects, cancels inner work", "run_timeout_fires_and_
 test("cancel: catchable at await point, one-shot", "run_cancel_is_catchable");
 test("cancel: before start rejects, body never runs", "run_cancel_before_start");
 test("cancel: gather cancels its children", "run_cancel_gather_cancels_children");
+test("typed await inside a native-shaped function", "run_typed_await_in_function");
+test("typed await inside a thread_create worker", "run_typed_await_in_thread");
 test("16-param async fn", "run_sixteen_params");
 test("20-param async fn (was VOID past 16)", "run_twenty_params");
 test("33-param async fn throws at call site", "run_over_cap_throws");
