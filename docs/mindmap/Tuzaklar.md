@@ -2620,6 +2620,37 @@ doğru" diyordu — ölçünce o da yanlıştı; doğru olan, dönüş tipinin y
 ## İlgili
 [[Testing]] · [[Editor]] · [[Scene3D]] · [[Build System]] · [[Decisions]]
 
+## 7ab. "Geçici kaba geçici değer: kopya gerekmez" iç içe noktada yanlış — ve sabotajın yeşil kalması (2026-11-30)
+Bariyer, kap geçiciyse (bölgede ya da arenada) hiç bakmıyordu: "ikisi birlikte ölür". İç içe
+noktada ölmezler — dış noktanın kabına iç noktada yazılan değer iç drop'ta gider. Ölçülen
+(normal kipte bile): çöp dizgi, `[0, 0]`, `keys()` sonucu `<object>`, bir desen SIGSEGV. Aynı
+varsayımın iki gizli kolu daha vardı: **anahtar** (geçici kaba anahtar arenada, o anki
+derinlikte) ve **arena kabının tamponu** (büyürken yeni tampon o anki derinlikte ayrılıyor —
+kabın kendisi sağ ama içi boşluğa bakıyor). Nokta **dışında** kurulmuş arena kabı (`fromJson`)
+tek nokta içinden yazılınca da aynı sınıf. Düzeltme: [[Memory Model]] "D3 derinlik katmanı".
+
+İki ölçüm dersi: (1) kapanış testi değeri kopyalıyordu, ortamı terfi ettirmiyordu — terfi
+yolunu bozan sabotaj **yeşil** kaldı; ortamı iç noktada kurulan (fonksiyonu iç noktada
+çağrılan) kapanış eklenince kırmızı. Sabotaj yeşilse test o yolu koşmuyor demektir. (2) Sabotaj
+döngüsü kaynağı geri alıp arşivi yeniden derlemeyince sonraki "sağlam" koşu bozuk arşivle
+koştu ve yeni testi yanlışlıkla kırmızı gösterdi; ve arka planda derlenen web/Android arşivleri
+sabotaj penceresine denk gelebilir — sabotajdan sonra arşivleri sağlam kaynaktan yeniden
+derle, `cmp` ile kaynak = yedek doğrula.
+
+## 7ac. Lint'in önerdiği "çözüm" hatanın kendisi kadar pahalıydı — ve ASan arena sarkmasını görmez (2026-11-30)
+K131 lint'i (2026-09-28) noktayı aşan yerele (`acc = acc + x`) "çöp okur, `persist()` yaz"
+diyordu. Ölçünce: `persist()` her atamada kalıcı kopya — 100 000 turda +4,6 MB, global atamayla
+aynı sınıf. Derleyici atamayı yerelin derinliğine kopyalamaya başlayınca (D3 yerel, [[Memory
+Model]]) uyarı yanlış bilgiye döndü ve kaldırıldı; fail fikstürü pass'e taşındı ve sonucu
+kendisi doğruluyor (yanlışsa `exit(1)`). **Ders:** bir lint "elle şunu yaz" diyorsa önerinin
+maliyetini de ölç; derleyici o işi üstlenince lint'i sil, yoksa doğru kodu uyarır.
+
+İkinci ders: bariyeri kapatınca P7 deseni ASan'lı runtime'da **temiz** geçti. Arena geri
+sarması belleği serbest bırakmıyor, yalnız işaretçiyi geri alıyor — ASan arena dizgisinin
+sarkmasını göremez; onu zehir kipi (`TULPAR_ARENA_ZEHIR=1`) ya da çöp dolduran test görür.
+ASan yalnız bölgedeki malloc kaplarında (bırakılan) yakalıyor (aynı kontrol, `fromJson`
+kabıyla: SEGV). Bellek testinin pozitif kontrolünü hangi aracın neyi gördüğüne göre seç.
+
 ## 8. Motor tuzakları — **ayrı depoda**
 
 Motorun C++ çekirdeğine ait tuzaklar (8a–8ap) 2026-09-20'de motorla birlikte

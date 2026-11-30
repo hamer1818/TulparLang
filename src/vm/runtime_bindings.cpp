@@ -1061,7 +1061,25 @@ static thread_local int g_arena_checkpoint_top = 0;
 VMValue aot_persist(VMValue v); // defined below; used by the write barrier
 
 static thread_local std::vector<Obj *> g_region;
-static thread_local std::unordered_set<Obj *> g_region_set;
+// D3 DERINLIK KATMANI (2026-11-30): nokta bolgesindeki her nesne KURULDUGU
+// nokta derinligini (o anki g_arena_checkpoint_top) tasir. Bir nokta geri
+// sarilinca (rewind_to(idx)) yalniz derinligi idx+1 ve ustu olan birakilir.
+// Ic noktanin degeri dis noktanin kabina yazilinca kabin derinligine
+// KOPYALANIR (wb_derin) — eskiden ikisi de "gecici" sayiliyordu, ic drop
+// dis kabin degerini sarkitiyordu (Bellek RFC D3, "noktayi asan kap").
+typedef std::unordered_map<Obj *, int> BolgeHaritasi;
+static thread_local BolgeHaritasi g_region_set;
+// Kabin derinligine kopyalanan ya da terfi eden nesneler ve sig (dis
+// noktadaki) arena kaplarinin buyurken aldigi tamponlar: g_region'in ortasina
+// eklenemezler (yigin), bu listede derinlikleriyle durur; o derinlik geri
+// sarilinca birakilir.
+struct DerinEk {
+  void *p;
+  int derinlik;
+  uint32_t boy;   // ham tampon boyu (zehir kipi doldurur); nesnede 0
+  bool nesne;     // true: Obj* (region_free_one), false: ham malloc tamponu
+};
+static thread_local std::vector<DerinEk> g_region_ek;
 
 // THREAD YASAM KATMANI (2026-11-30, Bellek RFC "thread basina yasam katmani",
 // Tuzaklar 7y). Uc omur var: SUREC > THREAD > NOKTA. Ana thread'de THREAD
@@ -1122,7 +1140,7 @@ static inline void region_track(Obj *o) {
     return; // outside any request scope → permanent (e.g. top-level globals)
   }
   g_region.push_back(o);
-  g_region_set.insert(o);
+  g_region_set.emplace(o, g_arena_checkpoint_top);
 }
 
 // A value is "transient" if it lives only until the next arena_restore: arena
@@ -1209,9 +1227,88 @@ static inline bool deger_surece_kisa(Obj *o) {
   return obj_thread_owned((Obj *)((ObjClosure *)o)->env);
 }
 
+// ---- D3 DERINLIK yardimcilari -------------------------------------------
+// Arena adresinin nokta derinligi: hangi kontrol noktasinin isaretinden
+// SONRA ayrildigi (0 = ilk noktadan once: ana thread'de kalici, iscide THREAD
+// omurlu). Blok sirasi zincirdeki konum (yeni blok akimdakinin ardina girer,
+// geri sarmadan sonra kuyruk sirayla yeniden kullanilir). Bu arenada degilse
+// (baska thread / async baglami) 0: eski davranis, kopya yok. Yalniz ic ice
+// noktada ya da arena kabina yazarken kosar; sicak yolda degil.
+static int arena_derinligi(const void *p) {
+  const int top = g_arena_checkpoint_top;
+  const AOTArena *a = g_aot_string_arena;
+  if (top <= 0 || !a) return 0;
+  const char *c = (const char *)p;
+  const AOTArenaBlock *zincir[256];
+  int n = 0, bi = -1;
+  size_t off = 0;
+  for (const AOTArenaBlock *b = a->head; b; b = b->next) {
+    if (n == 256) return top;  // asiri uzun zincir: ihtiyatli, en derin say
+    zincir[n] = b;
+    if (bi < 0 && c >= b->memory && c < b->memory + b->size) {
+      bi = n;
+      off = (size_t)(c - b->memory);
+    }
+    n++;
+  }
+  if (bi < 0) return 0;
+  for (int k = top - 1; k >= 0; k--) {
+    const AOTArenaBlock *cb = g_arena_checkpoints[k].block;
+    int ci = -1;
+    for (int j = 0; j < n; j++)
+      if (zincir[j] == cb) { ci = j; break; }
+    if (ci < 0) continue;
+    if (bi > ci || (bi == ci && off >= g_arena_checkpoints[k].used)) return k + 1;
+  }
+  return 0;
+}
+// Nesnenin nokta derinligi: bolgedeyse kaydi, arenadaysa adresi, yoksa 0
+// (kalici ya da THREAD omurlu — her noktadan uzun yasar).
+static inline int nesne_derinligi(Obj *o) {
+  if (!o) return 0;
+  auto it = g_region_set.find(o);
+  if (it != g_region_set.end()) return it->second;
+  if (o->arena_allocated) return arena_derinligi(o);
+  return 0;
+}
+// Degerin derinligi: kapanis ORTAMIYLA olur (baslik kalici malloc).
+static inline int deger_derinligi(Obj *o) {
+  if (o && o->type == OBJ_CLOSURE) {
+    Obj *env = (Obj *)((ObjClosure *)o)->env;
+    return env ? nesne_derinligi(env) : 0;
+  }
+  return nesne_derinligi(o);
+}
+// NOKTA kabinda derinlik sorusu gerekiyor mu? Bolgedeki malloc kap en az 1
+// derinlikte: tek nokta acikken (sunucunun istek basina deseni) hep en icte,
+// soru yok. Arena kabi 0 derinlikte de olabilir (nokta disinda kurulan
+// fromJson/keys/range sonucu): bir nokta acikken bile sorulur.
+static inline bool derinlik_sorulmali(Obj *kap) {
+  const int top = g_arena_checkpoint_top;
+  return top >= 2 || (top >= 1 && kap->arena_allocated);
+}
+
+// D3: ARENA kabinin buyuyen tamponu. Arena o anki noktada ayirir; kap daha
+// sig (dis noktada ya da nokta disinda kurulmus) ise ic drop tamponu
+// birakir ve kap serbest bellege bakar. O durumda tampon malloc'tan gelir ve
+// kabin derinligine kaydedilir (derinlik 0: kalici — sizar ama sarkmaz).
+static void *kap_tamponu_al(Obj *kap, size_t n) {
+  if (g_arena_checkpoint_top >= 1) {
+    const int dk = nesne_derinligi(kap);
+    if (dk < g_arena_checkpoint_top) {
+      void *p = malloc(n);
+      if (p && dk >= 1)
+        g_region_ek.push_back(DerinEk{p, dk, (uint32_t)(n > 0xFFFFFFFFu ? 0xFFFFFFFFu : n), false});
+      return p;
+    }
+  }
+  return aot_arena_alloc(n);
+}
+
 // Deger `kap`tan kisa mi yasiyor (yazilirsa kopyalanmali mi)?
 static inline bool deger_kaptan_kisa(Obj *kap, Obj *o) {
-  if (obj_is_transient(kap)) return false;          // NOKTA kap
+  if (obj_is_transient(kap))                        // NOKTA kap (D3: derinlik)
+    return derinlik_sorulmali(kap) && deger_derinligi(o) > nesne_derinligi(kap);
   if (!g_arena_isci) return value_is_transient(o);  // ana thread: SUREC kap
   if (obj_thread_owned(kap)) return value_is_transient(o);  // THREAD kap
   return deger_surece_kisa(o);                      // iscide SUREC kap
@@ -1277,9 +1374,27 @@ TULPAR_NOINLINE static VMValue wb_isci(Obj *container, VMValue v) {
   return aot_persist(v);
 }
 
+// D3: NOKTA kabina yazma. Deger kabindan DERINDEYSE (ic noktada kuruldu,
+// kap dis noktada) kabin derinligine kopyalanir; kopya o derinlik geri
+// sarilinca birakilir. Satir disi: tek nokta acik malloc kapta hic cagrilmaz.
+VMValue aot_persist_derin(VMValue v, int derinlik); // asagida
+TULPAR_NOINLINE static VMValue wb_derin(Obj *kap, VMValue v) {
+  if (!IS_OBJ(v) || !AS_OBJ(v)) return v;
+  const int dk = nesne_derinligi(kap);
+  if (dk >= g_arena_checkpoint_top) return v;  // kap en icte
+  if (deger_derinligi(AS_OBJ(v)) <= dk) return v;
+  return aot_persist_derin(v, dk);
+}
+
 static inline VMValue wb_persist_escape(Obj *container, VMValue v) {
-  if (!container || obj_is_transient(container))
-    return v; // container itself is transient → freed together with v
+  if (!container) return v;
+  if (obj_is_transient(container)) {
+    // container itself is transient → freed together with v — unless it is
+    // SHALLOWER than v (D3: nested checkpoints).
+    if (__builtin_expect(derinlik_sorulmali(container), 0))
+      return wb_derin(container, v);
+    return v;
+  }
   if (__builtin_expect(g_arena_isci, 0)) return wb_isci(container, v);
   if (!IS_OBJ(v) || !value_is_transient(AS_OBJ(v)))
     return v; // scalar, or value already persistent
@@ -1376,6 +1491,39 @@ static void region_zehirle_one(Obj *o) {
   memset((char *)o, ARENA_ZEHIR_BAYT, boy);
 }
 
+// D3: bolgeden yalniz derinligi `esik` ve ustu olani cikar. Haritada yoksa
+// (kaliciya / THREAD'e terfi etti) ya da derinligi dusuruldu ise (kabinin
+// derinligine terfi etti, g_region_ek'te) dokunulmaz.
+static inline bool bolgeden_cikar(Obj *o, int esik) {
+  auto it = g_region_set.find(o);
+  if (it == g_region_set.end() || it->second < esik) return false;
+  g_region_set.erase(it);
+  return true;
+}
+static inline void bolge_nesnesini_birak(Obj *o, bool zehir) {
+  if (zehir) region_zehirle_one(o);
+  else region_free_one(o);
+}
+// g_region_ek'te derinligi `esik` ve ustu olan girisleri birak ve listeden
+// at. Nesne girisi icin haritadaki GUNCEL derinlige bakilir (bir nesne iki kez
+// terfi edebilir: her terfi yeni bir giris ekler, eskisi burada duser).
+static void derin_ekleri_birak(int esik, bool zehir) {
+  if (g_region_ek.empty()) return;
+  size_t w = 0;
+  for (size_t i = 0; i < g_region_ek.size(); i++) {
+    DerinEk &e = g_region_ek[i];
+    if (e.derinlik < esik) { g_region_ek[w++] = e; continue; }
+    if (e.nesne) {
+      if (bolgeden_cikar((Obj *)e.p, esik)) bolge_nesnesini_birak((Obj *)e.p, zehir);
+    } else if (zehir) {
+      memset(e.p, ARENA_ZEHIR_BAYT, e.boy);   // karantina: geri verilmez
+    } else {
+      free(e.p);
+    }
+  }
+  g_region_ek.resize(w);
+}
+
 // Roll the arena (and the malloc-object region) back to checkpoint `idx`.
 // Shared by arena_restore (keeps the checkpoint) and arena_drop (releases it).
 static void aot_arena_rewind_to(int idx) {
@@ -1389,8 +1537,9 @@ static void aot_arena_rewind_to(int idx) {
                cp->block->used - cp->used);
     }
     for (size_t i = cp->region_mark; i < g_region.size(); i++)
-      if (g_region_set.erase(g_region[i])) region_zehirle_one(g_region[i]);
+      if (bolgeden_cikar(g_region[i], idx + 1)) region_zehirle_one(g_region[i]);
     if (cp->region_mark < g_region.size()) g_region.resize(cp->region_mark);
+    derin_ekleri_birak(idx + 1, true);
     if (cp->block) {
       for (AOTArenaBlock *b = cp->block->next; b; b = b->next) b->used = 0;
       cp->block->used = cp->used;
@@ -1415,12 +1564,15 @@ static void aot_arena_rewind_to(int idx) {
   // An object that left the set while still listed here was PROMOTED in place
   // (a closure environment, aot_persist) — it is permanent now, skip it. The
   // erase was already paid for; only its return value is new.
+  // D3: derinligi dusurulmus (dis kaba terfi etmis) nesne de atlanir; o
+  // g_region_ek'te kendi derinligiyle duruyor.
   for (size_t i = cp->region_mark; i < g_region.size(); i++) {
-    if (g_region_set.erase(g_region[i]))
+    if (bolgeden_cikar(g_region[i], idx + 1))
       region_free_one(g_region[i]);
   }
   if (cp->region_mark < g_region.size())
     g_region.resize(cp->region_mark);
+  derin_ekleri_birak(idx + 1, false);
 }
 
 // 64-bit indeksi int'e DOYURARAK indirir (2026-10-06, Tuzaklar 7r). Asagidaki
@@ -1996,7 +2148,7 @@ extern "C" void aot_arr_widen(void *p) {
   if (!a || !a->idata || a->elem_bits != 32) return;
   int cap = a->capacity > 0 ? a->capacity : 1;
   size_t nb = sizeof(long long) * (size_t)cap;
-  long long *wide = a->obj.arena_allocated ? (long long *)aot_arena_alloc(nb)
+  long long *wide = a->obj.arena_allocated ? (long long *)kap_tamponu_al((Obj *)a, nb)
                                            : (long long *)malloc(nb);
   if (!wide) { arr_debox(a); return; }
   const int32_t *src = (const int32_t *)a->idata;
@@ -2079,8 +2231,16 @@ static inline void *persist_malloc(size_t n) {
 // iscinin bolgesine tasinir — arguman kopyasi da thread bitince birakilir.
 static thread_local bool g_persist_thread_hedef = false;
 static thread_local std::vector<Obj *> *g_persist_toplayici = nullptr;
+// D3: > 0 ise hedef bir NOKTA derinligi — kopya o derinlikte bolgeye girer
+// (g_region_ek), o derinlik geri sarilinca birakilir.
+static thread_local int g_persist_derin = 0;
+static inline void derinlige_kaydet(Obj *o, int d) {
+  g_region_set[o] = d;
+  g_region_ek.push_back(DerinEk{o, d, 0, true});
+}
 static inline void persist_kayit(Obj *o) {
-  if (g_persist_thread_hedef) thread_region_track(o);
+  if (g_persist_derin > 0) derinlige_kaydet(o, g_persist_derin);
+  else if (g_persist_thread_hedef) thread_region_track(o);
   else if (g_persist_toplayici) g_persist_toplayici->push_back(o);
 }
 
@@ -2108,6 +2268,13 @@ VMValue aot_persist(VMValue v) {
   // yerinde terfi eder: bolge kumesinden cikar, geri sarma ona dokunmaz
   // (Async RFC A.4). Kontrol noktasi disinda kurulan promise zaten kalici.
   if (IS_PROMISE(v)) {
+    if (g_persist_derin > 0) {
+      // D3: daha derindeyse kabin derinligine terfi (yerinde).
+      auto it = g_region_set.find(AS_OBJ(v));
+      if (it != g_region_set.end() && it->second > g_persist_derin)
+        derinlige_kaydet(AS_OBJ(v), g_persist_derin);
+      return v;
+    }
     // Hedef omre terfi: THREAD -> bu thread'in bolgesine; SUREC -> iki
     // bolgeden de cikar (thread bitince de birakilmaz).
     if (g_region_set.erase(AS_OBJ(v)) && g_persist_thread_hedef)
@@ -2267,7 +2434,14 @@ VMValue aot_persist(VMValue v) {
     // thread'in bolgesine terfi eder; SUREC hedefte iscinin THREAD ortami da
     // kalicilasir (ikisinden de cikar) ve onun THREAD degerleri de kopyalanir.
     const bool thr = g_persist_thread_hedef;
-    auto terfi = [thr](Obj *o) -> bool {
+    const int dh = g_persist_derin;  // D3: NOKTA derinligi hedefi
+    auto terfi = [thr, dh](Obj *o) -> bool {
+      if (dh > 0) {
+        auto it = g_region_set.find(o);
+        if (it == g_region_set.end() || it->second <= dh) return false;
+        derinlige_kaydet(o, dh);
+        return true;
+      }
       if (g_region_set.erase(o)) {
         if (thr) thread_region_track(o);
         else if (g_arena_isci) g_thread_region_set.erase(o);
@@ -2280,8 +2454,9 @@ VMValue aot_persist(VMValue v) {
       VMValue *it = arr_items(e);
       for (int i = 1; i < e->count; i++) {
         VMValue x = it[i];
-        if (IS_OBJ(x) && (thr ? value_is_transient(AS_OBJ(x))
-                              : deger_surece_kisa(AS_OBJ(x))))
+        if (IS_OBJ(x) && (dh > 0 ? deger_derinligi(AS_OBJ(x)) > dh
+                          : thr ? value_is_transient(AS_OBJ(x))
+                                : deger_surece_kisa(AS_OBJ(x))))
           it[i] = aot_persist(x); // kapanis: ayni deger, ortami kalicilasir
       }
       VMValue p = e->count > 0 ? it[0] : VM_VOID();
@@ -2341,14 +2516,34 @@ VMValue aot_persist_escape(VMValue v) {
   return aot_persist(v);
 }
 
+// D3: NOKTA derinligi `derinlik`e kopya (kabin derinligi). 0: nokta disi —
+// ana thread'de kalici, iscide THREAD omurlu.
+VMValue aot_persist_derin(VMValue v, int derinlik) {
+  if (derinlik <= 0) return g_arena_isci ? aot_persist_thread(v) : aot_persist(v);
+  const int onceki = g_persist_derin;
+  const bool onceki_thr = g_persist_thread_hedef;
+  std::vector<Obj *> *onceki_top = g_persist_toplayici;
+  g_persist_derin = derinlik;
+  g_persist_thread_hedef = false;
+  g_persist_toplayici = nullptr;
+  VMValue r = aot_persist(v);
+  g_persist_derin = onceki;
+  g_persist_thread_hedef = onceki_thr;
+  g_persist_toplayici = onceki_top;
+  return r;
+}
+
 // THREAD omurlu derin kopya: yeni basliklar bu thread'in bolgesine girer.
 // Yalniz iscide anlamli (ana thread'de THREAD = SUREC, duz kopya).
 VMValue aot_persist_thread(VMValue v) {
   if (!g_arena_isci) return aot_persist(v);
   const bool onceki = g_persist_thread_hedef;
+  const int onceki_derin = g_persist_derin;
   g_persist_thread_hedef = true;
+  g_persist_derin = 0;
   VMValue r = aot_persist(v);
   g_persist_thread_hedef = onceki;
+  g_persist_derin = onceki_derin;
   return r;
 }
 
@@ -2386,7 +2581,8 @@ struct AotArenaCtx {
   int top = 0;
   AOTArenaCheckpoint cps[AOT_ARENA_CHECKPOINT_MAX];
   std::vector<Obj *> region;
-  std::unordered_set<Obj *> region_set;
+  BolgeHaritasi region_set;
+  std::vector<DerinEk> ek;  // D3 (g_region_ek)
 };
 // Bu thread'in async baglami (zamanlayici thread basina tek baglam kurar):
 // thread bitince arenasi ve bolgesi de birakilir (aot_isci_omrunu_bitir).
@@ -2404,6 +2600,7 @@ extern "C" void aot_arena_ctx_swap(void *ctx) {
   std::swap(c->top, g_arena_checkpoint_top);
   c->region.swap(g_region);
   c->region_set.swap(g_region_set);
+  c->ek.swap(g_region_ek);
 }
 // Bir blok zincirini birak (zehirde: zehirle ve KARANTINAYA al — o bloklara
 // bakan sarkan isaretci 0xDB okusun).
@@ -2423,7 +2620,24 @@ static void arena_zincirini_birak(AOTArenaBlock *b) {
 // Bir bolgenin (nokta ya da THREAD) hala uye olan nesnelerini birak (zehirde
 // karantinaya al). Kumeden cikmis olan yerinde TERFI etmistir (aot_persist):
 // atlanir — geri sarmanin ayni kurali.
-static void bolgeyi_birak(std::vector<Obj *> &v, std::unordered_set<Obj *> &set) {
+// D3 ekleri (thread ya da baglam biterken): hepsi birakilir. bolgeyi_birak'tan
+// ONCE kosmali — o haritayi bosaltir, yalniz ekte duran kopyalar kalirdi.
+static void ekleri_hepsini_birak(std::vector<DerinEk> &ek, BolgeHaritasi &harita) {
+  const bool zehir = arena_zehir_acik();
+  for (DerinEk &e : ek) {
+    if (e.nesne) {
+      if (harita.erase((Obj *)e.p)) bolge_nesnesini_birak((Obj *)e.p, zehir);
+    } else if (zehir) {
+      memset(e.p, ARENA_ZEHIR_BAYT, e.boy);
+    } else {
+      free(e.p);
+    }
+  }
+  std::vector<DerinEk>().swap(ek);
+}
+}  // extern "C" — sablon C ilintili olamaz
+template <class Kume>
+static void bolgeyi_birak(std::vector<Obj *> &v, Kume &set) {
   const bool zehir = arena_zehir_acik();
   for (Obj *o : v)
     if (set.erase(o)) {
@@ -2431,8 +2645,9 @@ static void bolgeyi_birak(std::vector<Obj *> &v, std::unordered_set<Obj *> &set)
       else region_free_one(o);
     }
   std::vector<Obj *>().swap(v);
-  std::unordered_set<Obj *>().swap(set);
+  Kume().swap(set);
 }
+extern "C" {
 static void arenayi_birak(AOTArena *&a) {
   if (!a) return;
   arena_zincirini_birak(a->head);
@@ -2455,6 +2670,7 @@ extern "C" void aot_async_thread_exit(void);  // runtime/tulpar_async.cpp
 extern "C" void aot_arena_ctx_free(void *ctx) {
   AotArenaCtx *c = static_cast<AotArenaCtx *>(ctx);
   if (!c) return;
+  ekleri_hepsini_birak(c->ek, c->region_set);
   bolgeyi_birak(c->region, c->region_set);
   arenayi_birak(c->arena);
   if (g_async_ctx == c) g_async_ctx = nullptr;
@@ -2463,11 +2679,13 @@ extern "C" void aot_arena_ctx_free(void *ctx) {
 
 static void aot_isci_omrunu_bitir(void) {
   aot_async_thread_exit();  // bekleyen is yoksa baglam burada gider
+  ekleri_hepsini_birak(g_region_ek, g_region_set);
   bolgeyi_birak(g_region, g_region_set);
   g_arena_checkpoint_top = 0;
   bolgeyi_birak(g_thread_region, g_thread_region_set);
   arenayi_birak(g_aot_string_arena);
   if (AotArenaCtx *c = g_async_ctx) {
+    ekleri_hepsini_birak(c->ek, c->region_set);
     bolgeyi_birak(c->region, c->region_set);
     c->top = 0;
     arenayi_birak(c->arena);
@@ -2477,6 +2695,24 @@ static void aot_isci_omrunu_bitir(void) {
 // Etkin baglamin acik kontrol noktasi sayisi (A.2 denetimi: coroutine'de
 // await aninda 0 olmali).
 extern "C" int aot_arena_checkpoint_depth(void) { return g_arena_checkpoint_top; }
+
+// D3 YEREL (Kural 4.2, 2026-11-30): noktayi asan YEREL degiskene atama. Yerel
+// atama bir LLVM store'u, kap yazmasi degil — calisma zamani bariyeri onu
+// gormez. Derleyici, `arena_save` cagiran fonksiyonda nesne tutabilecek her
+// yerel icin bildirim aninda derinligi (`aot_arena_checkpoint_depth`) bir
+// yuvaya yazar ve atamada (yalniz etiket NESNE ise) bunu cagirir:
+//   top >  *d : deger yerelden derinde kurulmus olabilir -> *d derinligine
+//               kopya (o derinlik geri sarilinca birakilir);
+//   top <  *d : yerelin bildirildigi nokta kapandi; yeni deger daha sig,
+//               yerel artik `top` derinliginde yasiyor -> *d = top;
+//   top == *d : ayni nokta — paylasim (Bolum 8.1).
+extern "C" VMValue aot_yerel_derin(VMValue v, int32_t *d) {
+  const int top = g_arena_checkpoint_top;
+  if (top < *d) { *d = top; return v; }
+  if (top == *d || !IS_OBJ(v) || !AS_OBJ(v)) return v;
+  if (deger_derinligi(AS_OBJ(v)) <= *d) return v;
+  return aot_persist_derin(v, *d);
+}
 // Promise'i (ya da baska bir nesneyi) etkin baglamin bolgesine kaydet:
 // kontrol noktasi aciksa izlenir, degilse kalici (izlenmeyen sayilir).
 extern "C" void aot_region_track_obj(Obj *o) { region_track(o); }
@@ -3356,7 +3592,7 @@ static ObjIndex *obj_index_alloc(ObjObject *o, int32_t cap) {
   // isletim sisteminin sifir sayfalari, ayrica bir doldurma gecisi yok (eski
   // `pos = -1` dongusu buyumede butun tabloyu bir kez daha yaziyordu).
   if (o->obj.arena_allocated) {
-    ix = (ObjIndex *)aot_arena_alloc(bytes);
+    ix = (ObjIndex *)kap_tamponu_al((Obj *)o, bytes);
     if (ix) memset(ix, 0, bytes);
     heap = 0;
   } else {
@@ -3543,9 +3779,24 @@ static ObjString *persist_string_chars(const char *chars, int length) {
   return p;
 }
 
+// D3: dis noktadaki (sig) kabin yeni anahtari kabin derinliginde yasamali;
+// arenaya o anki (derin) noktada yazilirsa ic drop onu birakir.
+static ObjString *derin_anahtar(const char *key, int len, int dk) {
+  ObjString *p = persist_string_chars(key, len);
+  if (!p) return aot_allocate_string(key, len);
+  if (dk >= 1) derinlige_kaydet((Obj *)p, dk);
+  else if (g_arena_isci) thread_region_track((Obj *)p);
+  return p;
+}
+
 static ObjString *obj_key_alloc(ObjObject *obj, const char *key, int len) {
-  if (obj_is_transient((Obj *)obj))
+  if (obj_is_transient((Obj *)obj)) {
+    if (derinlik_sorulmali((Obj *)obj)) {
+      const int dk = nesne_derinligi((Obj *)obj);
+      if (dk < g_arena_checkpoint_top) return derin_anahtar(key, len, dk);
+    }
     return aot_allocate_string(key, len);
+  }
   // Iscide (THREAD YASAM KATMANI): THREAD kap + nokta yok -> arena (THREAD
   // omurlu, kapla birlikte gider); THREAD kap + nokta icinde -> malloc,
   // bolgeye kayitli; SUREC kap -> HER ZAMAN malloc (iscinin arenasi thread
@@ -3570,8 +3821,8 @@ static void obj_append(ObjObject *obj, ObjString *keyObj, VMValue value,
     int old_capacity = obj->capacity;
     obj->capacity = old_capacity < 8 ? 8 : old_capacity * 2;
     if (obj->obj.arena_allocated) {
-      ObjString **new_keys = (ObjString **)aot_arena_alloc(sizeof(ObjString *) * obj->capacity);
-      VMValue *new_values = (VMValue *)aot_arena_alloc(sizeof(VMValue) * obj->capacity);
+      ObjString **new_keys = (ObjString **)kap_tamponu_al((Obj *)obj, sizeof(ObjString *) * obj->capacity);
+      VMValue *new_values = (VMValue *)kap_tamponu_al((Obj *)obj, sizeof(VMValue) * obj->capacity);
       if (old_capacity > 0) {
         memcpy(new_keys, obj->keys, sizeof(ObjString *) * obj->count);
         memcpy(new_values, obj->values, sizeof(VMValue) * obj->count);
@@ -4372,7 +4623,7 @@ void aot_array_push(VMValue *arr_ptr, VMValue *item_ptr) {
         size_t nb = sizeof(double) * (size_t)new_cap;
         long long *ni;
         if (arr->obj.arena_allocated) {
-          ni = (long long *)aot_arena_alloc(nb);
+          ni = (long long *)kap_tamponu_al((Obj *)arr, nb);
           if (ni && arr->count > 0)
             memcpy(ni, arr->idata, sizeof(double) * (size_t)arr->count);
         } else {
@@ -4395,7 +4646,7 @@ void aot_array_push(VMValue *arr_ptr, VMValue *item_ptr) {
         size_t nb = sizeof(ObjString *) * (size_t)new_cap;
         long long *ni;
         if (arr->obj.arena_allocated) {
-          ni = (long long *)aot_arena_alloc(nb);
+          ni = (long long *)kap_tamponu_al((Obj *)arr, nb);
           if (ni && arr->count > 0)
             memcpy(ni, arr->idata, sizeof(ObjString *) * (size_t)arr->count);
         } else {
@@ -4423,7 +4674,7 @@ void aot_array_push(VMValue *arr_ptr, VMValue *item_ptr) {
         size_t nb = esz * (size_t)new_cap;
         long long *ni;
         if (arr->obj.arena_allocated) {
-          ni = (long long *)aot_arena_alloc(nb);
+          ni = (long long *)kap_tamponu_al((Obj *)arr, nb);
           if (ni && arr->count > 0)
             memcpy(ni, arr->idata, esz * (size_t)arr->count);
         } else {
@@ -4454,7 +4705,7 @@ void aot_array_push(VMValue *arr_ptr, VMValue *item_ptr) {
       // yakalanamayan bir sinif; o yuzden ihlal imkansiz kilindi.
       if (new_cap <= arr->count) new_cap = arr->count + 1;
       if (arr->obj.arena_allocated) {
-        VMValue *new_items = (VMValue *)aot_arena_alloc(sizeof(VMValue) * new_cap);
+        VMValue *new_items = (VMValue *)kap_tamponu_al((Obj *)arr, sizeof(VMValue) * new_cap);
         if (old_capacity > 0) {
           memcpy(new_items, arr_items(arr), sizeof(VMValue) * arr->count);
         }
@@ -5548,7 +5799,7 @@ void vm_array_push_aot_wrapper(void *vm, ObjArray *array, VMValue value) {
     int old_capacity = array->capacity;
     int new_cap = old_capacity < 8 ? 8 : old_capacity * 2;
     if (array->obj.arena_allocated) {
-      VMValue *new_items = (VMValue *)aot_arena_alloc(sizeof(VMValue) * new_cap);
+      VMValue *new_items = (VMValue *)kap_tamponu_al((Obj *)array, sizeof(VMValue) * new_cap);
       if (old_capacity > 0) {
         memcpy(new_items, arr_items(array), sizeof(VMValue) * array->count);
       }
@@ -5579,8 +5830,8 @@ void vm_object_set_aot_wrapper(void *vm, ObjObject *obj, char *key,
     int old_capacity = obj->capacity;
     int new_cap = old_capacity < 8 ? 8 : old_capacity * 2;
     if (obj->obj.arena_allocated) {
-      ObjString **new_keys = (ObjString **)aot_arena_alloc(sizeof(ObjString *) * new_cap);
-      VMValue *new_values = (VMValue *)aot_arena_alloc(sizeof(VMValue) * new_cap);
+      ObjString **new_keys = (ObjString **)kap_tamponu_al((Obj *)obj, sizeof(ObjString *) * new_cap);
+      VMValue *new_values = (VMValue *)kap_tamponu_al((Obj *)obj, sizeof(VMValue) * new_cap);
       if (old_capacity > 0) {
         memcpy(new_keys, obj->keys, sizeof(ObjString *) * obj->count);
         memcpy(new_values, obj->values, sizeof(VMValue) * obj->count);
@@ -6835,7 +7086,7 @@ VMValue aot_array_fill_ptr(VMValue *n_ptr, VMValue *val_ptr) {
     size_t bytes = sizeof(VMValue) * (size_t)n;
     VMValue *items;
     if (arr->obj.arena_allocated) {
-      items = (VMValue *)aot_arena_alloc(bytes);
+      items = (VMValue *)kap_tamponu_al((Obj *)arr, bytes);
     } else {
       items = (VMValue *)realloc(arr_items(arr), bytes);
     }
@@ -8552,6 +8803,7 @@ static void *aot_thread_entry(void *arg) {
   g_thread_region_set.clear();
   g_region.clear();
   g_region_set.clear();
+  g_region_ek.clear();
   if (rec->arg_nesneleri) {
     // Arguman kopyasi THREAD omurlu: global'e yazilirsa kopyalanir, thread
     // bitince birakilir.
@@ -8763,9 +9015,9 @@ void aot_http_obj_set(ObjObject *o, const char *key, int key_len,
   if (o->count >= o->capacity) {
     int new_cap = o->capacity * 2;
     ObjString **new_keys =
-        (ObjString **)aot_arena_alloc(sizeof(ObjString *) * new_cap);
+        (ObjString **)kap_tamponu_al((Obj *)o, sizeof(ObjString *) * new_cap);
     VMValue *new_vals =
-        (VMValue *)aot_arena_alloc(sizeof(VMValue) * new_cap);
+        (VMValue *)kap_tamponu_al((Obj *)o, sizeof(VMValue) * new_cap);
     memcpy(new_keys, o->keys, sizeof(ObjString *) * o->count);
     memcpy(new_vals, o->values, sizeof(VMValue) * o->count);
     o->keys = new_keys;
@@ -12107,8 +12359,8 @@ static VMValue parse_json_object(const char **p, const char *end) {
   obj->count = 0;
   obj->index = nullptr;
   obj->keys =
-      (ObjString **)aot_arena_alloc(sizeof(ObjString *) * obj->capacity);
-  obj->values = (VMValue *)aot_arena_alloc(sizeof(VMValue) * obj->capacity);
+      (ObjString **)kap_tamponu_al((Obj *)obj, sizeof(ObjString *) * obj->capacity);
+  obj->values = (VMValue *)kap_tamponu_al((Obj *)obj, sizeof(VMValue) * obj->capacity);
 
   skip_whitespace(p, end);
 

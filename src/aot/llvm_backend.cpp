@@ -2045,6 +2045,17 @@ void declare_runtime_functions(LLVMBackend *backend) {
   // aot_arena_drop(handle) -> int (0) — same signature; releases the checkpoint
   backend->func_aot_arena_drop =
       LLVMAddFunction(backend->module, "aot_arena_drop", arena_restore_type);
+  // D3 yerel (Kural 4.2): aot_arena_checkpoint_depth() -> i32 ve
+  // aot_yerel_derin(VMValue, i32*) -> VMValue.
+  {
+    LLVMTypeRef dt = LLVMFunctionType(backend->int32_type, nullptr, 0, 0);
+    backend->func_aot_arena_derinlik =
+        LLVMAddFunction(backend->module, "aot_arena_checkpoint_depth", dt);
+    LLVMTypeRef yp[] = {backend->vm_value_type, backend->ptr_type};
+    backend->func_aot_yerel_derin = LLVMAddFunction(
+        backend->module, "aot_yerel_derin",
+        llvm_make_vmvalue_func_type(backend, yp, 2, 0));
+  }
 
   // aot_trim_ptr(VMValue*) -> VMValue
   LLVMTypeRef trim_params[] = {backend->ptr_type};
@@ -3166,6 +3177,7 @@ static int scope_decl_slot(Scope *s, const char *name) {
       s->vars[i].struct_type_name = nullptr;
       if (s->vars[i].struct_array_elem) free(s->vars[i].struct_array_elem);
       s->vars[i].struct_array_elem = nullptr;
+      s->vars[i].derin_yuva = nullptr;
       return i;
     }
   }
@@ -3181,6 +3193,84 @@ static int scope_decl_slot(Scope *s, const char *name) {
     exit(1);
   }
   return s->count++;
+}
+
+// ---- D3 yerel (Kural 4.2, 2026-11-30) --------------------------------------
+// Noktayi asan YEREL: `str acc = ""; ... int w = arena_save(); acc = acc + x;
+// arena_drop(w);` — atama bir store, calisma zamani bariyeri gormez; drop'tan
+// sonra `acc` serbest bellege bakar. Kap yazmasi D3 derinlik bariyerinden
+// geciyor; yerel icin derleyici ayni kurali uyguluyor: fonksiyon govdesi
+// (lambda/ic fonksiyon haric) `arena_save` cagiriyorsa, nesne tutabilecek her
+// yerelin bildirim derinligi bir i32 yuvaya yazilir ve atama (etiket NESNE
+// ise) aot_yerel_derin'den gecer. Nokta acmayan fonksiyonda hicbir sey
+// uretilmez. Kapsam disi: noktayi baska fonksiyonda acan desen (yardimci
+// `arena_save`'i donduruyorsa), tipli struct yerelinin alanlari. `@frame`'in
+// ic `__frame_arena_save`'i sayilmaz: butun yereller noktanin icinde.
+static std::unordered_map<const ASTNode_C *, bool> &yerel_derin_onbellek() {
+  static std::unordered_map<const ASTNode_C *, bool> m;
+  return m;
+}
+
+static bool govde_nokta_aciyor(const ASTNode_C *n, bool kok) {
+  if (!n) return false;
+  if (!kok && (n->type == AST_FUNCTION_DECL || n->type == AST_LAMBDA))
+    return false;
+  if (n->type == AST_FUNCTION_CALL && n->name && !n->receiver &&
+      strcmp(n->name, "arena_save") == 0)
+    return true;
+  const ASTNode_C *tek[] = {n->left, n->right, n->body, n->receiver, n->callee,
+                            n->condition, n->then_branch, n->else_branch,
+                            n->init, n->increment, n->iterable, n->return_value,
+                            n->index, n->try_block, n->catch_block,
+                            n->finally_block, n->throw_expr};
+  for (const ASTNode_C *c : tek)
+    if (govde_nokta_aciyor(c, false)) return true;
+  for (int i = 0; n->statements && i < n->statement_count; i++)
+    if (govde_nokta_aciyor(n->statements[i], false)) return true;
+  for (int i = 0; n->arguments && i < n->argument_count; i++)
+    if (govde_nokta_aciyor(n->arguments[i], false)) return true;
+  for (int i = 0; n->elements && i < n->element_count; i++)
+    if (govde_nokta_aciyor(n->elements[i], false)) return true;
+  for (int i = 0; n->object_values && i < n->object_count; i++)
+    if (govde_nokta_aciyor(n->object_values[i], false)) return true;
+  return false;
+}
+
+static bool fonk_nokta_aciyor(LLVMBackend *backend) {
+  const ASTNode_C *f = backend->current_function_node;
+  if (!f) return false;
+  // TULPAR_YEREL_DERIN_SINAMA=kapat: bariyeri uretme (tests/d3_derinlik
+  // pozitif kontrolu — kapali iken yerel testleri kirmizi olmali).
+  static const bool kapali = [] {
+    const char *e = getenv("TULPAR_YEREL_DERIN_SINAMA");
+    return e && strcmp(e, "kapat") == 0;
+  }();
+  if (kapali) return false;
+  auto &m = yerel_derin_onbellek();
+  auto it = m.find(f);
+  if (it != m.end()) return it->second;
+  bool r = govde_nokta_aciyor(f, true);
+  m[f] = r;
+  return r;
+}
+
+static void yerel_derin_kaydet(LLVMBackend *backend, LocalVar *v) {
+  v->derin_yuva = nullptr;
+  if (v->is_captured || v->struct_type_name || !v->value) return;
+  if (v->known_type == INFERRED_INT || v->known_type == INFERRED_FLOAT ||
+      v->known_type == INFERRED_BOOL)
+    return;
+  if (LLVMIsAGlobalVariable(v->value)) return;  // global: kendi bariyeri var
+  if (!LLVMIsAAllocaInst(v->value)) return;      // yalniz yigin yuvasi
+  if (!LLVMGetInsertBlock(backend->builder) || !fonk_nokta_aciyor(backend))
+    return;
+  LLVMValueRef yuva =
+      llvm_build_alloca_at_entry(backend, backend->int32_type, "yerel.derin");
+  LLVMValueRef d = LLVMBuildCall2(
+      backend->builder, LLVMGlobalGetValueType(backend->func_aot_arena_derinlik),
+      backend->func_aot_arena_derinlik, nullptr, 0, "yerel.derin.d");
+  LLVMBuildStore(backend->builder, d, yuva);
+  v->derin_yuva = yuva;
 }
 
 void add_local(LLVMBackend *backend, const char *name, LLVMValueRef val) {
@@ -3208,6 +3298,7 @@ void add_local(LLVMBackend *backend, const char *name, LLVMValueRef val) {
       s->vars[si].env_ptr = nullptr;
     }
     s->vars[si].declaring_function = curr_func;
+    yerel_derin_kaydet(backend, &s->vars[si]);
   }
 }
 
@@ -3238,6 +3329,7 @@ void add_local_typed(LLVMBackend *backend, const char *name, LLVMValueRef val,
       s->vars[si].env_ptr = nullptr;
     }
     s->vars[si].declaring_function = curr_func;
+    yerel_derin_kaydet(backend, &s->vars[si]);
   }
 }
 
@@ -3303,6 +3395,7 @@ void add_local_struct_array(LLVMBackend *backend, const char *name,
   s->vars[si].slot_index = 0;
   s->vars[si].env_ptr = nullptr;
   s->vars[si].declaring_function = backend->current_function_node;
+  yerel_derin_kaydet(backend, &s->vars[si]);
 }
 
 const char *get_local_struct_array_elem(LLVMBackend *backend, const char *name) {
@@ -5784,6 +5877,38 @@ static LLVMValueRef emit_global_store_barrier(LLVMBackend *backend,
   LLVMBasicBlockRef pbb[] = {pb_from, pb_call_end};
   LLVMAddIncoming(pphi, pin, pbb, 2);
   return pphi;
+}
+
+// D3 yerel atama bariyeri (Kural 4.2) — yerel_derin_kaydet'in ikizi. Yerelin
+// derin_yuva'si yoksa (nokta acmayan fonksiyon, skaler, global) hicbir sey
+// uretmez. Etiket denetimi satir ici: skaler atama cagriya gitmez.
+static LLVMValueRef emit_yerel_derin_bariyer(LLVMBackend *backend,
+                                             const char *name,
+                                             LLVMValueRef val) {
+  if (!val || !name) return val;
+  LocalVar *lv = get_local_var(backend, name);
+  if (!lv || !lv->derin_yuva || lv->is_captured) return val;
+  LLVMValueRef tag = LLVMBuildExtractValue(backend->builder, val, 0, "yd.tag");
+  LLVMValueRef isobj = LLVMBuildICmp(
+      backend->builder, LLVMIntEQ, tag,
+      LLVMConstInt(backend->int32_type, /*VM_VAL_OBJ=*/4, 0), "yd.isobj");
+  LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(backend->builder));
+  LLVMBasicBlockRef b_call = append_bb(backend, fn, "yd.call");
+  LLVMBasicBlockRef b_done = append_bb(backend, fn, "yd.done");
+  LLVMBasicBlockRef b_from = LLVMGetInsertBlock(backend->builder);
+  LLVMBuildCondBr(backend->builder, isobj, b_call, b_done);
+  LLVMPositionBuilderAtEnd(backend->builder, b_call);
+  LLVMValueRef args[] = {val, lv->derin_yuva};
+  LLVMValueRef called = llvm_call_vmvalue_func(
+      backend, backend->func_aot_yerel_derin, args, 2, "yerel.derin.v");
+  LLVMBasicBlockRef b_call_end = LLVMGetInsertBlock(backend->builder);
+  LLVMBuildBr(backend->builder, b_done);
+  LLVMPositionBuilderAtEnd(backend->builder, b_done);
+  LLVMValueRef phi = LLVMBuildPhi(backend->builder, backend->vm_value_type, "yd.res");
+  LLVMValueRef in[] = {val, called};
+  LLVMBasicBlockRef bb[] = {b_from, b_call_end};
+  LLVMAddIncoming(phi, in, bb, 2);
+  return phi;
 }
 
 // If `arg` is an expression producing a trivially-unboxable struct VALUE — a
@@ -11520,6 +11645,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     // yalniz duz atama bariyerden geciyordu.
     new_val = emit_global_store_barrier(backend, node->name, new_val,
                                         backend->func_aot_persist_global);
+    new_val = emit_yerel_derin_bariyer(backend, node->name, new_val);
     LLVMBuildStore(backend->builder, new_val, val_ptr);
     return new_val;
   }
@@ -16096,6 +16222,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
         // SONRA — kopya onlari da tasisin.
         nv = emit_global_store_barrier(backend, node->name, nv,
                                        backend->func_aot_persist_global);
+        nv = emit_yerel_derin_bariyer(backend, node->name, nv);
         LLVMBuildStore(backend->builder, nv, slot);
         return llvm_vm_val_int(backend, 0);
       }
@@ -16716,6 +16843,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       // dizisi yeniden kurma ve ust duzey bildirim de ayni yardimciyi cagiriyor.
       val = emit_global_store_barrier(backend, node->name, val,
                                       backend->func_aot_persist_global);
+      val = emit_yerel_derin_bariyer(backend, node->name, val);
 
       LLVMValueRef target = get_local(backend, node->name);
       // Bildirilen tip `int` ise atanan degeri int'e zorla (float ise
@@ -20094,6 +20222,7 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
   // Int yerel golge surumunun dizi ipucu: `int[]` bildirilmis adlar.
   iv_hint_names().clear();
   iv_int_param_slots().clear();
+  yerel_derin_onbellek().clear();  // D3 yerel: dugum adresleri derleme basina
   typed_entry_kinds().clear();
   tulpar_collect_int_array_decls(node, iv_hint_add, nullptr);
 
