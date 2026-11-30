@@ -17935,14 +17935,22 @@ static int native_codegen_supports_stmt(ASTNode_C *stmt) {
     if (expr_has_lambda(stmt->right)) return 0;
     // Native locals are i64. `acc[key] = value` needs `acc` loaded as a
     // 16-byte VMValue, which OOB-reads off our 8-byte alloca and crashes
-    // codegen (the parser sets `node->name` for plain `x = v` and leaves
-    // it null when the lhs is an ArrayAccess subscript). Bail to the
-    // boxed function path whenever we see a subscript-assign so the
-    // function gets the regular VMValue ABI, where the lhs has the
-    // right shape. Plain `x = expr` keeps working.
-    if (stmt->name) return 1;
-    if (stmt->left && stmt->left->type == AST_ARRAY_ACCESS) return 0;
-    return 1;
+    // codegen. Bail to the boxed function path whenever the lhs is not a
+    // plain name so the function gets the regular VMValue ABI, where the lhs
+    // has the right shape. Plain `x = expr` keeps working.
+    //
+    // ⚠ `stmt->name` is NOT the discriminator: the parser's C bridge
+    // dup_cstr()s the Assignment name unconditionally, so a subscript /
+    // field target (`g[1] = v`, `g["k"] = v`, `g.x = v`) arrives with
+    // name == "" (non-null) and `left` = the ArrayAccess. Until 2026-11-30
+    // this gate returned 1 on `if (stmt->name)` before ever looking at
+    // `left`; the emitter then did get_local_native(left->name == NULL) and
+    // strcmp'd a null pointer — SIGSEGV in the compiler for any `: int`
+    // function with all-int params writing an element/key of a GLOBAL
+    // (locals of those types already bail at their decl). The `left`
+    // check must come first. Gate: tests/native_global_alt_simge.test.tpr.
+    if (stmt->left) return 0;
+    return stmt->name && stmt->name[0] ? 1 : 0;
   case AST_VARIABLE_DECL:
     if (expr_has_subscript(stmt->right)) return 0;
     if (expr_has_lambda(stmt->right)) return 0;
