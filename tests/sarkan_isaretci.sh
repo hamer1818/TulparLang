@@ -92,13 +92,13 @@ z=$(kos 1 sark_promise.tpr)
 case "$z" in *promise-77*) dustu "zehir: drop sonrasi yerine gelmis promise okumasi hala dogru ($z)";;
              *) gecti "zehir: drop sonrasi yerine gelmis promise okumasi bozuk gorunuyor";; esac
 
-# Kural 4.2 [DELIK] (2026-11-27): noktanin DISINDA tanimli yerele nokta
-# icinde gecici deger yazilir (`acc = acc + x`) — bariyer yalniz global ve
-# kalici kaplari kapsar, yerel drop'ta sarkar. Kullanici kurali: persist()
-# (guvenli desen i). Derleme aninda typecheck bunu UYARIR (fikstur:
-# tests/typeinfer/fail/29_checkpoint_outer_local.tpr); bu kapi calisma
-# zamaninda sarktigini olcer. Olculdu: normal kipte de bozuk (coplenen arena
-# dizgisi `cop-5-...` basiyor), zehirde bozuk.
+# Kural 4.2 (2026-11-27 DELIK, 2026-11-30 KAPANDI — D3 yerel): noktanin
+# DISINDA tanimli yerele nokta icinde gecici deger yazilir (`acc = acc + x`).
+# 2026-11-27'de bu kapi SARKTIGINI olcuyordu (normal kipte de `cop-5-...`
+# basiyordu, zehirde bozuk). Derleyici artik atamayi yerelin bildirim
+# derinligine kopyaliyor (llvm_backend.cpp emit_yerel_derin_bariyer);
+# zehirde bile dogru basmali. Pozitif kontrol:
+# TULPAR_YEREL_DERIN_SINAMA=kapat ile bu satir kirmiziya doner.
 cat > "$TMP/sark_yerel.tpr" <<'T'
 func yap(): str {
     str acc = "bas";
@@ -111,8 +111,8 @@ func yap(): str {
 print(yap());
 T
 z=$(kos 1 sark_yerel.tpr)
-case "$z" in *bas-parca0-parca1-parca2-parca3-parca4*) dustu "zehir: noktayi asan yerel (Kural 4.2) hala dogru basiyor ($z)";;
-             *) gecti "zehir: noktayi asan yereldeki gecici deger bozuk gorunuyor (Kural 4.2 deligi)";; esac
+case "$z" in *bas-parca0-parca1-parca2-parca3-parca4*) gecti "zehir: noktayi asan yerel (Kural 4.2) derinligine kopyalaniyor, drop'tan sag";;
+             *) dustu "zehir: noktayi asan yereldeki deger sarkiyor ($z)";; esac
 
 # --- 2. guvenli desenler --------------------------------------------------
 cat > "$TMP/guvenli.tpr" <<'T'

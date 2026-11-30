@@ -342,6 +342,18 @@ Ayrıntı: "RFC: Tulpar Bellek Sözleşmesi v0" ve [Memory Model](mindmap/Memory
   bırakmaz. `@frame func f()` bunu otomatik yapar ve dönüş değerini kalıcılaştırır.
 - **Kural 2.1:** drop/restore'dan **sonra** o kontrol noktasında üretilmiş bir geçici değeri
   okumak tanımsızdır. `TULPAR_ARENA_ZEHIR=1` bu okumayı görünür kılar.
+- **İç içe kontrol noktaları (2026-11-30):** bir değer, yazıldığı kaptan derin bir noktada
+  kurulmuşsa kabın derinliğine kopyalanır; kopya o derinlik geri sarılınca bırakılır. Dış
+  noktanın kabına iç noktadan yazılan dizgi, kap, anahtar ve kapanış iç drop'tan sağ çıkar.
+  Kontrol noktası dışında kurulan arena kabı (`fromJson`, `keys`, `range` sonucu) da nokta
+  içinden yazılabilir.
+- **Noktayı aşan yerel (Kural 4.2, 2026-11-30):** `arena_save` çağıran fonksiyonda, yerelin
+  bildirildiği noktadan derin bir noktada ona atanan değer (`=`, `+=`, struct dizisi yeniden
+  kurma) yerelin derinliğine kopyalanır; `acc = acc + x` drop'tan sağ çıkar. Kopya, yerelin
+  noktası geri sarılınca bırakılır; nokta **dışında** bildirilen yerelin kopyası kalıcıdır
+  (elle `persist()` ile aynı bedel, atama başına bir kopya). Döngüde büyüyen yerel her turda
+  kopyalanır. Kapsam dışı: noktayı başka fonksiyonda açan desen (yardımcı `arena_save`'i
+  döndürüyorsa) — orada `persist()` kullan.
 - Kalıcıya kaçış: global'e atama, async görev argümanı/sonucu, `gather` argümanı, thread argümanı
   — hepsi kopyalanır (promise kopyalanmaz, yerinde kalıcı olur; bölüm 9).
 - `mem_stats()` sayaçları program içinden okur.
@@ -357,6 +369,39 @@ doldur();
 print(g["ad"]);
 // cikti:
 // kalici-1
+```
+
+```tpr
+func liste(): str {
+    int w1 = arena_save();
+    json kap = [];
+    for (int i = 0; i < 2; i++) {
+        int w2 = arena_save();
+        push(kap, {"ad": "e-" + toString(i)});
+        arena_drop(w2);
+    }
+    str r = persist(toString(kap));
+    arena_drop(w1);
+    return r;
+}
+print(liste());
+// cikti:
+// [{"ad": "e-0"}, {"ad": "e-1"}]
+```
+
+```tpr
+func biriktir(): str {
+    str acc = "bas";
+    for (int i = 0; i < 3; i++) {
+        int w = arena_save();
+        acc = acc + "-" + toString(i);
+        arena_drop(w);
+    }
+    return acc;
+}
+print(biriktir());
+// cikti:
+// bas-0-1-2
 ```
 
 ### 8.1 Atama: paylaşım ve kopya (RFC açık soru 2, 2026-11-27)

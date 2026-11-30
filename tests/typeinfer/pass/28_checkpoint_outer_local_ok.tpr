@@ -1,0 +1,27 @@
+// Kontrol noktasinin (arena_save) DISINDA bildirilmis yerele, nokta ACIKKEN
+// yigin degeri atamak artik DOGRU (D3 yerel, 2026-11-30). Bu dosya 2026-09-28
+// ile 2026-11-30 arasinda fail/29 fiksturuydu: K131 lint'i reddediyordu,
+// cunku deger arena_drop'ta serbest kaliyordu (olculdu: `<object>` basiyordu).
+// Derleyici simdi atamayi yerelin bildirim derinligine kopyaliyor; lint
+// kaldirildi. --strict altinda uyari cikmamali VE sonuc dogru olmali —
+// yanlissa program 1 ile cikar, fikstur kirmizi olur.
+
+func kotu(int n): str {
+    str son = "";
+    int[] liste = [];
+    str log = "";
+    for (int i = 0; i < n; i++) {
+        int cp = arena_save();
+        son = "deger-" + toString(i);
+        liste = [i, i + 1];
+        log += "x";
+        arena_drop(cp);
+    }
+    // drop'tan sonra arenayi baska degerlerle doldur
+    for (int j = 0; j < 50; j++) { str cop = "cop-" + toString(j) + "-yyyyyyyyyyyyyyyy"; }
+    return son + log + toString(liste[0] + liste[1]);
+}
+
+str r = kotu(3);
+print(r);
+if (r != "deger-2xxx5") { exit(1); }
