@@ -38,6 +38,10 @@ typedef struct {
   int slot_index;
   LLVMValueRef env_ptr;
   struct ASTNode_C *declaring_function;
+  // D3 yerel (Kural 4.2): `arena_save` cagiran fonksiyonda nesne tutabilecek
+  // yerelin bildirildigi kontrol noktasi derinligi (i32 alloca). NULL: bariyer
+  // yok (skaler, yakalanan ya da fonksiyon nokta acmiyor).
+  LLVMValueRef derin_yuva;
 } LocalVar;
 
 typedef struct FuncStackNode {
@@ -325,6 +329,8 @@ typedef struct {
   LLVMValueRef func_aot_arena_save_try = nullptr; // @frame (__frame_arena_save)
   LLVMValueRef func_aot_arena_restore;
   LLVMValueRef func_aot_arena_drop;
+  LLVMValueRef func_aot_yerel_derin;      // D3 yerel atama bariyeri
+  LLVMValueRef func_aot_arena_derinlik;   // aot_arena_checkpoint_depth
   LLVMValueRef func_aot_now_iso8601;
   LLVMValueRef func_aot_format_iso8601;
   LLVMValueRef func_aot_parse_iso8601;

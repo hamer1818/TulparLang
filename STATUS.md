@@ -2338,6 +2338,19 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
   async işçi 5 331 → 78 (taban: thread kaydı). Kaçış yolları (dizgi, kap, anahtar,
   kapanış, struct dizisi, iç thread, async) zehir kipinde sınanıyor; beş sabotaj
   kırmızı. `tests/thread_bellek.test.tpr` 8 test.
+- ✅ **D3 derinlik katmanı (2026-11-30).** İç içe kontrol noktalarında dış noktanın kabına iç
+  noktadan yazılan değer (dizgi, kap, anahtar, kapanış) ve sığ arena kabının büyüyen tamponu
+  iç drop'ta bırakılıyordu (normal kipte bile çöp/`null`/`<object>`, bir desende SIGSEGV).
+  Artık değer kabın derinliğine kopyalanıyor, kopya o derinlikte bırakılıyor (20 000 tur × 80
+  iç içe kopya: heap +1 KB). Nokta dışında kurulan arena kabına (`fromJson`/`keys`/`range`)
+  nokta içinden yazma da düzeldi. Noktayı aşan **yerel** (Kural 4.2, `acc = acc + x`) de:
+  `arena_save` çağıran fonksiyonda derleyici yerelin bildirim derinliğini saklıyor, atamayı o
+  derinliğe kopyalıyor (nokta açmayan fonksiyonda kod yok — 40 örnek bayt bayt aynı). Bedel:
+  nokta dışında bildirilen yerelin kopyası kalıcı (elle `persist()` kadar). K131 lint'i
+  kaldırıldı. `tests/d3_derinlik.test.tpr` 23 test; sabotajlar ve bariyersiz kontrol kırmızı.
+- 🟡 **Noktayı aşan yerel, kalan kollar.** Noktayı başka fonksiyonda açan desen (yardımcı
+  `arena_save`'i döndürüyorsa) kopyalanmıyor; nokta dışında bildirilen yerele döngüde atama
+  her turda bir kalıcı kopya bırakıyor (çerçeve ömrü yok).
 - ✅ **Wings evented (2026-11-26).** Bloklamayan yazma, pipelining düzeltmesi,
   `evented_workers(n)` çok çekirdek; gecikme histogramı Wings Serve Modes.md'de.
 - ✅ **Result + `?` (2026-11-26).** `import "sonuc"` (ya da `"result"`):
