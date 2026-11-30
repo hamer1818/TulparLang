@@ -438,10 +438,14 @@ print(c[0]);
 
 - `thread_create(isci, arg)` yeni işletim sistemi iş parçacığı; `arg` **derin kopyalanır**,
   sonuç `thread_join` ile **kopya** olarak döner. İş parçacığı başına arena.
-- İşçinin global'e ya da kalıcı kaba yazdığı veri iş parçacığı bittikten sonra da sağlamdır.
-  İş parçacığı bitince arenasının yalnız kesin ölü kısmı bırakılır (2026-11-27): kontrol
-  noktaları dışında hiç ayırmamış işçinin arenası tümüyle, diğerinin ilk bloğu (4 KB)
-  dışındaki boş blokları.
+- **Üç ömür:** süreç > iş parçacığı > kontrol noktası. İşçide kontrol noktası dışında kurulan
+  her değer **iş parçacığı ömürlüdür** ve iş parçacığı bitince bırakılır (arena, kaplar,
+  argüman kopyası, async bağlamı — 2026-11-30). Bir değer, kabından kısa yaşıyorsa yazılırken
+  kopyalanır: işçinin global'e ya da başka bir kalıcı kaba yazdığı veri (dizgi, kap, anahtar,
+  kapanış, struct dizisi) kopya olarak gider ve iş parçacığı bittikten sonra da sağlamdır;
+  işçinin kendi kabına iç kontrol noktasından yazılan değer de kopyalanır (istekler arası
+  önbellek). Kopya olduğu için yazmadan sonra işçideki aslını değiştirmek globaldekine
+  yansımaz (zaten §8.1'e göre tanımsız).
 - Paylaşılan değişebilir global'e `mutex_*` ya da `atomic_*` ile erişilir; korumasız erişim
   tanımsızdır (tip denetimi uyarır). `@thread_local` iş parçacığı başına global.
 - `async func` + `await`: tek iş parçacığında kooperatif coroutine'ler (masaüstü, web ve Android).
@@ -453,7 +457,8 @@ print(c[0]);
   açıkken `await` serbesttir.
 - Coroutine içinde açılan kontrol noktası, bir sonraki `await`'ten **önce** kapanmalıdır;
   açıkken `await` yakalanabilir bir hata atar (`@frame async` aynı sebeple derlenmez).
-- Görev argümanı, promise değeri ve `gather` argümanı kalıcıya kaçar (geçiciyse kopya).
+- Görev argümanı, promise değeri ve `gather` argümanı zamanlayıcıya, yani iş parçacığı
+  ömrüne kaçar (kontrol noktası değeriyse kopya).
 - Promise sıradan bir nesnedir: kontrol noktası içinde kurulup yerine gelmiş promise drop'ta
   serbest kalır (sonra okumak Kural 2.1 gereği tanımsız); drop anında **bekleyen** promise
   kalıcıya terfi eder (`mem_stats()["promoted_promises"]` sayar). Global'e yazılan promise
@@ -477,6 +482,19 @@ thread_join(thread_create(isci, 1));
 print(g[0]["ad"] + " " + toString(len(g[0]["l"])));
 // cikti:
 // is-1 2
+```
+
+```tpr
+var g_f = () => "";
+func isci(int k): int {
+    str ad = "is-" + toString(k);
+    g_f = () => ad + "!";
+    return 0;
+}
+thread_join(thread_create(isci, 3));
+print(g_f());
+// cikti:
+// is-3!
 ```
 
 ```tpr

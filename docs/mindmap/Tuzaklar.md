@@ -2571,9 +2571,17 @@ thread'de bu doğru. İşçi thread'in arenasını thread bitince bırakmak içi
    değerleri ona kopyalanmadan yazıldı, drop'ta sarktı: `0 0 <closure>`. Hiçbir paket bu
    deseni işçide koşmuyordu.
 Doğrusu üç ömür (süreç > thread > nokta) ve "değer kabından kısa yaşıyorsa kopyala" — sıcak
-yolda tasarım değişikliği. Uygulanan: yalnız **kesin ölü** blokları bırak (uç en baştaysa
-tamamı, değilse ucun ötesi), işçinin ilk bloğu 4 KB. Desen kapısı:
-`tests/thread_bellek.test.tpr` (`run_isci_onbellegi`).
+yolda tasarım değişikliği. Ara çözüm (2026-11-27): yalnız **kesin ölü** blokları bırak.
+**Uygulandı (2026-11-30, "THREAD YASAM KATMANI"):** işçinin nokta dışı kapları ayrı bir
+thread bölgesinde; bariyer kap ile değerin ömrünü karşılaştırıyor (1. denemenin kabı artık
+"thread", global'e kopya gidiyor; 2. denemenin önbelleği "thread kabı", iç noktanın değeri
+ona kopyalanıyor). Thread bitince her şey bırakılıyor. Gözden kaçması kolay üç kaçış yolu
+sabotajla doğrulandı: süreç kabına **anahtar** (`obj_key_alloc` top==0'da arenaya
+yazıyordu), global'e **atama** (`aot_persist_escape` "yerleşmiş" dizgiyi kopyalamıyordu),
+**kapanış ortamı** (yerinde terfi thread kümesinden de çıkmalı). Async zamanlayıcısının
+kaçışları ayrı bir giriş istedi: süreç ömrüne kaçırmak her promise'i ölümsüz yapıyordu.
+Desen kapısı: `tests/thread_bellek.test.tpr` (`run_isci_onbellegi`,
+`run_isci_kacislari_sag`).
 
 **Ders:** bir belleği serbest bırakmadan önce "ona kim bakıyor olabilir" sorusunu
 bariyerin kendi tanımıyla sor; ve yeşil suite'e değil, değiştirdiğin semantiğin
