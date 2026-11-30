@@ -13,6 +13,20 @@ tag still works;
 
 ## [Unreleased]
 
+### Kaldırıldı — eski oyun hattı: tame / arcade / scene3d, raylib, TameEngine
+
+- `import "tame"` / `"arcade"` / `"scene3d"` ve bütün `tm_*` / `tm3_*` yerleşikleri (114) kaldırıldı;
+  vendored raylib ve `libtulpar_tame*.a` arşivleri artık üretilmiyor. Oyun motoru ayrı depoda
+  (tulpar-engine) ve yerel eklenti (`--ext`) olarak bağlanıyor; bu hattı kullanmıyordu.
+- TameEngine sahne editörü ve sürümdeki `TameEngine-<platform>.tar.gz` paketleri artık yayınlanmıyor
+  (eski sürümler varlıklarını koruyor). 68 oyun/sahne örneği, `examples/en/` ikizleri ve `web_demo/` silindi.
+- Web hedefi yalnız runtime'a linkleniyor; HTML kabuğu düz bir konsol (`print` → `<pre>`).
+- Android: eklenti kullanmayan programın giriş noktası artık `libtulpar_android_kabuk.a`
+  (NativeActivity kabuğu); Android kiti bu arşivi de taşıyor.
+- Betikler yeniden adlandırıldı: `wasm/build_tame_web.sh` → `wasm/build_runtime_web.sh`,
+  `android/build_tame_android.sh` → `android/build_runtime_android.sh`.
+- CI: TameEngine paketleme/yükleme adımları ve yalnız raylib için kurulan X11 paketleri kalktı.
+
 ### Eklendi — FFI: C struct'ı DEĞER olarak geçirme ve döndürme (K304)
 
 - Bildirimde `"p: struct Nokta"` / `"returns": "struct Nokta"`; `Nokta` kutusuz (`@repr(C)`) bir Tulpar struct'ı.

@@ -42,7 +42,7 @@ if ! command -v em++ >/dev/null 2>&1 && [ -f "$ROOT/wasm/emsdk/emsdk_env.sh" ]; 
   source "$ROOT/wasm/emsdk/emsdk_env.sh" >/dev/null 2>&1
 fi
 command -v em++ >/dev/null 2>&1 || atla "em++ yok (source wasm/emsdk/emsdk_env.sh)"
-[ -f "$ROOT/wasm/dist/libtulpar_runtime_web.a" ] || atla "wasm/dist arsivi yok (wasm/build_tame_web.sh)"
+[ -f "$ROOT/wasm/dist/libtulpar_runtime_web.a" ] || atla "wasm/dist arsivi yok (wasm/build_runtime_web.sh)"
 NODE="${EMSDK_NODE:-}"
 [ -n "$NODE" ] && [ -x "$NODE" ] || NODE="$(command -v node || true)"
 [ -n "$NODE" ] || atla "node yok"

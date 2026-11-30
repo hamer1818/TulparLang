@@ -320,7 +320,6 @@ if [ -n "$RTA" ] && [ -n "$CC_BIN" ] && [ -n "$AR_BIN" ]; then
       *) cp "$TUL" "$S/" ;;
     esac
     cp "$RTA/libtulpar_runtime.a" "$S/"
-    [ -f "$RTA/libtulpar_tame.a" ] && cp "$RTA/libtulpar_tame.a" "$S/"
     TUL_ESKI=$TUL
     TUL="$S/$(basename "$TUL")"
     printf 'print("runtime");\n' > "$TMP/rt/p.tpr"

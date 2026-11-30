@@ -646,7 +646,7 @@ static std::string aot_extra_link_flags() {
 // `tulpar build --target=web` main.cpp'den bu bayrağı kurar. Codegen'e
 // backend->target_web olarak taşınır (VMValue ABI'sini sret+byval'a çevirir
 // ve emit'te wasm32 triple'ı seçer); link adımı clang++ yerine em++ ile
-// wasm/dist arşivlerine (build_tame_web.sh çıktıları) yapılır.
+// wasm/dist arşivlerine (build_runtime_web.sh çıktıları) yapılır.
 static int g_target_web = 0;
 
 void aot_set_target_web(int enable) {
@@ -713,7 +713,7 @@ static std::string find_android_script(const char *name) {
 // Linux/macOS host'tan derleniyor (Windows host'ta VMValue codegen'i sret
 // ABI'sine kayar — NDK arşivleriyle uyumsuz olur), Windows'ta boş döner.
 //
-// ARAMA android/build_tame_android.sh ile AYNI yerlere bakmalı. Eskiden ikisi
+// ARAMA android/build_runtime_android.sh ile AYNI yerlere bakmalı. Eskiden ikisi
 // de yalnız `~/Android/android-ndk-*`'a (tek başına indirilen NDK) bakıyordu;
 // Android Studio ise NDK'yı SDK'nın İÇİNE, `<sdk>/ndk/<sürüm>` altına koyuyor.
 // Sonuç ölçüldü: makinede çalışır bir NDK dururken hem betik hem sürücü
@@ -1107,9 +1107,8 @@ static void write_android_resources(const std::string &stage,
 }
 
 // Oyun asset'lerini (ses/sprite/font dosyaları) staging assets/'ine kopyala.
-// package_apk.sh bunu `aapt2 link -A` ile APK'ya koyar; raylib Android'de
-// AAssetManager üzerinden AYNI göreceli yollarla okur — yani masaüstünde
-// çalışan `load_texture("top.png")` cihazda değişiklik istemez. Kaynak dizin:
+// package_apk.sh bunu `aapt2 link -A` ile APK'ya koyar; programin NativeActivity
+// kabugunu getiren eklenti onlari AAssetManager uzerinden okur. Kaynak dizin:
 // TULPAR_ANDROID_ASSETS env'i (web'in TULPAR_WEB_ASSETS'inin eşi) ya da
 // tulpar.toml [android] assets anahtarı.
 static void stage_android_assets(const std::string &stage,
@@ -1385,8 +1384,8 @@ static std::string build_web_link_search_dirs() {
 }
 
 // ARŞİV TAZELİĞİ: wasm/dist ve android/dist elle derleniyor (bu makinede
-// emsdk/NDK olmayabilir, CI'da hiç yok). `tame_impl.c`'ye yeni bir sembol
-// eklenip arşiv tazelenmeyince link `undefined symbol: aot_tm_...` diyor ve
+// emsdk/NDK olmayabilir, CI'da hiç yok). Runtime'a yeni bir sembol
+// eklenip arşiv tazelenmeyince link `undefined symbol: aot_...` diyor ve
 // bu, sorunun ne olduğunu SÖYLEMEYEN bir mesaj: eksik olan kodun kendisi
 // değil, arşivin bayatlığı. Aynı hataya en az üç kez çarpıldı.
 //
@@ -1396,7 +1395,6 @@ static std::string build_web_link_search_dirs() {
 static void warn_if_prebuilt_archive_stale(const char *dist_dir,
                                            const char *rebuild_cmd) {
   static const char *srcs[] = {
-      "runtime/tame_impl.c", "runtime/tame_bindings.cpp",
       "src/vm/runtime_bindings.cpp", "src/vm/vm.cpp",
       "src/vm/runtime_server.cpp",
   };
@@ -1437,9 +1435,9 @@ static void warn_if_prebuilt_archive_stale(const char *dist_dir,
 }
 
 // Web hedefinin HTML kabuğu. em++'a .html ürettirmiyoruz: emcc'nin HTML
-// çıktısı html-minifier-terser (npm) ister ve vendored SDK'larda yoktur;
-// kendi kabuğumuz hem bağımlılıksız hem de oyuna uygun (koyu, ortalanmış
-// canvas). Emscripten GLFW canvas'ı Module.canvas'tan bulur.
+// çıktısı html-minifier-terser (npm) ister ve vendored SDK'larda yoktur.
+// Kabuk programın stdout/stderr'ini sayfadaki bir <pre>'ye yazar. (2026-11-30'a
+// kadar raylib canvas'ı + dokunmatik gamepad taşıyordu; tame hattı kaldırıldı.)
 static void write_web_shell_html(const char *exe_filename) {
   char html_path[512];
   snprintf(html_path, sizeof(html_path), "%s.html", exe_filename);
@@ -1456,117 +1454,32 @@ static void write_web_shell_html(const char *exe_filename) {
           "<meta charset=\"utf-8\">\n"
           "<meta name=\"viewport\" content=\"width=device-width,"
           "initial-scale=1\">\n"
-          "<title>%s — Tulpar Tame</title>\n"
-          "<style>html,body{margin:0;height:100%%;background:#14141e;"
-          "display:flex;align-items:center;justify-content:center;"
-          "overflow:hidden}canvas{max-width:100%%;max-height:100%%;"
-          "outline:none}#err{position:fixed;left:0;right:0;bottom:0;"
-          "max-height:45%%;overflow:auto;background:#300;color:#faa;"
-          "font:12px monospace;padding:8px;white-space:pre-wrap;"
-          "display:none;z-index:9}"
-          // --- Dokunmatik kontroller (yalniz dokunmatik cihazlarda gorunur) ---
-          "#touch{display:none;position:fixed;left:0;right:0;bottom:0;z-index:8;"
-          "justify-content:space-between;align-items:flex-end;padding:14px;"
-          "pointer-events:none;-webkit-user-select:none;user-select:none}"
-          "#touch>div{pointer-events:auto}"
-          "#touch button{width:58px;height:58px;margin:3px;border-radius:12px;"
-          "border:1px solid #3a3a5a;background:rgba(40,40,64,.62);color:#ffd45e;"
-          "font:700 22px system-ui;touch-action:none;-webkit-tap-highlight-color:transparent}"
-          "#touch button.act{background:rgba(255,212,94,.55);color:#111}"
-          "#touch .row{display:flex;justify-content:center}"
-          "#touch .big{width:74px;height:74px;font-size:20px}"
-          "#touch .act-group{display:flex;align-items:center}"
-          "@media (pointer:coarse){#touch{display:flex}}</style>\n"
+          "<title>%s — Tulpar</title>\n"
+          "<style>html,body{margin:0;background:#14141e;color:#e6e6f0}"
+          "#out{font:13px/1.45 monospace;padding:12px;white-space:pre-wrap;"
+          "margin:0}.err{color:#faa}</style>\n"
           "</head>\n<body>\n"
-          "<canvas id=\"canvas\" oncontextmenu=\"event.preventDefault()\" "
-          "tabindex=\"-1\"></canvas>\n"
-          // Dokunmatik gamepad: yon pad'i (sol) + aksiyon/R (sag). Butonlar
-          // sentetik KeyboardEvent uretir (dogrulandi: raylib/emscripten bunlari
-          // okuyor); masaustunde @media pointer:coarse ile gizli.
-          "<div id=\"touch\">"
-          "<div class=\"pad\">"
-          "<div class=\"row\"><button id=\"tU\">&#9650;</button></div>"
-          "<div class=\"row\"><button id=\"tL\">&#9664;</button>"
-          "<button id=\"tD\">&#9660;</button>"
-          "<button id=\"tR\">&#9654;</button></div></div>"
-          "<div class=\"act-group\"><button id=\"tS\">R</button>"
-          "<button id=\"tA\" class=\"big\">&#9679;</button></div>"
-          "</div>\n"
-          "<pre id=\"err\"></pre>\n"
+          "<pre id=\"out\"></pre>\n"
           "<script>\n"
-          "// Hata/stderr'i sayfada goster — konsol acmadan teshis icin.\n"
-          "var errBox=document.getElementById('err');\n"
-          "function showErr(m){errBox.style.display='block';"
-          "errBox.textContent+=m+'\\n';}\n"
-          "window.onerror=function(m,s,l,c,e)"
-          "{showErr('[onerror] '+m+' @'+s+':'+l);};\n"
+          "var out=document.getElementById('out');\n"
+          "function yaz(t,c){var s=document.createElement('span');"
+          "if(c)s.className=c;s.textContent=t+'\\n';out.appendChild(s);}\n"
+          "window.onerror=function(m,s,l){yaz('[onerror] '+m+' @'+s+':'+l,'err');};\n"
           "window.addEventListener('unhandledrejection',function(ev)"
-          "{showErr('[promise] '+ev.reason);});\n"
-          "var Module={canvas:document.getElementById('canvas'),"
-          "printErr:function(t){console.error(t);showErr(t);},"
-          "onAbort:function(w){showErr('[abort] '+w);}};\n"
+          "{yaz('[promise] '+ev.reason,'err');});\n"
+          "var Module={print:function(t){yaz(t);},"
+          "printErr:function(t){console.error(t);yaz(t,'err');},"
+          "onAbort:function(w){yaz('[abort] '+w,'err');}};\n"
           "</script>\n"
           "<script src=\"%s.js\"></script>\n"
-          // Dokunmatik butonlari klavye olaylarina bagla (pointerdown->keydown,
-          // birak->keyup). Tutulan yon (key_down) ve tek dokunus (key_pressed)
-          // ikisi de calisir. Canvas + document + window'a gonderilir.
-          "<script>\n"
-          "(function(){var C=document.getElementById('canvas');"
-          "function K(code,kc){return{code:code,"
-          "key:code.indexOf('Arrow')===0?code:(code==='Space'?' ':'r'),"
-          "keyCode:kc,which:kc,bubbles:true,cancelable:true};}"
-          "function fire(t,k){var e=new KeyboardEvent(t,k);"
-          "(C||document).dispatchEvent(e);document.dispatchEvent(e);"
-          "window.dispatchEvent(e);}"
-          "function bind(id,code,kc){var el=document.getElementById(id);"
-          "if(!el)return;var k=K(code,kc);"
-          "var d=function(e){e.preventDefault();fire('keydown',k);"
-          "el.classList.add('act');};"
-          "var u=function(e){e.preventDefault();fire('keyup',k);"
-          "el.classList.remove('act');};"
-          "el.addEventListener('pointerdown',d);"
-          "el.addEventListener('pointerup',u);"
-          "el.addEventListener('pointerleave',u);"
-          "el.addEventListener('pointercancel',u);}"
-          "bind('tL','ArrowLeft',37);bind('tR','ArrowRight',39);"
-          "bind('tU','ArrowUp',38);bind('tD','ArrowDown',40);"
-          "bind('tA','Space',32);bind('tS','KeyR',82);})();\n"
-          "</script>\n"
           "</body>\n</html>\n",
           base, base);
   fclose(f);
 }
 
-// tame (2D oyun kütüphanesi) link bayrakları — yalnız program "tame" import
-// ettiğinde (veya doğrudan bir tm_* builtin çağırdığında) eklenir; sıradan
-// binary'ler GL/pencere bağımlılığı almaz. libtulpar_tame.a = vendored raylib
-// + aot_tm_* binding'leri (bkz. CMakeLists "Tame" bölümü).
-//
-// Sıralama: tame, AOT_LINK_LIB_FLAGS'ten (yani -ltulpar_runtime'dan) ÖNCE
-// gelmeli — GNU ld arşivleri soldan sağa çözer; kullanıcı objesinin aot_tm_*
-// referanslarını tame karşılar, tame'in vm_make_* referanslarını sağındaki
-// libtulpar_runtime.a karşılar.
-//
-// Linux'ta -lX11/-lGL gerekmez: raylib'in GLFW'si X11 kütüphanelerini ve GL'i
-// çalışma zamanında dlopen'lar (glad + GLFW modül yükleyicisi); -ldl zaten
-// temel bayraklarda var.
-static const char *tame_link_flags(int uses_tame) {
-  if (!uses_tame) return "";
-#if PLATFORM_WINDOWS
-  return " -ltulpar_tame -lopengl32 -lgdi32 -lwinmm";
-#elif PLATFORM_MACOS
-  return " -ltulpar_tame -framework Cocoa -framework IOKit"
-         " -framework CoreVideo -framework OpenGL"
-         " -framework CoreAudio -framework AudioToolbox";
-#else
-  return " -ltulpar_tame";
-#endif
-}
-
 // Yerel eklentilerin (K303) link bayraklari: yalniz BU derlemede bir
-// fonksiyonu ya da modulu kullanilan eklentiler (tame ile ayni ilke —
-// eklentiyi kullanmayan ikili ona baglanmaz). Sira: tame'den sonra,
-// -ltulpar_runtime'dan ONCE (eklenti arsivi runtime'in tulpar_ext_* ABI'sini
+// fonksiyonu ya da modulu kullanilan eklentiler (eklentiyi kullanmayan
+// ikili ona baglanmaz). Sira: -ltulpar_runtime'dan ONCE (eklenti arsivi runtime'in tulpar_ext_* ABI'sini
 // cagirabilir; GNU ld soldan saga cozer). Kullanilan bir eklentinin bu hedef
 // icin link bolumu yoksa derleme burada ADIYLA durur.
 static bool ext_link_flags_for(tulpar::ext::Platform target, const char *abi,
@@ -1908,10 +1821,13 @@ AOTResult aot_compile_with_filename_debug(const char *source,
         }
       }
     }
-    // Eklenti kullanan ve tame kullanmayan program (kendi NativeActivity
-    // kabugunu getiren bir eklenti, ornegin bir oyun motoru) tame arsivlerine
-    // ve GLES'e baglanmaz; geri kalan her Android programi eskisi gibi.
-    const bool android_tame = backend->uses_tame || !tulpar::ext::any_used();
+    // Android uygulamasinin giris noktasi (ANativeActivity_onCreate ->
+    // android_main -> programin main'i). Eklenti kullanan program (kendi
+    // NativeActivity kabugunu getiren bir eklenti, ornegin tulpar-engine)
+    // onu eklentiden alir; geri kalan her program runtime/android_kabuk.c'yi
+    // (libtulpar_android_kabuk.a). 2026-11-30'a kadar bu kabugu tame
+    // (raylib rcore_android) sagliyordu; tame hatti kaldirildi.
+    const bool android_kabuk = !tulpar::ext::any_used();
     // Arşiv tazeliği NDK aramasından ÖNCE. Sıra önemli: NDK'sız bir makinede
     // sürücü "NDK gerekir" deyip çıkıyordu, yani bayat arşiv uyarısı o yola
     // hiç varmıyordu — üstelik bayatlığı en kolay gözden kaçacağı makine tam
@@ -1920,7 +1836,7 @@ AOTResult aot_compile_with_filename_debug(const char *source,
     for (const char *abi : {"arm64-v8a", "x86_64"}) {
       std::string dist = std::string("android/dist/") + abi;
       warn_if_prebuilt_archive_stale(dist.c_str(),
-                                     "android/build_tame_android.sh");
+                                     "android/build_runtime_android.sh");
     }
     std::string ndk = find_android_ndk();
     std::string tc = ndk + "/toolchains/llvm/prebuilt/linux-x86_64/bin/";
@@ -1930,11 +1846,11 @@ AOTResult aot_compile_with_filename_debug(const char *source,
                   "[AOT] Android hedefi icin NDK gerekir: TULPAR_ANDROID_NDK "
                   "ayarlayin ya da Android Studio'dan NDK kurun "
                   "(~/Android/Sdk/ndk/*) "
-                  "(android/build_tame_android.sh ayni NDK'yi kullanir).",
+                  "(android/build_runtime_android.sh ayni NDK'yi kullanir).",
                   "[AOT] The android target needs the NDK: set "
                   "TULPAR_ANDROID_NDK or install the NDK from Android "
                   "Studio (~/Android/Sdk/ndk/*) "
-                  "(android/build_tame_android.sh uses the same NDK)."));
+                  "(android/build_runtime_android.sh uses the same NDK)."));
       llvm_backend_destroy(backend);
       ast_node_free(ast);
       return AOT_ERROR_LINK;
@@ -1989,14 +1905,14 @@ AOTResult aot_compile_with_filename_debug(const char *source,
                         " -Wl,-z,max-page-size=16384" + " -o \"" + libdir +
                         "/libtulpargame.so\" \"" + obj + "\" " +
                         build_android_link_search_dirs(a.abi) + android_ext_flags(a.abi) +
-                        (android_tame ? "-ltulpar_tame_android " : "") +
+                        (android_kabuk ? "-ltulpar_android_kabuk " : "") +
                         "-ltulpar_runtime_android -landroid -llog " +
-                        (android_tame ? "-lEGL -lGLESv2 " : "") + "-lOpenSLES -lm -ldl" +
+                        "-lOpenSLES -lm -ldl" +
                         extra + " 2>&1";
       {
         std::string dist = std::string("android/dist/") + a.abi;
         warn_if_prebuilt_archive_stale(dist.c_str(),
-                                       "android/build_tame_android.sh");
+                                       "android/build_runtime_android.sh");
       }
       AOT_PROGRESS("[AOT] Linking %s: libtulpargame.so\n", a.abi);
       int rc;
@@ -2013,9 +1929,9 @@ AOTResult aot_compile_with_filename_debug(const char *source,
         fprintf(stderr, "%s\n",
                 tulpar::i18n::tr_en(
                     "[AOT] Android linki icin android/dist arsivleri gerekir: "
-                    "once android/build_tame_android.sh calistirin.",
+                    "once android/build_runtime_android.sh calistirin.",
                     "[AOT] The android link needs the android/dist archives: "
-                    "run android/build_tame_android.sh first."));
+                    "run android/build_runtime_android.sh first."));
         llvm_backend_destroy(backend);
         ast_node_free(ast);
         return AOT_ERROR_LINK;
@@ -2251,15 +2167,11 @@ AOTResult aot_compile_with_filename_debug(const char *source,
   }
   if (g_target_web) {
     // Web hedefi: em++ (Emscripten) linkler → <out>.html + .js + .wasm.
-    // - USE_GLFW=3: raylib PLATFORM_WEB, Emscripten'in GLFW JS
-    //   implementasyonunu kullanır (rglfw.c web arşivinde yok).
-    // - ASYNCIFY: Tulpar oyunları bloklu `while (running())` döngüsü yazar;
-    //   raylib'in EndDrawing'i web'de emscripten_sleep çağırır — ASYNCIFY
-    //   bunu tarayıcının event-loop'una çevirir.
-    // - Arşiv sırası native ile aynı: tame, runtime'dan önce.
-    // - TULPAR_WEB_ASSETS=<dizin> → --preload-file (oyun varlıkları sanal
-    //   dosya sistemine aynı yolda gömülür).
-    warn_if_prebuilt_archive_stale("wasm/dist", "wasm/build_tame_web.sh");
+    // - ASYNCIFY: async/await web'de emscripten_fiber_* ile koşar (K233) ve
+    //   fiber'ler ASYNCIFY ister.
+    // - TULPAR_WEB_ASSETS=<dizin> → --preload-file (dosyalar sanal dosya
+    //   sistemine aynı yolda gömülür).
+    warn_if_prebuilt_archive_stale("wasm/dist", "wasm/build_runtime_web.sh");
     std::string web_dirs = build_web_link_search_dirs();
     std::string preload;
     if (const char *assets = getenv("TULPAR_WEB_ASSETS"); assets && *assets) {
@@ -2271,31 +2183,22 @@ AOTResult aot_compile_with_filename_debug(const char *source,
     // tampona yazılır; Tulpar main'i entry-hoisted VMValue alloca'larıyla
     // dolu olduğundan varsayılan 4KB kolayca taşar ("Aborted(Asyncify
     // stack overflow)") — 128KB güvenli.
-    // EXPORTED_RUNTIME_METHODS=HEAPF32: raylib'in ses arka ucu (miniaudio,
-    // raudio.c) ScriptProcessorNode geri-çağrısında `Module.HEAPF32.buffer`
-    // okur. Emscripten (>=3.x, burada 5.0) HEAP view'lerini artık Module'e
-    // OTOMATİK bağlamaz → `Module.HEAPF32` undefined → ses açan her oyun
-    // (load_sound/load_music) her audio-frame'de "Cannot read properties of
-    // undefined (reading 'buffer')" ile çöker. HEAPF32'yi Module'e export
-    // etmek (büyümede otomatik yeniden atanır) bunu giderir; sessiz oyunlar
-    // için de zararsız.
     snprintf(
         link_cmd, sizeof(link_cmd),
-        "em++ %s -o %s.js -O2 -sUSE_GLFW=3 -sASYNCIFY "
+        "em++ %s -o %s.js -O2 -sASYNCIFY "
         "-sASYNCIFY_STACK_SIZE=131072 "
         "-sALLOW_MEMORY_GROWTH -sSTACK_SIZE=2097152 "
-        "-sEXPORTED_RUNTIME_METHODS=HEAPF32 "
-        "%s%s -ltulpar_tame_web -ltulpar_runtime_web%s%s 2>&1",
+        "%s%s -ltulpar_runtime_web%s%s 2>&1",
         obj_filename, exe_filename, web_dirs.c_str(), ext_flags.c_str(), preload.c_str(),
         extra_flags.c_str());
   } else {
   snprintf(
       link_cmd, sizeof(link_cmd),
-      "%s %s%s -o %s%s %s %s%s%s%s%s 2>&1",
+      "%s %s%s -o %s%s %s %s%s%s%s 2>&1",
       aot_link_driver(), debug_flag,
       llvm_backend_link_nesneleri(backend, obj_filename), exe_filename, AOT_EXE_SUFFIX,
       AOT_LINK_PIE_FLAG, search_dirs.c_str(),
-      tame_link_flags(backend->uses_tame), ext_flags.c_str(), " " AOT_LINK_LIB_FLAGS,
+      ext_flags.c_str(), " " AOT_LINK_LIB_FLAGS,
       extra_flags.c_str());
   }
 
@@ -2327,11 +2230,11 @@ AOTResult aot_compile_with_filename_debug(const char *source,
               tulpar::i18n::tr_en(
                   "[AOT] Web hedefi icin em++ gerekir: 'source "
                   "wasm/emsdk/emsdk_env.sh' calistirin ve wasm/dist "
-                  "arsivlerinin (wasm/build_tame_web.sh) mevcut olduguna "
+                  "arsivlerinin (wasm/build_runtime_web.sh) mevcut olduguna "
                   "emin olun.",
                   "[AOT] The web target needs em++: run 'source "
                   "wasm/emsdk/emsdk_env.sh' and make sure the wasm/dist "
-                  "archives (wasm/build_tame_web.sh) exist."));
+                  "archives (wasm/build_runtime_web.sh) exist."));
     }
     llvm_backend_destroy(backend);
     ast_node_free(ast);
@@ -2435,11 +2338,11 @@ static AOTResult aot_compile_silent(const char *source,
   char link_cmd[8192];
   snprintf(
       link_cmd, sizeof(link_cmd),
-      "%s %s -o %s%s %s %s%s%s%s%s%s",
+      "%s %s -o %s%s %s %s%s%s%s%s",
       aot_link_driver(), llvm_backend_link_nesneleri(backend, obj_filename),
       exe_filename, AOT_EXE_SUFFIX,
       AOT_LINK_PIE_FLAG, silent_search_dirs.c_str(),
-      tame_link_flags(backend->uses_tame), silent_ext_flags.c_str(), " " AOT_LINK_LIB_FLAGS,
+      silent_ext_flags.c_str(), " " AOT_LINK_LIB_FLAGS,
       silent_extra_flags.c_str(), redirect.c_str());
 
 #if PLATFORM_WINDOWS && defined(__MINGW32__)

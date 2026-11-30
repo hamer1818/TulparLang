@@ -21,9 +21,11 @@ gec() { echo "  gecti  $1"; }
 kit() {  # kit <ad> <surum> [atlanacak dosya]
     local d="$T/k_$1/android"
     mkdir -p "$d/dist/arm64-v8a" "$d/dist/x86_64"
-    for f in package_apk.sh package_aab.sh install_run.sh symbolize.sh build_tame_android.sh \
-             dist/arm64-v8a/libtulpar_runtime_android.a dist/arm64-v8a/libtulpar_tame_android.a \
-             dist/x86_64/libtulpar_runtime_android.a dist/x86_64/libtulpar_tame_android.a; do
+    for f in package_apk.sh package_aab.sh install_run.sh symbolize.sh build_runtime_android.sh \
+             dist/arm64-v8a/libtulpar_runtime_android.a \
+             dist/x86_64/libtulpar_runtime_android.a \
+             dist/arm64-v8a/libtulpar_android_kabuk.a \
+             dist/x86_64/libtulpar_android_kabuk.a; do
         [ "$f" = "${3:-}" ] && continue
         echo "$1 $f" > "$d/$f"
     done
@@ -34,7 +36,7 @@ HEDEF="$T/kurulum"; mkdir -p "$HEDEF"
 
 kit bir v9.0.0
 "$TULPAR" update --test-android-kit="$T/bir.tar.gz,$HEDEF,v9.0.0" >/dev/null 2>&1 \
-    && grep -qx 'TulparLang v9.0.0' "$HEDEF/android/SURUM" && [ -f "$HEDEF/android/dist/x86_64/libtulpar_tame_android.a" ] \
+    && grep -qx 'TulparLang v9.0.0' "$HEDEF/android/SURUM" && [ -f "$HEDEF/android/dist/x86_64/libtulpar_runtime_android.a" ] \
     && gec "(1) tam kit kuruldu" || dus "(1) tam kit kurulmadi"
 
 kit iki v9.0.1

@@ -28,7 +28,7 @@ if [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/ma
   export TULPAR_ANDROID_NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
   test -x "$TULPAR_ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar" || {
     echo "::error::NDK yok ($TULPAR_ANDROID_NDK) — android dist kapisi olcemez"; exit 1; }
-  ./wasm/build_tame_web.sh && ./android/build_tame_android.sh || exit 1
+  ./wasm/build_runtime_web.sh && ./android/build_runtime_android.sh || exit 1
   echo "kaynak=yerinde" >> "$OUT"; exit 0
 fi
 

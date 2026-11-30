@@ -161,8 +161,9 @@ blok yapısını bozma. C tarafı (`runtime/`) bozmaları gerçek `./build.sh` i
 Android doğrulaması `adb screencap` ile (yerel pencere yok). Görsel/oynanış testini
 **kullanıcı yapar** — Claude derler, paketler, kurar ve durur.
 
-Bu kısıt motorun tasarımını belirledi: [[Scene3D]]'in **654 testi** pencere açmadan koşuyor
-çünkü cihaz okuması tek yere hapsedilmiş ve karar mantığı saf fonksiyonlara ayrılmış.
+Bu kısıt eski scene3d motorunun tasarımını belirledi (hat 2026-11-30'da kaldırıldı): **654
+testi** pencere açmadan koşuyordu çünkü cihaz okuması tek yere hapsedilmiş ve karar mantığı
+saf fonksiyonlara ayrılmıştı. Desen hâlâ geçerli: cihazı tek yere hapset, kararı saf tut.
 
 ## Metin genişliği penceresiz ÖLÇÜLEMEZ
 `text_width()` pencere yokken **0 döner** → her yerleşim karşılaştırması
@@ -182,4 +183,4 @@ taşmalar çıktı. → [[Tuzaklar]]
 - **Kökteki bayat `.a` arşivleri** taze derlemeyi gölgeler; `cp build-linux/libtulpar_*.a ./`.
 
 ## İlgili
-[[Tuzaklar]] · [[Build System]] · [[Scene3D]] · [[Editor]] · [[Type Inference]] · [[Roadmap]]
+[[Tuzaklar]] · [[Build System]] · [[Type Inference]] · [[Roadmap]]

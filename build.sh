@@ -417,19 +417,13 @@ if [ "$ACTION" = "suites" ]; then
         # her kosumda dogrulaniyor. Yeni bir kacis bulundugunda once
         # tabloya eklenir (kirmizi verir), sonra desen duzeltilir.
         kapi_kuyruk "Kapi self-testi basarisiz!" python3 tests/source_gates.py --selftest
-        # Kama mesh'i: rampa artık gerçek bir mesh. GÖZLE doğrulamak pencere
-        # açmayı gerektirir (depoda yasak) ve ters sarılmış bir üçgen
-        # arkayüz ayıklamasıyla sessizce GÖRÜNMEZ olur — yani hata "hata yok"
-        # gibi durur. Denetim üçgenleri C kaynağından okuyup sarma yönünü,
-        # kapalılığı ve eğimin fizikle aynı tanımda olduğunu ölçüyor.
-        kapi_kuyruk "Kama mesh denetimi basarisiz!" python3 tests/wedge_mesh_check.py
         # Önceden derlenmiş web/Android arşivleri ↔ builtin tablosu.
         # Aşağıdaki zaman damgası denetiminin YERİNE geçiyor (o yalnız
         # "kaynak daha yeni" diyebiliyordu); bu, EKSİK SEMBOLLERİ adıyla
-        # sayıyor. Ayrım işe yaradı: wasm/dist beş gün bayat kaldı, scene3d'nin
-        # her web derlemesi link'te patlıyordu ve sarı satırı kimse okumadı.
-        # Iki aileyi de sayiyor: tame (aot_tm_*) ve cekirdek runtime.
-        # (Motor koprusu ailesi 2026-09-20'de ayri depoya tasindi.)
+        # sayıyor. Ayrım işe yaradı: wasm/dist beş gün bayat kaldı, her web
+        # derlemesi link'te patlıyordu ve sarı satırı kimse okumadı.
+        # Yalnız cekirdek runtime ailesini sayiyor (tame ailesi 2026-11-30'da
+        # kaldirildi; motor koprusu 2026-09-20'de ayri depoya tasindi).
         kapi_kuyruk "Dist arsiv denetimi basarisiz!" python3 tests/dist_archive_audit.py
         # WEB'E GERCEKTEN LINK: arsiv denetimi sembol sayar, link etmez.
         # try/catch (ve `import "test"` eden her program) web'de
@@ -987,12 +981,14 @@ if [ "$ACTION" = "suites" ]; then
     # (bayat arşivler + NDK aramasının Android Studio kurulumunu görmemesi).
     # Masaüstü build'i, 59 süit ve tüm örnekler bu süre boyunca yeşildi.
     #
-    # scene3d SEÇİLDİ çünkü tame'i de içeriyor — tek derleme iki arşivi birden
+    # Eklentisiz düz bir program: runtime arşivini ve eklentisiz programlara
+    # bağlanan NativeActivity kabuğunu (libtulpar_android_kabuk.a) birlikte
     # sınıyor. NDK yoksa ATLANIYOR: NDK'sı olmayan geliştiriciyi kırmızıya
     # boğmak yanlış olur (dist denetimindeki aynı gerekçe).
     if [ -z "$TULPAR_NO_ANDROID_SMOKE" ] && [ -x ./tulpar ]; then
         ASMOKE=$(mktemp -d)
-        ASMOKE_OUT=$(DISPLAY= ./tulpar build --target=android                             examples/scene3d_collector.tpr "$ASMOKE/tulparsmoke" 2>&1)
+        printf 'print("tulpar android");\n' > "$ASMOKE/tulparsmoke.tpr"
+        ASMOKE_OUT=$(DISPLAY= ./tulpar build --target=android "$ASMOKE/tulparsmoke.tpr" "$ASMOKE/tulparsmoke" 2>&1)
         ASMOKE_MAN="$ASMOKE/tulparsmoke_apk/AndroidManifest.xml"
         # ÖN KOŞUL EKSİKLİĞİ ile KIRIK DERLEME ayrı şeyler. İkisi de "başarısız"
         # gibi görünüyor ama yalnız ikincisi bir kusur.
@@ -1113,7 +1109,7 @@ if [ "$ACTION" = "suites" ]; then
     # kapatmaya çalıştığı hata. Bu blok yalnız python3 yokken devreye giriyor.
     DIST_SRC_NEWEST=""
     if ! command -v python3 >/dev/null 2>&1; then
-        DIST_SRC_NEWEST=$(ls -t runtime/tame_impl.c runtime/tame_bindings.cpp                               src/vm/runtime_bindings.cpp src/vm/vm.cpp 2>/dev/null | head -1)
+        DIST_SRC_NEWEST=$(ls -t src/vm/runtime_bindings.cpp src/vm/vm.cpp 2>/dev/null | head -1)
     fi
     if [ -n "$DIST_SRC_NEWEST" ]; then
         for d in wasm/dist android/dist/arm64-v8a android/dist/x86_64; do
@@ -1123,8 +1119,8 @@ if [ "$ACTION" = "suites" ]; then
             if [ "$DIST_SRC_NEWEST" -nt "$oldest" ]; then
                 echo -e "${YELLOW}arsiv BAYAT: $d ($DIST_SRC_NEWEST daha yeni)${NC}"
                 case "$d" in
-                    wasm*) echo "   tazele: wasm/build_tame_web.sh" ;;
-                    *)     echo "   tazele: android/build_tame_android.sh" ;;
+                    wasm*) echo "   tazele: wasm/build_runtime_web.sh" ;;
+                    *)     echo "   tazele: android/build_runtime_android.sh" ;;
                 esac
             fi
         done
@@ -1762,12 +1758,6 @@ TPREOF
     # dizisiyle bayt bayt ayni oldugu (C++ sondasi, pozitif kontrol).
     kapi_kuyruk "@repr(C) yerlesimi bozuk!" bash tests/repr_c.sh ./tulpar
 
-    # Kod üretimi DENKLİK denetimi (scene3d_export + sahne JSON'ları) 2026-09-22'de
-    # ÇIKARILDI: sahne/arayüz hattı artık tulpar-engine deposunda ölçülüyor.
-    # Kapı `examples/scene3d_export.tpr`yi çalıştırıp ürettiği kodun aynı sahneyi
-    # kurduğunu doğruluyordu; örnek ve sahne JSON'ları depoda duruyor, yalnız CI
-    # kapısı kalktı. Geri isteyen: git log -- build.sh (bu satırın commit'i).
-
     kapi_kuyrugu_bosalt
     kapi_sure_ozeti
     rm -rf "$KAPI_DIR"
@@ -1778,15 +1768,6 @@ fi
 
 if [ "$ACTION" = "test" ]; then
     hw_begin
-    # SESSIZ KOSUM. Ornek kosucusu pencere acan oyunlari 2 saniyelik bir
-    # "smoke" ile GERCEKTEN calistiriyor; arcade/tame oyunlari raylib ses
-    # aygitini acip carpisma/skor/olum sesleri caliyor. Otomatik bir kosumun
-    # makinenin basindaki insana ses dinletmesi icin hicbir sebep yok
-    # (kullanici 2026-09-16'da bildirdi). Aygit YINE aciliyor — kapanmasi
-    # kapsamayi sessizce dusururdu, cunku o zaman `load_sound` -1 doner ve ses
-    # yolu hic kosmaz; yalniz ana seviye 0'a cekiliyor.
-    # Duymak icin: TULPAR_TAME_MUTE=0 ./build.sh test
-    export TULPAR_TAME_MUTE="${TULPAR_TAME_MUTE:-1}"
     # Ensure tulpar exists
     if [ ! -f "tulpar" ]; then
         echo "Executable 'tulpar' not found. Building first..."
@@ -1826,11 +1807,8 @@ if [ "$ACTION" = "test" ]; then
                         "wings_todo_api.tpr" "wings_auth_api.tpr" \
                         "wings_notes_db.tpr" "wings_redirect.tpr" \
                         "wings_features_api.tpr" "wings_orm_resource.tpr" \
-                        "tulpar_api_demo.tpr" "utils.tpr" \
-                        "41_struct_entities.tpr")
-    # Buradaki tame/arcade/scene3d/tame3d girdileri 2026-09-22'de ÇIKARILDI:
-    # o örnekler artık iş kuyruğuna hiç girmiyor (bkz. `GRAFIK_DESEN`), yani
-    # liste kaydı ölü ayardı. Kalanlar sunucu örnekleri — pencere değil,
+                        "tulpar_api_demo.tpr" "utils.tpr")
+    # Hepsi sunucu örnekleri (+ modül-yalnız utils.tpr) — pencere değil,
     # `accept()` bekledikleri için compile-only + 2 saniyelik canlılık smoke'u.
 
     # HTTP smoke probes. The 2-second alive check above only verifies the
@@ -1959,8 +1937,8 @@ if [ "$ACTION" = "test" ]; then
 
         # Separate compile vs run budgets. These used to share one 30s cap,
         # which was sized for a SERIAL suite: under `xargs -P$(nproc)` the
-        # heaviest example (arcade_launcher — 13 namespaced games + arcade +
-        # tame, ~10s of LLVM work unloaded) competes with N-1 other AOT
+        # heaviest example (once arcade_launcher — 13 namespaced games, ~10s
+        # of LLVM work unloaded) competes with N-1 other AOT
         # compiles for the same cores and blew straight past 30s on a
         # 4-core CI runner. Compile time legitimately scales with parallel
         # contention, so it gets a generous ceiling that still catches a
@@ -1991,25 +1969,6 @@ if [ "$ACTION" = "test" ]; then
         $COMPILE_TIMEOUT_CMD ./tulpar --aot "$example" > "$compile_log" 2>&1
         local compile_rc=$?
         if [ $compile_rc -eq 0 ] && [ -f "$out_path" ]; then
-            # PENCERE ACAN ORNEKLER WINDOWS'TA CALISTIRILMAZ, yalniz derlenir.
-            #
-            # Linux/macOS'ta bu ornekler DISPLAY/WAYLAND_DISPLAY bosaltilarak
-            # 2 saniyelik smoke aliyor ve raylib'in TULPAR PATCH'li
-            # InitWindow'u ekransiz ortamda duzgunce exit 0 donuyor. Windows'ta
-            # "DISPLAY" diye bir kavram YOK: raylib gercek bir pencere acmayi
-            # deniyor ve ekransiz CI runner'inda SIGSEGV veriyor. OLCULDU
-            # (2026-09-21, Windows isi ilk kez test kosunca): 23 ornek
-            # "smoke crashed, exit 139" ile dustu — hicbiri gercek bir
-            # gerileme degildi.
-            #
-            # Derleme + link YINE olculuyor; Windows ayaginin asil kattigi
-            # deger zaten o (uretilen tulpar.exe gercekten program
-            # derleyebiliyor mu). Atlanan tek sey CALISTIRMA ve bu GORUNUR
-            # bir etiketle bildiriliyor, sessizce degil.
-            #
-            # Liste ELLE TUTULMUYOR: ornegin kendi `import` satirlarindan
-            # turetiliyor, yani yeni bir oyun ornegi eklendiginde burayi
-            # guncellemek gerekmiyor.
             if [ "$compile_only" = "1" ]; then
                 # Runtime smoke test for COMPILE_ONLY examples: spawn the
                 # binary in the background, give it 2s to either start
@@ -2023,12 +1982,8 @@ if [ "$ACTION" = "test" ]; then
                 # runtime failure.
                 local smoke_log
                 smoke_log=$(mktemp)
-                # DISPLAY/WAYLAND_DISPLAY scrubbed: on WSLg/desktop the
-                # tame/arcade examples would otherwise open a real game
-                # window for the 2-second smoke — 15 windows popping over
-                # whatever the user is doing on every test run. Headless,
-                # tame fails gracefully with exit 0 (the InitWindow patch),
-                # and the wings/router examples never used a display.
+                # DISPLAY/WAYLAND_DISPLAY scrubbed: no example may ever
+                # open a window during a test run (repo rule).
                 DISPLAY= WAYLAND_DISPLAY= "./$out_path" > "$smoke_log" 2>&1 &
                 local smoke_pid=$!
                 # HAZIR OLMA YOKLAMASI (2026-10-05). Eskiden HER sunucu ornegi
@@ -2186,8 +2141,8 @@ if [ "$ACTION" = "test" ]; then
             echo -e "${RED}ERROR: Test file '$TARGET' not found.${NC}"
             exit 1
         fi
-        # Honor the COMPILE_ONLY list for single-file runs too, so a windowed
-        # / blocking example (tame_*, arcade_*) is compiled but not executed.
+        # Honor the COMPILE_ONLY list for single-file runs too, so a blocking
+        # server example is compiled but not executed.
         target_file=$(basename "$TARGET")
         compile_only=0
         for co_file in "${COMPILE_ONLY_TESTS[@]}"; do
@@ -2216,32 +2171,8 @@ if [ "$ACTION" = "test" ]; then
         #     overlap instead of summing to ~68s of serial idling.
         # ------------------------------------------------------------------
         work_list=$(mktemp)
-        # SAHNE/ARAYUZ ORNEKLERI NE DERLENIYOR NE KOSUYOR (2026-09-22 karari).
-        #
-        # Oyun/arayuz hatti artik tulpar-engine deposunda yuruyor. Burada
-        # tame/arcade/scene3d orneklerini derlemek 133 ornegin 67'si demekti
-        # ve her platformda ayri ariza uretiyordu: Windows'ta pencere
-        # acilamadigi icin 23 ornek exit 139 veriyor, Linux'ta her scene3d
-        # ornegi lib/scene3d.tpr'yi (~16k satir) sifirdan derliyordu.
-        #
-        # KAYBEDILEN KAPSAM ACIKCA SOYLENIYOR: lib/{tame,arcade,scene3d}.tpr
-        # ve libtulpar_tame.a link zinciri (vendored raylib + aot_tm_*) artik
-        # bu depoda hic CALISTIRILMIYOR. Derleyicinin kendi C++ derlemesi
-        # raylib'i hala iceriyor (CMake tarafı degismedi); olculmeyen sey
-        # uretilen bir PROGRAMIN o zinciri linkleyip kosabilmesi.
-        #
-        # Liste ELLE TUTULMUYOR: ornegin kendi `import` satirlarindan
-        # turetiliyor, yani yeni bir oyun ornegi eklendiginde burasi
-        # guncellenmek zorunda degil.
-        GRAFIK_DESEN='^[[:space:]]*import[[:space:]]+"(tame|arcade|scene3d)"'
-        grafik_atlandi=0
         for example in examples/*.tpr; do
             [ -f "$example" ] || continue
-
-            if grep -qE "$GRAFIK_DESEN" "$example" 2>/dev/null; then
-                grafik_atlandi=$((grafik_atlandi + 1))
-                continue
-            fi
 
             example_file=$(basename "$example")
             skip=0
@@ -2271,26 +2202,6 @@ if [ "$ACTION" = "test" ]; then
             printf '%s %s\n' "$example" "$compile_only" >> "$work_list"
         done
 
-        # examples/en/ — İngilizce ikizler. Bu klasör HİÇ test edilmiyordu:
-        # döngü yalnız `examples/*.tpr` üzerinde geziyordu, yani ikizler
-        # kaynak dilden ayrışsa (yeniden adlandırılmış bir API, kaldırılmış
-        # bir builtin) kimse görmezdi.
-        #
-        # Hepsi COMPILE-ONLY: ikizler oyun, yani pencere açıp kullanıcı
-        # kapatana dek bloklarlar. Derlemeleri yine de gerçek kazanç —
-        # ayrışmanın belirtisi zaten "derlenmiyor" oluyor.
-        for example in examples/en/*.tpr; do
-            [ -f "$example" ] || continue
-            if grep -qE "$GRAFIK_DESEN" "$example" 2>/dev/null; then
-                grafik_atlandi=$((grafik_atlandi + 1))
-                continue
-            fi
-            printf '%s %s\n' "$example" "1" >> "$work_list"
-        done
-        if [ "$grafik_atlandi" -gt 0 ]; then
-            echo -e "${YELLOW}${grafik_atlandi} sahne/arayuz ornegi atlandi${NC} (tame/arcade/scene3d — oyun hatti tulpar-engine deposunda)"
-        fi
-
         # Default to the machine's core count; TULPAR_TEST_JOBS overrides
         # (e.g. TULPAR_TEST_JOBS=1 to get the old serial behaviour back when
         # bisecting a flaky test).
@@ -2306,13 +2217,11 @@ if [ "$ACTION" = "test" ]; then
         # reads must be exported. FAIL_DIR is where they drop multi-line
         # failure detail (see run_test's header comment).
         #
-        # PLATFORM DA BURADA OLMAK ZORUNDA ve bu OLCULDU (2026-09-21):
-        # run_test'in "Windows'ta pencere acan ornegi calistirma" dali
-        # $PLATFORM'a bakiyor. Degisken disa aktarilmayinca isci surecte BOS
-        # kaliyor, dal HIC calismiyor ve 23 ornek yine cokuyordu — SESSIZCE,
-        # cunku bos bir degiskenle karsilastirma yalnizca "esit degil" der.
-        # Buraya yeni bir kosul eklerken sordugu her degiskenin bu satirda
-        # oldugundan emin olun.
+        # Isci surec yalniz disa aktarilan degiskenleri gorur (2026-09-21'de
+        # disa aktarilmayan $PLATFORM bir dali SESSIZCE kapatmisti — bos bir
+        # degiskenle karsilastirma yalnizca "esit degil" der). Buraya yeni
+        # bir kosul eklerken sordugu her degiskenin bu satirda oldugundan
+        # emin olun.
         # ORNEK BASINA SURE + TEPE RSS (2026-10-05). Windows isi bu adimda
         # uc kez runner kaybetti (#467: 10 dk sinirina ragmen 37 dk asili);
         # hangi ornegin zaman/bellek yedigi hic olculmuyordu. Her ornek
@@ -2423,9 +2332,6 @@ cp tulpar ../tulpar
 # every `--aot` link fail with undefined `operator new` / `__mingw_*`
 # references even though the build itself succeeded.
 cp libtulpar_runtime.a ../libtulpar_runtime.a
-# tame (2D oyun) arşivi de aynı sebeple köke kopyalanır — `import "tame"`
-# eden programların linki bunu exe'nin yanında arar.
-cp libtulpar_tame.a ../libtulpar_tame.a
 cd ..
 
 # Make executable

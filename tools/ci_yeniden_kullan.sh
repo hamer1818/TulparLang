@@ -23,8 +23,8 @@ OUT="${GITHUB_OUTPUT:-/dev/null}"
 OZET="${GITHUB_STEP_SUMMARY:-/dev/null}"
 case "$P" in
   linux-x64|macos-arm64)
-    ADLAR="tulpar-$P libtulpar_runtime-$P TameEngine-$P"
-    DOSYALAR="tulpar-$P libtulpar_runtime-$P.a TameEngine-$P.tar.gz"
+    ADLAR="tulpar-$P libtulpar_runtime-$P"
+    DOSYALAR="tulpar-$P libtulpar_runtime-$P.a"
     IKILI="dist/tulpar-$P" ;;
   windows-x64)
     ADLAR="tulpar-windows-x64 tulpar-windows-x64-dosyalar tulpar-windows-installer libtulpar_runtime-windows-x64"

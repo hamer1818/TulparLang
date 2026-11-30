@@ -19,7 +19,7 @@ typedef enum {
 
 // Web hedefi anahtarı (`tulpar build --target=web`): 1 verilirse sonraki
 // aot_compile* çağrıları wasm32-unknown-emscripten objesi üretir ve em++
-// ile wasm/dist arşivlerine (build_tame_web.sh) linkler — çıktı
+// ile wasm/dist arşivine (build_runtime_web.sh) linkler — çıktı
 // <out>.html + .js + .wasm. VMValue çağrı ABI'sini de değiştirir (sret;
 // bkz. llvm_values.cpp), o yüzden codegen başlamadan önce çağrılmalıdır.
 void aot_set_target_web(int enable);

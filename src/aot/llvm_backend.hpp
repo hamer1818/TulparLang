@@ -261,11 +261,6 @@ typedef struct {
 
   // Import tracking
 
-  // `import "tame"` veya bir tm_* builtin çağrısı görüldü — AOT link
-  // satırına libtulpar_tame.a + platform pencere/GL bayrakları eklenmeli
-  // (bkz. tame_link_flags() / aot_pipeline.cpp). calloc ile 0 başlar.
-  int uses_tame;
-
   // Hedef web (wasm32-unknown-emscripten). declare_runtime_functions
   // llvm_backend_create İÇİNDE koştuğu için bu alan doğrudan set edilemez:
   // create'ten önce llvm_backend_set_target_web(1) çağrılır (aot_set_target_web

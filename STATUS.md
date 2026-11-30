@@ -11,6 +11,16 @@ toplandı. Yeni eksiklikler buradaki **Açık eksikler** bölümüne eklenir;
 
 ## 📊 Mevcut durum (özet)
 
+> **Eski oyun hattı kaldırıldı (2026-11-30).** Tame / arcade / scene3d (`lib/{tame,arcade,scene3d}.tpr`,
+> vendored raylib, `tulpar_tame` hedefi ve 114 `tm_*`/`tm3_*` builtin), TameEngine sahne editörü ve
+> sürüm paketi, 68 oyun/sahne örneği (+ `examples/en/` ikizleri, varlıklar), `web_demo/` ve CI'daki
+> paketleme/X11 adımları depodan **silindi**. tulpar-engine bu hattı kullanmıyordu (yalnız derleyici,
+> `--ext`, `--target=android`, runtime arşivi, paketleme betikleri). Web hedefi yalnız runtime
+> (`<pre>` konsol kabuğu); Android'de eklentisiz programın `android_main`'i artık
+> `runtime/android_kabuk.c` (`libtulpar_android_kabuk.a`). Betikler: `wasm/build_runtime_web.sh`,
+> `android/build_runtime_android.sh`. Aşağıdaki tame/arcade/scene3d satırları tarihsel kayıttır.
+> ADR: `docs/mindmap/Decisions.md`.
+
 > **Motor ayrı depoya taşındı (2026-09-20).** `import "engine"` köprüsü ve arkasındaki
 > C++ oyun motoru (Vulkan + Jolt, eski `engine/` ağacı) artık bu depoda **değil**:
 > <https://github.com/hamer1818/tulpar-engine> (geçmiş `git subtree split` ile korundu).
@@ -22,7 +32,7 @@ toplandı. Yeni eksiklikler buradaki **Açık eksikler** bölümüne eklenir;
 > sözleşmesi o deponun `docs/` dizininde (`DURUM.md`, `FAZ3.md`, `KOPRU.md`, `MIMARI.md`,
 > `TUZAKLAR.md`); köprünün Tulpar tarafı orada `tulpar/` altında.
 >
-> Tame / arcade / scene3d (`tm_*`, raylib, TameEngine) **ayrı bir hat** ve bu depoda kalıyor.
+> Tame / arcade / scene3d (`tm_*`, raylib, TameEngine) **ayrı bir hattı**; 2026-11-30'da kaldırıldı (yukarıda).
 >
 > **Yan etki — web hedefi onarıldı.** Köprü çalışırken `tulpar build --target=web` **her** oyunda
 > `undefined symbol: aot_intern_string` ile düşüyordu ve `tests/dist_archive_audit.py` buna

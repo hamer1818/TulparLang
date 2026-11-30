@@ -87,11 +87,10 @@ jobs:
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # NOT — "TameEngine" bu depoda kalan 3B SAHNE EDITORUDUR (Tulpar'da yazili,
-  # tame/scene3d hatti), 2026-09-20'de ayri depoya tasinan OYUN MOTORU
-  # (tulpar-engine) DEGILDIR. Asagidaki `TameEngine-*` adimlari onu paketler;
-  # bu is akisinda motora ait hicbir sey kalmadi (ne `engine/` alt agaci, ne
-  # Vulkan paketleri, ne `libengine_*`).
+  # NOT — oyun motoru (tulpar-engine) 2026-09-20'de ayri depoya tasindi; eski
+  # tame/arcade/scene3d hatti ve TameEngine editoru 2026-11-30'da bu depodan
+  # kaldirildi. Bu is akisinda oyun/grafik zincirine ait hicbir sey yok (ne
+  # raylib, ne X11/Vulkan paketleri, ne `TameEngine-*` artefaktlari).
   #
   # WINDOWS (2026-09-21): natif Windows isi GERI GELDI. 3.13.0'da birakilmisti
   # ve gerekce "WSL yeter" idi; ama derleme sistemi bu arada Windows'u yeniden
@@ -130,7 +129,7 @@ jobs:
 
       # Skip the vendored Emscripten SDK at clone time — it's ~400 MB
       # and the main CMake build doesn't reference it (the web archives are
-      # built locally via wasm/build_tame_web.sh, never in CI). Saves ~20-40s of
+      # built by wasm/build_runtime_web.sh in the dist job). Saves ~20-40s of
       # checkout time on every job. cone-mode must be off because we
       # want to *exclude* a path while keeping everything else.
       - uses: actions/checkout@v6
@@ -203,16 +202,8 @@ jobs:
       # configure step (~50-60s → ~5-8s). build-essential + cmake are
       # also in here but they're tiny — the win is dominated by LLVM.
       #
-      # libx11-dev (+ the libx*-dev extras) provide the core X11 headers
-      # (X11/Xlib.h, keysym.h, XKBlib.h, Xatom.h, Xresource.h, Xmd.h, …)
-      # that raylib's GLFW X11 backend — compiled into tulpar_tame — needs
-      # on Linux. The X11 *extension* headers (Xrandr/Xinerama/XInput2/
-      # Xcursor/shape) are vendored in lib/raylib/x11_compat and shadow the
-      # system copies via -I; only the core headers come from apt. This is
-      # the same set a local dev box already has, so CI now reproduces the
-      # working local build. The tame binary still dlopens X11/GL at
-      # runtime, so this is a build-time-only header dep — it does not
-      # reduce the output binary's portability.
+      # X11 başlıkları (libx11-dev + libx*-dev) yalnız tulpar_tame'deki
+      # raylib içindi; tame hattı 2026-11-30'da kaldırıldı, onlar da gitti.
       - name: Cache apt packages
         timeout-minutes: 5
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
@@ -221,13 +212,14 @@ jobs:
           # Vulkan paketleri (libvulkan1 + mesa-vulkan-drivers +
           # vulkan-validationlayers) yalnız motor RHI testleri içindi; motor
           # 2026-09-20'de ayrı depoya (tulpar-engine) taşındı ve onlarla
-          # birlikte kaldırıldı. Kalanlar derleyici ve tame/raylib (X11) için.
+          # birlikte kaldırıldı. X11 paketleri (raylib) 2026-11-30'da tame
+          # hattıyla gitti; kalanlar yalnız derleyici ve test araçları.
           # gdb: `tulpar debug` (DAP) gdb MI3 köprüsü; tests/dap_audit.py onu
           # sürüyor ve bu işte ATLANMASI yasak (TULPAR_DAP_ZORUNLU, suites adımı).
           # lld: Linux'ta varsayilan link ld.lld ile (varsa; aot_link_driver,
           # 2026-10-06) — CI'da da varsayilan yol olculsun diye kurulu;
           # tests/bagliyici_secimi.sh CI'da ld.lld yoksa KIRMIZI.
-          packages: build-essential cmake llvm-18-dev lld libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev gdb
+          packages: build-essential cmake llvm-18-dev lld gdb
           version: 1.4
 
       - name: Verify apt packages installed
@@ -241,9 +233,6 @@ jobs:
           # before CMake tries to find_package(LLVM).
           which llvm-config-18 cmake gcc g++
           llvm-config-18 --version
-          # raylib/tame X11 build dep — fail loudly here, not 100 lines deep
-          # in a raylib compile, if libx11-dev didn't land.
-          test -f /usr/include/X11/Xlib.h || { echo "::error::libx11-dev missing (X11/Xlib.h) — tame build will fail"; exit 1; }
 
       - name: Build with LLVM
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
@@ -338,9 +327,10 @@ jobs:
         # 2026-09-01 — 10 min was NOT headroom any more; measured, not guessed:
         #   * the example count grew 87 -> 129 (the `examples/en/` twins were
         #     never run before 2026-08-25; adding them ~doubled the set), and
-        #   * the new `scene3d_*` / `tame3d_*` examples are far heavier per
-        #     file — each one recompiles `lib/scene3d.tpr` (~16k lines) from
-        #     scratch, since there is no precompiled-module cache.
+        #   * the then-new `scene3d_*` / `tame3d_*` examples were far heavier
+        #     per file — each one recompiled `lib/scene3d.tpr` (~16k lines).
+        #     (Both sets are gone since 2026-11-30 — the tame line was
+        #     removed — so this budget is now generous.)
         # Two consecutive runs of the SAME tree straddled the limit: 9m46s
         # (passed, 14s to spare) and >10m (timed out). A threshold that a
         # runner's speed variance can flip is a flake, not a guard.
@@ -348,8 +338,6 @@ jobs:
         # slower => ~12 min expected. 25 min is ~2x that — enough to absorb a
         # slow runner, still tight enough to catch a genuine hang.
         #
-        # The real fix is a precompiled-module cache so 30 scene3d examples
-        # stop rebuilding the same library 30 times; until then, budget honestly.
         timeout-minutes: 25
 
       # WEB + ANDROID DIST ARŞİVLERİ (K174/K232). `wasm/dist` ve `android/dist`
@@ -397,7 +385,7 @@ jobs:
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
         timeout-minutes: 2
         run: |
-          for f in wasm/dist/libtulpar_runtime_web.a android/dist/arm64-v8a/libtulpar_runtime_android.a android/dist/x86_64/libtulpar_runtime_android.a; do
+          for f in wasm/dist/libtulpar_runtime_web.a android/dist/arm64-v8a/libtulpar_runtime_android.a android/dist/x86_64/libtulpar_runtime_android.a android/dist/arm64-v8a/libtulpar_android_kabuk.a android/dist/x86_64/libtulpar_android_kabuk.a; do
             [ -s "$f" ] || { echo "::error::$f yok ya da bos (kaynak: ${{ steps.dist.outputs.kaynak }})"; exit 1; }
           done
           ls -la wasm/dist android/dist/*/
@@ -534,8 +522,8 @@ jobs:
       # derleyip artefakt yüklüyordu. Sonuç, 2026-09-02'de ölçüldü — yayınlanan
       # `tulpar-macos-universal` ile HİÇBİR program derlenemiyordu
       # (`ld: library 'ssl' not found`) ve bu aylarca fark edilmedi; ancak
-      # TameEngine paketleme adımı orada ilk kez bir `tulpar build` çağırınca
-      # ortaya çıktı. Yani bulunması tesadüftü.
+      # (artık kaldırılmış) TameEngine paketleme adımı orada ilk kez bir
+      # `tulpar build` çağırınca ortaya çıktı. Yani bulunması tesadüftü.
       #
       # Bu adım o boşluğu kapatıyor: derle → linkle → ÇALIŞTIR → çıktıyı
       # karşılaştır, artı doğrudan koşum yolu, stdlib (dosya + JSON) ve sürüm
@@ -545,35 +533,6 @@ jobs:
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
         run: bash tests/aot_smoke.sh dist/tulpar-linux-x64
         timeout-minutes: 5
-
-      # TameEngine (3B sahne editörü) İNDİRİLEBİLİR bir paket olarak.
-      # Editör bir Tulpar programı; derleyiciyi indiren biri onu kendisi
-      # derlemek zorundaydı, yani pratikte yayınlanmış değildi.
-      #
-      # Çıplak ikili YETMİYOR: editörün doku/ses/model gezginleri yolları
-      # ÇALIŞMA DİZİNİNE göre globluyor (`examples/assets/dokular/*.png`,
-      # `.../sesler/*.wav`, `varliklar/*.glb`) ve şablonlar aynı yolları
-      # kullanıyor — tek başına indirilen ikilide o listeler BOŞ çıkar ve
-      # şablonlar dokusuz kurulur. Betik o düzeni koruyarak paketliyor ve
-      # paketin KENDİSİNİ denetliyor (listeler dolu mu, derleme artığı
-      # sızmış mı, ikili gerçekten açılıyor mu).
-      #
-      # Her koşumda çalışıyor, yalnız etiketlerde değil: yayın yolunun tek
-      # kez ve en kötü anda sınanması bu depoda defalarca pahalıya patladı.
-      - name: Package TameEngine
-        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
-        run: |
-          rm -f tulpar && cp build/tulpar tulpar && chmod +x tulpar
-          bash tools/package_tameengine.sh linux-x64 dist
-        timeout-minutes: 15
-
-      - name: Upload TameEngine bundle
-        timeout-minutes: 10
-        if: needs.detect-docs-only.outputs.docs_only != 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: TameEngine-linux-x64
-          path: dist/TameEngine-linux-x64.tar.gz
 
       # Upload runs unconditionally — `dist/tulpar-linux-x64` was
       # placed there either by the reuse step (downloaded from PR run)
@@ -650,8 +609,8 @@ jobs:
           # vm.cpp src/embedded_libs.h'yi istiyor; build-linux'ta onu CMake
           # yapilandirmasi uretiyor. Burada ayni betik, betik kipinde (LLVM'siz).
           cmake -P cmake/EmbedLibraries.cmake
-          ./wasm/build_tame_web.sh
-          ./android/build_tame_android.sh
+          ./wasm/build_runtime_web.sh
+          ./android/build_runtime_android.sh
           ls -la wasm/dist android/dist/*/
 
       # Surumun Android kiti bu arsivlerden paketleniyor (release isi). Paketleyici
@@ -1520,8 +1479,8 @@ jobs:
       # derleyip artefakt yüklüyordu. Sonuç, 2026-09-02'de ölçüldü — yayınlanan
       # `tulpar-macos-universal` ile HİÇBİR program derlenemiyordu
       # (`ld: library 'ssl' not found`) ve bu aylarca fark edilmedi; ancak
-      # TameEngine paketleme adımı orada ilk kez bir `tulpar build` çağırınca
-      # ortaya çıktı. Yani bulunması tesadüftü.
+      # (artık kaldırılmış) TameEngine paketleme adımı orada ilk kez bir
+      # `tulpar build` çağırınca ortaya çıktı. Yani bulunması tesadüftü.
       #
       # Bu adım o boşluğu kapatıyor: derle → linkle → ÇALIŞTIR → çıktıyı
       # karşılaştır, artı doğrudan koşum yolu, stdlib (dosya + JSON) ve sürüm
@@ -1550,12 +1509,10 @@ jobs:
       # ikisi de taşınabilir hale getirildi (`gtimeout` yedeği, hiçbiri
       # yoksa zaman sınırı olmadan; adım zaman aşımı yedek).
       #
-      # MALİYET (16 çekirdek / 5 GHz'de ölçüldü, 2026-09-06): toplam 235 sn.
-      # Dağılım: `scene3d_engine.test.tpr` TEK BAŞINA 41 sn (654 test),
-      # arcade paketleri ~1,7 sn/paket, kalan paketler ~150 ms, sondalar
-      # 7 sn, kabuk denetimleri 8 sn. macOS koşucusu daha az çekirdekli;
-      # koşum çoğunlukla sırayla ilerlediği için ~2x bekleniyor.
-      # Fatura sorun olursa ilk bakılacak yer scene3d paketidir — ama
+      # MALİYET: macOS koşucusu daha az çekirdekli; koşum çoğunlukla sırayla
+      # ilerlediği için yerelin ~2 katı bekleniyor (2026-09-06'daki 235 sn'nin
+      # 41 sn'si scene3d paketiydi; o paket 2026-09-22'de, kütüphanesi
+      # 2026-11-30'da kaldırıldı). Fatura sorun olursa
       # LİSTE TUTMAYIN: "şu paketleri atla" listesi senkronda kalmaz
       # (aynı tuzak `COMPILE_ONLY_TESTS` / `run_tests.ps1` ikilisinde
       # yaşandı). Ya hepsi koşar ya adım tümden kaldırılır.
@@ -1575,7 +1532,8 @@ jobs:
 
       # YERİNDE KOPYA ÖLÇÜMÜ — `Killed: 9`un mekanizması.
       #
-      # 2026-10-02'de "Package TameEngine" adımında `./tulpar build` 3 ms içinde
+      # 2026-10-02'de (artık kaldırılmış) "Package TameEngine" adımında
+      # `./tulpar build` 3 ms içinde
       # `Killed: 9` ile düştü; aynı ağaç sonraki koşumda yeşildi. Sebep: önceki
       # adım `./tulpar`ı yüzlerce kez koşturmuştu, bu adım `cp build/tulpar
       # tulpar` ile AYNI inode'un üzerine yazıyordu. macOS çekirdeği
@@ -1611,26 +1569,6 @@ jobs:
           echo "yerinde kopya olcumu: ayni inode'a cp sonrasi kosum rc=$rc_yerinde (137 = Killed: 9); yeni inode'a mv sonrasi rc=$rc_yeni" >> "$GITHUB_STEP_SUMMARY"
           rm -f "$K" yerinde.err
         timeout-minutes: 2
-
-      # TameEngine paketi — gerekçe build-linux'taki notta. macOS'ta betik
-      # BAŞLATMA DUMANINI atlıyor: orada DISPLAY yok, pencere açma denemesi
-      # başsız koşucuda asılabilir.
-      - name: Package TameEngine
-        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
-        run: |
-          # YENİ inode'a kopya (önce sil) — bir üstteki ölçümün sebebi: yerinde
-          # cp 2026-10-02'de burada `Killed: 9` üretti.
-          rm -f tulpar && cp build/tulpar tulpar && chmod +x tulpar
-          bash tools/package_tameengine.sh macos-arm64 dist
-        timeout-minutes: 15
-
-      - name: Upload TameEngine bundle
-        timeout-minutes: 10
-        if: needs.detect-docs-only.outputs.docs_only != 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: TameEngine-macos-arm64
-          path: dist/TameEngine-macos-arm64.tar.gz
 
       - name: Upload artifact
         timeout-minutes: 10
@@ -1674,7 +1612,7 @@ jobs:
         timeout-minutes: 10
         uses: actions/download-artifact@v8
         with:
-          pattern: '{tulpar-*,libtulpar_runtime-*,TameEngine-*}'  # Windows zip/lib de bu kalibda
+          pattern: '{tulpar-*,libtulpar_runtime-*}'  # Windows zip/lib de bu kalibda
           merge-multiple: true
 
       # ANDROID KITI (2026-11-02): `tulpar build --target=android`in istedigi
@@ -1761,8 +1699,6 @@ jobs:
               libtulpar_runtime-linux-x64.a \
               libtulpar_runtime-macos-arm64.a \
               libtulpar_runtime-macos-universal.a \
-              TameEngine-linux-x64.tar.gz \
-              TameEngine-macos-arm64.tar.gz \
               tulpar-android-kit.tar.gz \
               tulpar-windows-x64.zip \
               tulpar-setup-windows-x64.exe \
@@ -1848,19 +1784,6 @@ jobs:
               zip contents as loose assets; `tulpar update` and the
               one-line `install.ps1` download these individually.
 
-            **TameEngine — 3D scene editor** (standalone, no install; the compiler is *not* required to run it):
-            - `TameEngine-linux-x64.tar.gz`
-            - `TameEngine-macos-arm64.tar.gz`
-
-            Unpack and run **from inside the folder** — the editor's texture / sound / model browsers look for their files relative to the working directory:
-            ```bash
-            tar -xzf TameEngine-linux-x64.tar.gz
-            cd TameEngine-linux-x64
-            ./TameEngine                                   # empty scene
-            ./TameEngine sahneler/toplayici.scene.json     # sample scene
-            ```
-            The bundle ships the texture / sound / model palettes and three sample scenes. Shortcuts are listed inside the editor (`H`). Docs: <https://tulparlang.dev/games/editor>
-
             **Runtime libraries** (required for `tulpar build` / AOT, automatically installed by the one-line installer):
             - `libtulpar_runtime-linux-x64.a`
             - `libtulpar_runtime-macos-arm64.a` (old name `libtulpar_runtime-macos-universal.a`, same file) — carries OpenSSL inside, so `tulpar build` needs no Homebrew
@@ -1911,8 +1834,6 @@ jobs:
             libtulpar_runtime-linux-x64.a
             libtulpar_runtime-macos-arm64.a
             libtulpar_runtime-macos-universal.a
-            TameEngine-linux-x64.tar.gz
-            TameEngine-macos-arm64.tar.gz
             tulpar-android-kit.tar.gz
             SHA256SUMS.txt*
         env:

@@ -1,12 +1,14 @@
 #!/bin/bash
 # ============================================================
-# Tame Web — WASM arşivlerini üretir (Tulpar oyunları tarayıcıda)
+# Web runtime — WASM arşivini üretir
 #
-# Çıktılar (wasm/dist/):
+# Çıktı (wasm/dist/):
 #   libtulpar_runtime_web.a — Tulpar runtime'ının Emscripten derlemesi
-#   libtulpar_tame_web.a    — raylib PLATFORM_WEB + aot_tm_* binding'leri
 #
-# Bunlar `tulpar build --target=web oyun.tpr` link adımında kullanılır
+# 2026-11-30'a kadar adı build_tame_web.sh idi ve libtulpar_tame_web.a
+# (raylib PLATFORM_WEB + aot_tm_*) da üretiyordu; tame hattı kaldırıldı.
+#
+# Bu arşiv `tulpar build --target=web prog.tpr` link adımında kullanılır
 # (bkz. src/aot/aot_pipeline.cpp web yolu). Ana CMake build'ine dokunmaz.
 #
 # Notlar:
@@ -14,9 +16,7 @@
 #   emscripten_fiber_* (ASYNCIFY — web linkinde zaten açık). Eskiden async
 #   web'de hiç yoktu (web_stubs.cpp yalnız aot_event_loop_run'ı karşılıyordu).
 # - TLS (OpenSSL) kapalı; http_fetch düz-soket yolu derlenir ama tarayıcıda
-#   ham soket çalışmaz (Emscripten stub). Oyunlar için sorun değil.
-# - raylib web'de rglfw.c DERLENMEZ: Emscripten'in kendi GLFW JS
-#   implementasyonu link'te -sUSE_GLFW=3 ile gelir.
+#   ham soket çalışmaz (Emscripten stub).
 # ============================================================
 set -e
 cd "$(dirname "$0")"
@@ -44,13 +44,13 @@ CXXFLAGS="-O2 -std=c++17 -I$ROOT/src -I$ROOT/runtime -DTULPAR_RUNTIME_ONLY -DPLA
 CFLAGS="-O2 -I$ROOT/src -DTULPAR_RUNTIME_ONLY"
 
 echo ""
-echo "[1/3] Tulpar runtime (web) derleniyor..."
+echo "[1/2] Tulpar runtime (web) derleniyor..."
 RUNTIME_CPP=(
     "$ROOT/src/common/localization.cpp"
     "$ROOT/src/common/diagnostics.cpp"
     "$ROOT/src/common/http_fetch.cpp"
     "$ROOT/src/vm/runtime_bindings.cpp"
-    "$ROOT/src/vm/runtime_net.cpp"   # aot_http_request: arcade skor tablosu bunu cagiriyor
+    "$ROOT/src/vm/runtime_net.cpp"   # aot_http_request
     "$ROOT/src/vm/runtime_db.cpp"    # db_* (SQLite) — ayri birim, K214
     "$ROOT/src/vm/runtime_server.cpp" # bcrypt, shared_*, uuid_v4, ... (k_std_builtins)
     "$ROOT/src/vm/vm.cpp"
@@ -83,27 +83,7 @@ emar rcs "$OUT/libtulpar_runtime_web.a" "$OBJ"/*.o
 echo "  -> $OUT/libtulpar_runtime_web.a"
 
 echo ""
-echo "[2/3] raylib (PLATFORM_WEB) + tame binding'leri derleniyor..."
-RAYLIB_DIR="$ROOT/lib/raylib"
-RAYFLAGS="-O2 -DPLATFORM_WEB -DGRAPHICS_API_OPENGL_ES2 -I$RAYLIB_DIR -w"
-mkdir -p "$OBJ/tame"
-for m in rcore rshapes rtextures rtext rmodels raudio utils; do
-    echo "  CC  $m.c"
-    emcc $RAYFLAGS -c "$RAYLIB_DIR/$m.c" -o "$OBJ/tame/$m.o"
-done
-echo "  CC  tame_impl.c"
-# RAYFLAGS şart (android/build_tame_android.sh'in yaptığı gibi): bayraksız
-# derlenince tame_impl.c platform koşullarını göremez — ışık shader'ı sessizce
-# MASAÜSTÜ (GLSL 330) varyantını seçip WebGL'de derlenmiyordu.
-emcc $RAYFLAGS -c "$ROOT/runtime/tame_impl.c" -o "$OBJ/tame/tame_impl.o"
-echo "  CXX tame_bindings.cpp"
-em++ $CXXFLAGS -c "$ROOT/runtime/tame_bindings.cpp" -o "$OBJ/tame/tame_bindings.o"
-
-emar rcs "$OUT/libtulpar_tame_web.a" "$OBJ/tame"/*.o
-echo "  -> $OUT/libtulpar_tame_web.a"
-
-echo ""
-echo "[3/3] Özet"
+echo "[2/2] Özet"
 ls -lh "$OUT"/*.a
 echo ""
-echo "Tamam. 'tulpar build --target=web oyun.tpr' bu arşivleri wasm/dist/ altında arar."
+echo "Tamam. 'tulpar build --target=web prog.tpr' bu arşivi wasm/dist/ altında arar."

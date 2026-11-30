@@ -800,7 +800,7 @@ Key compute_key(Mode mode, const char *source, const char *source_path,
       m += std::string("ld.") + alt + " " + (ap.empty() ? std::string("?") : ap + " " + file_identity(ap)) + "\n";
     }
     for (const auto &d : parse_search_dirs(aot_cache_link_search_dirs())) {
-      for (const char *a : {"libtulpar_runtime.a", "libtulpar_tame.a", "libssl.a", "libcrypto.a"}) {
+      for (const char *a : {"libtulpar_runtime.a", "libssl.a", "libcrypto.a"}) {
         const std::string pth = d + "/" + a;
         const std::string id = file_identity(pth);
         if (id != "yok") m += "arsiv " + pth + " " + id + "\n";

@@ -25,8 +25,8 @@ AOT link step calls `clang++`, so `clang` must be on
 | Target | Status | Evidence / notes |
 |---|---|---|
 | native (host) | ✅ | Every CI job above. |
-| `web` (wasm32, Emscripten) | ✅ | Prebuilt `wasm/dist` archives (`wasm/build_tame_web.sh`); `tests/dist_archive_audit.py` checks their symbols. `async` is not available (no ucontext). |
-| `android` (arm64-v8a + x86_64) | ✅ | Prebuilt `android/dist` archives (`android/build_tame_android.sh`, NDK); `build.sh suites` links a real game for both ABIs when the archives exist. `async` is not available (bionic has no `makecontext`). |
+| `web` (wasm32, Emscripten) | ✅ | Prebuilt `wasm/dist` runtime archive (`wasm/build_runtime_web.sh`); `tests/dist_archive_audit.py` checks its symbols. `async` runs on `emscripten_fiber_*` (K233). Runtime-only since 2026-11-30 (no raylib/tame). |
+| `android` (arm64-v8a + x86_64) | ✅ | Prebuilt `android/dist` archives (`android/build_runtime_android.sh`, NDK: runtime + NativeActivity shell `libtulpar_android_kabuk.a`); `build.sh suites` links a plain program for both ABIs when the archives exist. `async` runs on a hand-written context switch (K233). |
 
 ## Release assets
 
