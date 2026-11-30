@@ -2427,10 +2427,30 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
   (ya da `g_nesne["x"] = {...}`) → `tulpar` SIGSEGV, `get_local_native`
   (`codegen_native_func_def`). Dönüş tipi kaldırılınca (`func f(int k)`) derleniyor;
   `push(g, ...)` etkilenmiyor. Thread yaşam katmanı testleri yazılırken bulundu.
-- 🔴 **Fonksiyon içinde `int a = await p;` beklemiyor (2026-11-30'da bulundu).**
-  Promise'in adresini tamsayı olarak döndürüyor, görev hazır kuyrukta kalıyor;
-  `var a = await p;` doğru. Ana thread'de de aynı; üst düzeyde `int r = await a;`
-  (examples/34_async.tpr) çalışıyor.
+- 🟢 **Fonksiyon içinde `int a = await p;` beklemiyordu — ÇÖZÜLDÜ (2026-11-30).**
+  `func f(int x): int { var p = ikiye(x); int a = await p; return a; }` 6 yerine
+  promise'in adresini döndürüyordu, görev hazır kuyrukta kalıyordu; ana thread'de
+  ve `thread_create` işçisinde aynı. (İlk raporda "`var a = await p;` doğru"
+  deniyordu — ölçünce o da yanlıştı; doğru olan dönüş tipi *yazılmamış*
+  `func f(int x)` idi.) **Kök neden:** `: int` dönüşlü, int parametreli fonksiyon
+  native (i64) ABI'ye düşüyordu; native yol her yereli çıplak i64 alloca'da
+  tutar, `var p = ikiye(x)` promise'in yalnız yükünü saklayıp etiketini
+  kaybediyordu, `await` bir INT alıp beklemeden döndürüyordu. **Düzeltme:**
+  `native_abi_eligible` gövdenin herhangi bir yerinde `await` görürse kutulu
+  yolu seçer (`subtree_has_await`, `src/aot/llvm_backend.cpp`). Yan düzeltme
+  (typeinfer): dönüş tipi yazılmamış `async func`'ın await sonucu
+  `TYPE_UNSPECIFIED` sızdırıyordu → `: int` fonksiyonda `return await p` /
+  `var a = await p; return a` sahte "Return type mismatch … got unknown"
+  uyarısı (`--strict`'te hata); artık dinamik. Kapılar:
+  `tests/async.test.tpr` (fonksiyon içinde `int`/`var`/`str`/`json` tipli
+  await + `thread_create` işçisi — kapı kapatılınca 2 test kırmızı, "expected 6
+  got 580908000"), `tests/typeinfer/pass/27_await_tipsiz_async_donus.tpr`.
+- 🟡 **Native fonksiyonda await'siz promise hâlâ i64'e iniyor (2026-11-30).**
+  `func g(int x): int { var p = uzun(x); bool c = cancel(p); return c; }` → `cancel`
+  `false` (kutulu yolda `true`). Üstteki düzeltme yalnız `await` içeren gövdeleri
+  kutulu yola alıyor. Kapı async çağrıyı görmeli; `is_async` imza ön bildiriminde
+  sonradan bildirilen fonksiyonlar için henüz boş, önce program async adları için
+  taranmalı (Tuzaklar 7aa).
 - 🟢 **Per-request bellek sızıntısı (Wings hot path) — ÇÖZÜLDÜ (2026-06-17).**
   Benchmark ortaya çıkarmıştı: salt-okuma `GET /users/1` altında bile RSS lineer
   ve sınırsız büyüyordu (~2.6 KB/istek; 6.7→33 MB / 10k istek). **Kök neden:**

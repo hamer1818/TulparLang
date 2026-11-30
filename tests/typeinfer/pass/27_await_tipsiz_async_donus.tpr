@@ -1,0 +1,8 @@
+// Donus tipi yazilmamis async fonksiyonun await sonucu DINAMIK: `: int`
+// fonksiyon onu dondurunce tani yok (2026-11-30 — eskiden TYPE_UNSPECIFIED
+// sizip "Return type mismatch ... got unknown" sahte uyarisi veriyordu).
+async func ikiye(int x) { return x * 2; }
+func a(int x): int { var p = ikiye(x); var r = await p; return r; }
+func b(int x): int { return await ikiye(x); }
+func c(int x): int { int r = await ikiye(x); return r; }
+print(a(3) + b(4) + c(5));
