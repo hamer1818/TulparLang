@@ -34,11 +34,15 @@ yerleşiklerle erişilmelidir:
   `aot_thread_entry` sonunda yalnız **kesin ölü** bloklar bırakılıyor: arena
   ucu en baştaysa (işçi noktalar dışında hiç ayırmamış — `listen_async`
   bağlantısı) arenanın tamamı, değilse ucun ötesi; işçinin ilk bloğu 4 KB.
-  `listen_async`: 2000 bağlantı +125 KB. Noktasız işçi: thread başına ~5 KB.
-  Tamamı bırakılamaz: noktasız işçinin kalıcı yere yazdığı dizgi "yerleşmiş"
-  sayılıp kopyalanmıyor ([[Tuzaklar]] 7y). Kapılar:
-  `tests/thread_bellek.test.tpr`, `tests/wings_baglanti_bellek_smoke.py`.
-  Kalan: noktasız işçinin ilk bloğu ve async bağlam arenası.
+  `listen_async`: 2000 bağlantı +125 KB.
+- **Thread yaşam katmanı (2026-11-30):** işçinin nokta dışı ayırmaları thread
+  ömürlü; global'e / kalıcı kaba yazılırken kopyalanır, thread bitince arena,
+  kaplar, argüman kopyası ve async bağlamı **tamamen** bırakılır. 1000 thread:
+  noktasız işçi 4 609 → 78 KB, json argümanlı 5 281 → 78, async işçi
+  5 331 → 78 (taban: thread kaydı). Kural ve gerekçe [[Memory Model]]'de;
+  iki başarısız ikili deneme [[Tuzaklar]] 7y. Kapılar:
+  `tests/thread_bellek.test.tpr` (8 test, kaçış yollarının hepsi zehirde de),
+  `tests/wings_baglanti_bellek_smoke.py`.
 
 | araç | kapsam | kanıt |
 |---|---|---|

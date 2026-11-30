@@ -62,6 +62,9 @@
 // yerine getirmek checkpoint'ten KACIS: yazma bariyeriyle ayni kural,
 // yalniz GECICI degerler kaliciya kopyalanir (checkpoint yokken no-op).
 extern "C" VMValue aot_persist_escape(VMValue v);
+// Zamanlayici THREAD basina: kacis hedefi THREAD omru (runtime_bindings.cpp
+// "THREAD YASAM KATMANI"); iscide kopya thread bitince birakilir.
+extern "C" VMValue aot_persist_escape_thread(VMValue v);
 // ASYNC ARENA BAGLAMI (Async RFC A.1-A.5, 2026-11-27; src/vm/runtime_bindings.cpp).
 // Coroutine dilimleri ana akistan ayri, ortak bir arena baglaminda kosar;
 // coroutine'de acik kontrol noktasiyla await hata; promise bolgede izlenir;
@@ -395,6 +398,21 @@ inline SchedState &sched() {
   if (__builtin_expect(st == nullptr, 0)) st = t_sched = new SchedState();
   return *st;
 }
+extern "C" void aot_arena_ctx_free(void *ctx);
+// Iscinin THREAD omru biterken (runtime_bindings.cpp aot_isci_omrunu_bitir):
+// zamanlayici durumu ve coroutine'lerin arena baglami birakilir. Bekleyen is
+// (hazir gorev, zamanlayici, G/C kaynagi) varsa dokunulmaz — o gorevler bir
+// daha kosmaz ama yiginlari ve kayitlari onlara bakiyor; baglamin arenasini
+// cagiran yine birakir (kimse kosmayacak). Eskiden thread basina ~0,6 KB
+// (SchedState + baglam) hic birakilmiyordu.
+extern "C" void aot_async_thread_exit(void) {
+  SchedState *st = t_sched;
+  if (!st || st->in_async) return;
+  if (!st->ready.empty() || !st->timers.empty() || !st->io_sources.empty()) return;
+  if (st->arena_ctx) aot_arena_ctx_free(st->arena_ctx);
+  delete st;
+  t_sched = nullptr;
+}
 #define g_ready (sched().ready)
 #define g_timers (sched().timers)
 #define g_io_sources (sched().io_sources)
@@ -446,7 +464,7 @@ void add_waiter(ObjPromise *p, Task *t) {
   VMValue pv;
   pv.type = VM_VAL_OBJ;
   pv.as.obj = (Obj *)p;
-  (void)aot_persist_escape(pv);
+  (void)aot_persist_escape_thread(pv);
   if (p->nwaiters >= p->cap_waiters) {
     int nc = p->cap_waiters ? p->cap_waiters * 2 : 4;
     p->waiters = realloc(p->waiters, sizeof(Task *) * nc);
@@ -1016,7 +1034,7 @@ ObjPromise *aot_promise_new(void) {
 
 void aot_promise_settle(ObjPromise *p, VMValue value, int state) {
   if (!p || p->state != 0) return; // already settled — ignore
-  value = aot_persist_escape(value);
+  value = aot_persist_escape_thread(value);
   p->value = value;
   p->state = state;
   // Move all waiters onto the ready queue.
@@ -1056,7 +1074,7 @@ ObjPromise *aot_async_spawn(void *fn, VMValue *args, int argc) {
   if (argc > 0) {
     t->args = (VMValue *)malloc(sizeof(VMValue) * argc);
     for (int i = 0; i < argc; i++) {
-      t->args[i] = aot_persist_escape(args[i]);
+      t->args[i] = aot_persist_escape_thread(args[i]);
     }
   }
   t->result = aot_promise_new();
@@ -1153,7 +1171,7 @@ ObjPromise *aot_gather(VMValue *args, int argc) {
     // A.3: gorev argumanlari gibi kacis — gecici dizi/dizgi kopyalanir,
     // cocuk promise'ler yerinde terfi eder (gather onlari sonra bekliyor;
     // eskiden yalniz memcpy + arc_retain, drop'tan sonra cop okunuyordu).
-    for (int i = 0; i < argc; i++) gs->items[i] = aot_persist_escape(args[i]);
+    for (int i = 0; i < argc; i++) gs->items[i] = aot_persist_escape_thread(args[i]);
   }
   Task *t = new Task();
   t->gather = gs;

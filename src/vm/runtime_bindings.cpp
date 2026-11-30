@@ -197,19 +197,14 @@ static thread_local AOTArena *g_aot_string_arena = nullptr;
 // kalmiyordu: ilk dizgi 1 MB'lik blok ayiriyor, 1000 thread heap_in_use'u
 // 1 GB buyutuyordu. Wings `listen_async` HER BAGLANTI icin bir thread aciyor:
 // 2000 yeni baglanti +2,2 GB (RSS +18 MB).
-// Arenanin TAMAMI bırakılamaz: kontrol noktasi yokken iscide ayrilip kalici
-// bir yere (global, kalici kap) yazilan dizgi "yerlesmis" sayilir ve
-// KOPYALANMAZ (arena_str_settled) — o dizgi thread'den sonra da okunur.
-// Ilk deneme (iscinin omrunu ortuk bir noktaya sarip hepsini birakmak) bunu
-// kirdi: noktanin disinda kurulup ic noktalarda doldurulan isci kaplari
-// (istekler arasi onbellek) sarkti — `0 0 <closure>` (Tuzaklar 7y).
-// Simdi yalniz KESIN OLU olan birakiliyor (aot_isci_arenasini_kirp):
-//   * acik nokta yokken arena ucunun OTESINDEKI bloklar (geri sarilmis bos
-//     bloklar; icinde canli bayt olamaz);
-//   * uc arenanin EN BASINDAYSA (isci noktalar disinda hic ayirmamis —
-//     listen_async baglantisi boyle) arenanin tamami.
-// Ve iscinin ilk blogu 1 MB degil AOT_ARENA_ISCI_ILK_BLOK: noktalar disinda
-// biraz ayiran isci (canli olabilecegi icin) 1 MB yerine 4 KB tutar.
+// 2026-11-27 ara cozumu yalniz KESIN OLU bloklari birakiyordu (arenanin tamami
+// birakilamiyordu: nokta disinda iscide ayrilip global'e yazilan dizgi
+// "yerlesmis" sayilip KOPYALANMIYORDU). 2026-11-30'dan beri THREAD YASAM
+// KATMANI (g_thread_region'in yaninda): iscide nokta disi = THREAD omru;
+// SUREC omurlu yere yazilan THREAD degeri kopyalanir, thread bitince arena,
+// THREAD bolgesi, arguman kopyasi ve async baglami TAMAMEN birakilir
+// (aot_isci_omrunu_bitir). Iscinin ilk blogu yine kucuk: kisa isci 1 MB
+// ayirip hemen birakmasin.
 static thread_local bool g_arena_isci = false;
 #define AOT_ARENA_ISCI_ILK_BLOK (4 * 1024)
 
@@ -1068,6 +1063,38 @@ VMValue aot_persist(VMValue v); // defined below; used by the write barrier
 static thread_local std::vector<Obj *> g_region;
 static thread_local std::unordered_set<Obj *> g_region_set;
 
+// THREAD YASAM KATMANI (2026-11-30, Bellek RFC "thread basina yasam katmani",
+// Tuzaklar 7y). Uc omur var: SUREC > THREAD > NOKTA. Ana thread'de THREAD
+// omru SURECle ayni (kontrol noktasi disinda kurulan her sey kalici). ISCI
+// thread'de (aot_thread_entry, g_arena_isci) kontrol noktasi DISINDA kurulan
+// her kap bu bolgeye girer ve arena dizgileri de thread omurludur: thread
+// bitince HEPSI birakilir (aot_isci_omrunu_bitir).
+// Bunu guvenli kilan yazma bariyeri: deger KABINDAN kisa yasiyorsa kopyalanir.
+//   NOKTA kap (bolgede)      -> kopya yok (eskisi gibi; ikisi birlikte olur)
+//   THREAD kap (bu kume)     -> yalniz NOKTA degeri kopyalanir, kopya THREAD
+//                               omurlu (bu bolgeye kaydedilir)
+//   SUREC kap (global, kalici) -> NOKTA ve THREAD degeri kopyalanir (kalici)
+// Iki eski deneme ikili gecici/kalici ayrimiyla bunu yapamadi: isci kabini
+// kalici sayinca global'e PAYLASILDI (dizgisi isci arenasinda, sarkti); gecici
+// sayinca ic noktanin degerleri ona KOPYASIZ yazildi (onbellek deseni sarkti).
+// Uyelik yalniz bu kumeyle (baslik bayragi degil): basliklar her kurulus
+// yolunda sifirlanmiyor, arena bellegi geri sarmadan sonra cop tasir.
+static thread_local std::vector<Obj *> g_thread_region;
+static thread_local std::unordered_set<Obj *> g_thread_region_set;
+
+static inline void thread_region_track(Obj *o) {
+  if (o && g_thread_region_set.insert(o).second) g_thread_region.push_back(o);
+}
+// YALNIZ iscide dokunulur (g_arena_isci): ana thread'de bu kume hic yok.
+// MinGW'de yikicili thread_local kabin ILK erisimi bir coroutine'in (fiber)
+// icinde olursa kap DeleteFiber'da yikiliyor (runtime/tulpar_async.cpp
+// "SchedState" notu); isci onlari aot_thread_entry'de, kendi ilk fiber'inda
+// ilklendirir.
+static inline bool obj_thread_owned(Obj *o) {
+  return g_arena_isci && o && !g_thread_region_set.empty() &&
+         g_thread_region_set.count(o) != 0;
+}
+
 // mem_stats() sayaclari (RFC C4, 2026-11-26) — bu iplik, surec basindan beri.
 // Sicak yolda tek bir TLS artirmasi; atomik degil (iplige ozel).
 //   g_mem_untracked: checkpoint ACIK DEGILKEN kurulan obje/dizi/struct dizisi
@@ -1085,6 +1112,12 @@ static thread_local uint64_t g_mem_promise_promoted = 0;
 static inline void region_track(Obj *o) {
   if (!o) return;
   if (g_arena_checkpoint_top <= 0) {
+    // Iscide nokta disi = THREAD omru (bkz. "THREAD YASAM KATMANI"); thread
+    // bitince birakilir. Ana thread'de kalici (izlenmeyen sayilir).
+    if (g_arena_isci) {
+      thread_region_track(o);
+      return;
+    }
     g_mem_untracked++;
     return; // outside any request scope → permanent (e.g. top-level globals)
   }
@@ -1114,8 +1147,10 @@ static inline bool obj_is_transient(Obj *o) {
 // kaba yazarken kosuyor.
 // YERLESMIS ARENA DIZGISI (2026-10-01). Arena bellegi YALNIZ checkpoint geri
 // sarmasiyla geri aliniyor: aot_arena_reset / aot_arena_destroy'un cagiran
-// hicbir yeri yok (thread'in arenasi da thread bitince serbest kalmiyor).
-// Geri sarma da yalniz bir arena_save'in kaydettigi UCA kadar gidiyor. Demek
+// hicbir yeri yok. ISCI thread'in arenasi ise thread bitince birakilir
+// (THREAD YASAM KATMANI): iscide "yerlesmis" yalniz THREAD omrune kadar
+// yerlesmis demek — SUREC omurlu yere yazilirken deger_surece_kisa onu yine
+// kopyalar. Geri sarma da yalniz bir arena_save'in kaydettigi UCA kadar gidiyor. Demek
 // ki bu thread'de ACIK checkpoint YOKKEN arenanin canli kisminda (ucun
 // altinda) duran bir nesne artik hicbir zaman geri alinamaz: ileride
 // alinacak her checkpoint onun USTUNDE olacak.
@@ -1159,6 +1194,27 @@ static inline bool value_is_transient(Obj *o) {
   if (!o || o->type != OBJ_CLOSURE) return false;
   Obj *env = (Obj *)((ObjClosure *)o)->env;
   return env && g_region_set.count(env) != 0;
+}
+
+// SUREC omurlu bir hedefe (global, kalici kap) yazilan deger ondan kisa mi
+// yasiyor? Ana thread'de value_is_transient'in ta kendisi. Iscide THREAD
+// omurlu olan da kisa: bu thread'in bolgesindeki kap ve HER arena nesnesi
+// (iscinin arenasi thread bitince birakilir; "yerlesmis" dizgi yalniz THREAD
+// omrune kadar yerlesmis).
+static inline bool deger_surece_kisa(Obj *o) {
+  if (value_is_transient(o)) return true;
+  if (!g_arena_isci || !o) return false;
+  if (o->arena_allocated || obj_thread_owned(o)) return true;
+  if (o->type != OBJ_CLOSURE) return false;
+  return obj_thread_owned((Obj *)((ObjClosure *)o)->env);
+}
+
+// Deger `kap`tan kisa mi yasiyor (yazilirsa kopyalanmali mi)?
+static inline bool deger_kaptan_kisa(Obj *kap, Obj *o) {
+  if (obj_is_transient(kap)) return false;          // NOKTA kap
+  if (!g_arena_isci) return value_is_transient(o);  // ana thread: SUREC kap
+  if (obj_thread_owned(kap)) return value_is_transient(o);  // THREAD kap
+  return deger_surece_kisa(o);                      // iscide SUREC kap
 }
 
 // Free a tracked malloc container plus its own malloc'd backing buffers. Does
@@ -1206,9 +1262,25 @@ static inline void region_free_one(Obj *o) {
 // Runtime write barrier: storing a transient value into a persistent container
 // deep-copies it to permanent storage. No-op on the hot path (transient
 // container ← anything), so building a response costs nothing.
+VMValue aot_persist_thread(VMValue v); // THREAD omurlu kopya (asagida)
+// Iscinin kalici-kap yolu ayri ve satir disi: ana thread'in sicak yolu (bu
+// fonksiyon her push/set'te satir ici) yalniz bir TLS dallanmasi kazanir.
+TULPAR_NOINLINE static VMValue wb_isci(Obj *container, VMValue v) {
+  if (!IS_OBJ(v) || !AS_OBJ(v)) return v;
+  Obj *o = AS_OBJ(v);
+  if (obj_thread_owned(container)) {
+    // THREAD kap: yalniz NOKTA degeri kisa; kopya da THREAD omurlu.
+    if (!value_is_transient(o)) return v;
+    return aot_persist_thread(v);
+  }
+  if (!deger_surece_kisa(o)) return v;  // SUREC kap
+  return aot_persist(v);
+}
+
 static inline VMValue wb_persist_escape(Obj *container, VMValue v) {
   if (!container || obj_is_transient(container))
     return v; // container itself is transient → freed together with v
+  if (__builtin_expect(g_arena_isci, 0)) return wb_isci(container, v);
   if (!IS_OBJ(v) || !value_is_transient(AS_OBJ(v)))
     return v; // scalar, or value already persistent
   return aot_persist(v);
@@ -1296,6 +1368,10 @@ static void region_zehirle_one(Obj *o) {
     boy = sizeof(ObjArray);
   } else if (o->type == OBJ_STRUCT_ARRAY) {
     boy = sizeof(ObjStructArray);
+  } else if (o->type == OBJ_STRING) {
+    // THREAD bolgesindeki kalici kopya dizgisi (aot_persist_thread): tek
+    // malloc, karakterler dahil.
+    boy = sizeof(ObjString) + (size_t)((ObjString *)o)->length + 1;
   }
   memset((char *)o, ARENA_ZEHIR_BAYT, boy);
 }
@@ -1995,6 +2071,19 @@ static inline void *persist_malloc(size_t n) {
   return p;
 }
 
+// aot_persist'in HEDEF OMRU (THREAD YASAM KATMANI). false: SUREC (kalici,
+// izlenmez — eskisi gibi). true: THREAD — her yeni baslik bu thread'in
+// bolgesine girer, thread bitince birakilir (iscide THREAD kaba yazilan NOKTA
+// degeri). g_persist_toplayici: thread_create argumani CAGIRANDA kopyalanir
+// (cagiranin noktasi isci baslamadan dusebilir); basliklar toplanir ve
+// iscinin bolgesine tasinir — arguman kopyasi da thread bitince birakilir.
+static thread_local bool g_persist_thread_hedef = false;
+static thread_local std::vector<Obj *> *g_persist_toplayici = nullptr;
+static inline void persist_kayit(Obj *o) {
+  if (g_persist_thread_hedef) thread_region_track(o);
+  else if (g_persist_toplayici) g_persist_toplayici->push_back(o);
+}
+
 static ObjString *aot_persist_string_obj(ObjString *src) {
   ObjString *p = (ObjString *)persist_malloc(sizeof(ObjString) + src->length + 1);
   if (!p) return src;
@@ -2006,6 +2095,7 @@ static ObjString *aot_persist_string_obj(ObjString *src) {
   memcpy(p->chars, src->chars, src->length);
   p->chars[src->length] = '\0';
   p->hash = 0;
+  persist_kayit((Obj *)p);
   return p;
 }
 
@@ -2018,7 +2108,12 @@ VMValue aot_persist(VMValue v) {
   // yerinde terfi eder: bolge kumesinden cikar, geri sarma ona dokunmaz
   // (Async RFC A.4). Kontrol noktasi disinda kurulan promise zaten kalici.
   if (IS_PROMISE(v)) {
-    g_region_set.erase(AS_OBJ(v));
+    // Hedef omre terfi: THREAD -> bu thread'in bolgesine; SUREC -> iki
+    // bolgeden de cikar (thread bitince de birakilmaz).
+    if (g_region_set.erase(AS_OBJ(v)) && g_persist_thread_hedef)
+      thread_region_track(AS_OBJ(v));
+    if (g_arena_isci && !g_persist_thread_hedef)
+      g_thread_region_set.erase(AS_OBJ(v));
     return v;
   }
   if (IS_STRING(v)) {
@@ -2054,6 +2149,7 @@ VMValue aot_persist(VMValue v) {
         dst->items_ = nullptr;
         dst->idata = (long long *)t;
         dst->elem_bits = ARR_ELEM_STR;
+        persist_kayit((Obj *)dst);
         return VM_OBJ((Obj *)dst);
       }
     }
@@ -2061,6 +2157,7 @@ VMValue aot_persist(VMValue v) {
     for (int i = 0; i < n; i++) {
       arr_items(dst)[i] = aot_persist(arr_items(src)[i]);
     }
+    persist_kayit((Obj *)dst);
     return VM_OBJ((Obj *)dst);
   }
   if (IS_OBJECT(v)) {
@@ -2089,6 +2186,7 @@ VMValue aot_persist(VMValue v) {
       dst->values = nullptr;
     }
     obj_index_note(dst); // kopya yeni nesne: buyukse kendi indeksini kursun
+    persist_kayit((Obj *)dst);
     return VM_OBJ((Obj *)dst);
   }
   // TIPLI STRUCT DIZISI (`P[] d`). Eskiden bu tur asagidaki "skaler ve
@@ -2126,6 +2224,7 @@ VMValue aot_persist(VMValue v) {
       dst->count = 0;
       dst->capacity = 0;
     }
+    persist_kayit((Obj *)dst);
     return VM_OBJ((Obj *)dst);
   }
   // Heap struct (ObjStruct, `match` konusunun kutusu): ARENADA ayriliyor
@@ -2140,6 +2239,7 @@ VMValue aot_persist(VMValue v) {
     dst->obj.arena_allocated = 0;
     dst->obj.ref_count = 1;
     dst->obj.is_moved = 0;
+    persist_kayit((Obj *)dst);
     return VM_OBJ((Obj *)dst);
   }
   // KAPANIS (K129). Baslik kalici malloc (aot_create_closure, bolgeye
@@ -2163,12 +2263,25 @@ VMValue aot_persist(VMValue v) {
   // wb_persist_escape; kap artik kalici). Yuva 0 ust ortam (ic ice lambda);
   // zincir onun uzerinden yurunur. Ust duzey ortamin yuva 0'i VM_OBJ(nullptr).
   if (IS_CLOSURE(v)) {
+    // Hedef omur (THREAD YASAM KATMANI): THREAD hedefte NOKTA ortami bu
+    // thread'in bolgesine terfi eder; SUREC hedefte iscinin THREAD ortami da
+    // kalicilasir (ikisinden de cikar) ve onun THREAD degerleri de kopyalanir.
+    const bool thr = g_persist_thread_hedef;
+    auto terfi = [thr](Obj *o) -> bool {
+      if (g_region_set.erase(o)) {
+        if (thr) thread_region_track(o);
+        else if (g_arena_isci) g_thread_region_set.erase(o);
+        return true;
+      }
+      return !thr && g_arena_isci && g_thread_region_set.erase(o) != 0;
+    };
     ObjArray *e = AS_CLOSURE(v)->env;
-    while (e && g_region_set.erase((Obj *)e)) {
+    while (e && terfi((Obj *)e)) {
       VMValue *it = arr_items(e);
       for (int i = 1; i < e->count; i++) {
         VMValue x = it[i];
-        if (IS_OBJ(x) && value_is_transient(AS_OBJ(x)))
+        if (IS_OBJ(x) && (thr ? value_is_transient(AS_OBJ(x))
+                              : deger_surece_kisa(AS_OBJ(x))))
           it[i] = aot_persist(x); // kapanis: ayni deger, ortami kalicilasir
       }
       VMValue p = e->count > 0 ? it[0] : VM_VOID();
@@ -2219,10 +2332,34 @@ VMValue aot_persist_ptr(VMValue *v) {
 // izlenen malloc kabi. Calisma zamani yazma bariyeri (wb_persist_escape)
 // AYNI testi kullaniyor; "kalici kap yalniz kalici deger tutar" degismezine
 // o bariyer bakiyor.
+// Global SUREC omurlu: iscide THREAD omurlu deger de kopyalanir (thread
+// bitince bolgesi ve arenasi birakilir — THREAD YASAM KATMANI). Iscide
+// paylasilan struct dizisi tutamaci bu yuzden kopyaya doner.
 VMValue aot_persist_escape(VMValue v) {
-  if (!IS_OBJ(v) || !value_is_transient(AS_OBJ(v)))
+  if (!IS_OBJ(v) || !deger_surece_kisa(AS_OBJ(v)))
     return v;
   return aot_persist(v);
+}
+
+// THREAD omurlu derin kopya: yeni basliklar bu thread'in bolgesine girer.
+// Yalniz iscide anlamli (ana thread'de THREAD = SUREC, duz kopya).
+VMValue aot_persist_thread(VMValue v) {
+  if (!g_arena_isci) return aot_persist(v);
+  const bool onceki = g_persist_thread_hedef;
+  g_persist_thread_hedef = true;
+  VMValue r = aot_persist(v);
+  g_persist_thread_hedef = onceki;
+  return r;
+}
+
+// Async zamanlayicisina kacis (promise degeri, gorev argumani, gather ogesi,
+// bekleyeni olan promise): zamanlayici THREAD basina, yani hedef THREAD
+// omru. Yalniz NOKTA degeri kopyalanir; kopya iscide thread bitince gider.
+// Ana thread'de eski aot_persist_escape'in ta kendisi.
+extern "C" VMValue aot_persist_escape_thread(VMValue v) {
+  if (!IS_OBJ(v) || !value_is_transient(AS_OBJ(v)))
+    return v;
+  return aot_persist_thread(v);
 }
 
 VMValue aot_persist_global(VMValue v) {
@@ -2251,7 +2388,14 @@ struct AotArenaCtx {
   std::vector<Obj *> region;
   std::unordered_set<Obj *> region_set;
 };
-extern "C" void *aot_arena_ctx_new(void) { return new AotArenaCtx(); }
+// Bu thread'in async baglami (zamanlayici thread basina tek baglam kurar):
+// thread bitince arenasi ve bolgesi de birakilir (aot_isci_omrunu_bitir).
+static thread_local AotArenaCtx *g_async_ctx = nullptr;
+extern "C" void *aot_arena_ctx_new(void) {
+  AotArenaCtx *c = new AotArenaCtx();
+  if (!g_async_ctx) g_async_ctx = c;
+  return c;
+}
 extern "C" void aot_arena_ctx_swap(void *ctx) {
   AotArenaCtx *c = static_cast<AotArenaCtx *>(ctx);
   std::swap(c->arena, g_aot_string_arena);
@@ -2276,23 +2420,58 @@ static void arena_zincirini_birak(AOTArenaBlock *b) {
     b = next;
   }
 }
-// aot_thread_entry'nin son adimi (sonuc kaliciya kopyalandiktan SONRA):
-// yalniz kesin olu bloklari birak (bkz. "ISCI ARENASI").
-static void aot_isci_arenasini_kirp(void) {
-  AOTArena *a = g_aot_string_arena;
-  if (!a || !a->current || g_arena_checkpoint_top != 0) return;
-  AOTArenaBlock *cur = a->current;
-  if (cur == a->head && cur->used == 0) {
-    // Uc en basta: arenada canli bayt yok.
-    arena_zincirini_birak(a->head);
-    if (!arena_zehir_acik()) free(a);
-    g_aot_string_arena = nullptr;
-    return;
+// Bir bolgenin (nokta ya da THREAD) hala uye olan nesnelerini birak (zehirde
+// karantinaya al). Kumeden cikmis olan yerinde TERFI etmistir (aot_persist):
+// atlanir — geri sarmanin ayni kurali.
+static void bolgeyi_birak(std::vector<Obj *> &v, std::unordered_set<Obj *> &set) {
+  const bool zehir = arena_zehir_acik();
+  for (Obj *o : v)
+    if (set.erase(o)) {
+      if (zehir) region_zehirle_one(o);
+      else region_free_one(o);
+    }
+  std::vector<Obj *>().swap(v);
+  std::unordered_set<Obj *>().swap(set);
+}
+static void arenayi_birak(AOTArena *&a) {
+  if (!a) return;
+  arena_zincirini_birak(a->head);
+  if (!arena_zehir_acik()) free(a);
+  a = nullptr;
+}
+
+// aot_thread_entry'nin son adimi (sonuc SUREC omurlu kopyaya alindiktan
+// SONRA): THREAD omrunun sonu. Iscinin butun arenasi, THREAD bolgesi (nokta
+// disinda kurulan kaplar, THREAD kopyalari, arguman kopyasi), acik kalmis
+// noktalarin bolgesi ve async baglaminin arenasi/bolgesi birakilir.
+// Guvenli, cunku THREAD omurlu hicbir sey SUREC omurlu bir yerden
+// gosterilmiyor: global ve kalici kaba her yazma onu kopyaladi
+// (deger_surece_kisa), sonuc da kopya. Bkz. "THREAD YASAM KATMANI".
+// (2026-11-27 ara cozumu yalniz KESIN OLU bloklari birakiyordu; noktasiz
+// isci 4 KB ilk blogu, async kullanan isci async arenasini tutuyordu.)
+extern "C" void aot_async_thread_exit(void);  // runtime/tulpar_async.cpp
+// Async baglamini birak (zamanlayici durumu silinirken): arenasi, bolgesi,
+// kendisi.
+extern "C" void aot_arena_ctx_free(void *ctx) {
+  AotArenaCtx *c = static_cast<AotArenaCtx *>(ctx);
+  if (!c) return;
+  bolgeyi_birak(c->region, c->region_set);
+  arenayi_birak(c->arena);
+  if (g_async_ctx == c) g_async_ctx = nullptr;
+  delete c;
+}
+
+static void aot_isci_omrunu_bitir(void) {
+  aot_async_thread_exit();  // bekleyen is yoksa baglam burada gider
+  bolgeyi_birak(g_region, g_region_set);
+  g_arena_checkpoint_top = 0;
+  bolgeyi_birak(g_thread_region, g_thread_region_set);
+  arenayi_birak(g_aot_string_arena);
+  if (AotArenaCtx *c = g_async_ctx) {
+    bolgeyi_birak(c->region, c->region_set);
+    c->top = 0;
+    arenayi_birak(c->arena);
   }
-  // Ucun otesi olu.
-  AOTArenaBlock *kuyruk = cur->next;
-  cur->next = nullptr;
-  arena_zincirini_birak(kuyruk);
 }
 
 // Etkin baglamin acik kontrol noktasi sayisi (A.2 denetimi: coroutine'de
@@ -2305,7 +2484,8 @@ extern "C" void aot_region_track_obj(Obj *o) { region_track(o); }
 // dizisi). Bolgedeyse geri sarma birakacak — iki kez birakmamak icin dokunma
 // (Async RFC A3: eskiden arc_release + bolge = cift free adayi).
 extern "C" void aot_free_untracked_container(Obj *o) {
-  if (!o || o->arena_allocated || g_region_set.count(o)) return;
+  if (!o || o->arena_allocated || g_region_set.count(o) || obj_thread_owned(o))
+    return;  // bolgede (nokta ya da THREAD): o birakacak
   region_free_one(o);
 }
 
@@ -3364,7 +3544,21 @@ static ObjString *persist_string_chars(const char *chars, int length) {
 }
 
 static ObjString *obj_key_alloc(ObjObject *obj, const char *key, int len) {
-  if (obj_is_transient((Obj *)obj) || g_arena_checkpoint_top == 0)
+  if (obj_is_transient((Obj *)obj))
+    return aot_allocate_string(key, len);
+  // Iscide (THREAD YASAM KATMANI): THREAD kap + nokta yok -> arena (THREAD
+  // omurlu, kapla birlikte gider); THREAD kap + nokta icinde -> malloc,
+  // bolgeye kayitli; SUREC kap -> HER ZAMAN malloc (iscinin arenasi thread
+  // bitince birakilir — eskiden `g_nesne["k"] = v` anahtari oraya yaziyordu).
+  if (g_arena_isci) {
+    const bool thr = obj_thread_owned((Obj *)obj);
+    if (thr && g_arena_checkpoint_top == 0) return aot_allocate_string(key, len);
+    ObjString *p = persist_string_chars(key, len);
+    if (!p) return aot_allocate_string(key, len);
+    if (thr) thread_region_track((Obj *)p);
+    return p;
+  }
+  if (g_arena_checkpoint_top == 0)
     return aot_allocate_string(key, len);
   ObjString *p = persist_string_chars(key, len);
   return p ? p : aot_allocate_string(key, len);
@@ -3457,8 +3651,7 @@ ObjString *vm_object_set_key(ObjObject *obj, ObjString *key, VMValue value) {
   int clen = (int)strlen(key->chars);
   bool shareable = (key->obj.arena_allocated || key->obj.ref_count >= (1 << 28)) &&
                    clen == key->length;
-  ObjString *k = (shareable && (obj_is_transient((Obj *)obj) ||
-                                !value_is_transient((Obj *)key)))
+  ObjString *k = (shareable && !deger_kaptan_kisa((Obj *)obj, (Obj *)key))
                      ? key
                      : obj_key_alloc(obj, key->chars, clen);
   obj_append(obj, k, value, h, has_h);
@@ -8311,6 +8504,9 @@ VMValue aot_cpu_count(void) {
 typedef struct {
   void *func_ptr;          // Cagrilacak fonksiyon
   VMValue arg;             // KOPYALANMIS arguman
+  // Arguman kopyasinin basliklari (cagiranda toplandi): isci baslarken kendi
+  // THREAD bolgesine alir, thread bitince birakilir (THREAD YASAM KATMANI).
+  std::vector<Obj *> *arg_nesneleri;
   VMValue result;          // Iscinin donusu (kopya)
   tulpar_thread_t thread;  // Isletim sistemi handle'i
   int consumed;            // join/detach edildi mi (asagidaki sozlesme)
@@ -8348,7 +8544,21 @@ static unsigned __stdcall aot_thread_entry(void *arg) {
 static void *aot_thread_entry(void *arg) {
 #endif
   AOTThreadRec *rec = (AOTThreadRec *)arg;
-  g_arena_isci = true;  // ilk arena blogu kucuk (bkz. "ISCI ARENASI")
+  g_arena_isci = true;  // THREAD omru acik (bkz. "THREAD YASAM KATMANI")
+  // Bolge kaplarini thread'in KENDI ilk fiber'inda ilklendir: ilk erisim bir
+  // coroutine'de olursa MinGW yikicisini o fiber'a bagliyor (obj_thread_owned
+  // notu).
+  g_thread_region.clear();
+  g_thread_region_set.clear();
+  g_region.clear();
+  g_region_set.clear();
+  if (rec->arg_nesneleri) {
+    // Arguman kopyasi THREAD omurlu: global'e yazilirsa kopyalanir, thread
+    // bitince birakilir.
+    for (Obj *o : *rec->arg_nesneleri) thread_region_track(o);
+    delete rec->arg_nesneleri;
+    rec->arg_nesneleri = nullptr;
+  }
 
   typedef void (*ThreadFunc)(VMValue *result, VMValue *arg);
   ThreadFunc func = (ThreadFunc)rec->func_ptr;
@@ -8378,8 +8588,8 @@ static void *aot_thread_entry(void *arg) {
       rec->result = aot_persist(result);
     }
   }
-  // Sonuc kalici kopyada; iscinin arenasinin kesin olu kismini birak.
-  aot_isci_arenasini_kirp();
+  // Sonuc SUREC omurlu kopyada; THREAD omrunun hepsini birak.
+  aot_isci_omrunu_bitir();
   // Kayit BURADA serbest birakilmaz — `thread_join`/`thread_detach` yapar.
 #if PLATFORM_WINDOWS
   return 0;
@@ -8398,7 +8608,20 @@ VMValue aot_thread_create(void *func_ptr, VMValue arg) {
 
   rec->func_ptr = func_ptr;
   // DERIN KOPYA: isci kendi kopyasiyla calisir (bkz. AOTThreadRec notu).
-  rec->arg = aot_persist(arg);
+  // Basliklar toplanir: kopya iscinin THREAD bolgesine gecer.
+  rec->arg_nesneleri = nullptr;
+  {
+    std::vector<Obj *> *topla = new std::vector<Obj *>();
+    std::vector<Obj *> *onceki = g_persist_toplayici;
+    const bool onceki_hedef = g_persist_thread_hedef;
+    g_persist_toplayici = topla;
+    g_persist_thread_hedef = false;
+    rec->arg = aot_persist(arg);
+    g_persist_toplayici = onceki;
+    g_persist_thread_hedef = onceki_hedef;
+    if (topla->empty()) delete topla;
+    else rec->arg_nesneleri = topla;
+  }
   rec->result = VM_VOID();
   rec->consumed = 0;
   rec->detached = 0;
@@ -8409,6 +8632,7 @@ VMValue aot_thread_create(void *func_ptr, VMValue arg) {
   int result = tulpar_thread_create(&thread, aot_thread_entry, rec);
 #endif
   if (result != 0) {
+    delete rec->arg_nesneleri;
     free(rec);
     return VM_INT(-1);
   }

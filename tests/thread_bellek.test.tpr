@@ -1,4 +1,4 @@
-// ISCI THREAD BELLEGI (2026-11-27).
+// ISCI THREAD BELLEGI (2026-11-27; THREAD YASAM KATMANI 2026-11-30).
 //
 // Bellek RFC Kural 6.4 testi yazilirken olculdu: `thread_create` iscisinin
 // dizgi arenasi thread bitince HIC serbest kalmiyordu. Ilk dizgi 1 MB'lik bir
@@ -7,29 +7,41 @@
 // baglanti basina 1 MB + 64 KB baslik tamponu (o da birakilmiyordu; soket
 // tarafi: tests/wings_baglanti_bellek_smoke.py).
 //
-// Duzeltme (runtime_bindings.cpp "ISCI ARENASI"): thread bitince yalniz KESIN
-// OLU bloklar birakilir — arena ucu en bastaysa (isci kontrol noktalari
-// disinda hic ayirmamis) arenanin tamami, degilse ucun otesi. Iscinin ilk
-// blogu 4 KB. Arenanin tamami BIRAKILAMAZ: noktasiz iscinin kalici yere
-// yazdigi dizgi kopyalanmaz ("yerlesmis", arena_str_settled), thread'den
-// sonra da okunur.
+// 2026-11-27 ara cozumu yalniz KESIN OLU bloklari birakiyordu: noktasiz isci
+// 4 KB ilk blogunu ve nokta disinda kurdugu kaplari, async kullanan isci async
+// baglamini, her isci arguman kopyasini tutuyordu (1000 thread ~5 MB).
+// Simdi (runtime_bindings.cpp "THREAD YASAM KATMANI") uc omur var: SUREC >
+// THREAD > NOKTA. Iscinin nokta disi ayirmalari THREAD omurlu; global ya da
+// kalici kaba yazilirken KOPYALANIR, thread bitince hepsi birakilir. Olculen
+// (Linux x86_64, isinmadan sonra, 1000 thread): bos thread 78 KB (birakilmayan
+// thread kaydi, bilerek — runtime_bindings.cpp AOTThreadRec); noktasiz isci,
+// json argumanli isci ve async isci de 78 KB (eskiden 4 609 / 5 281 / 5 331).
 //
-// Ilk duzeltme denemesi (iscinin omrunu ortuk bir noktaya sarip her seyi
-// birakmak) suitlerin HEPSI yesilken su deseni kirdi: noktanin disinda
-// kurulup ic noktalarda doldurulan isci kabi (istekler arasi onbellek) —
-// `0 0 <closure>`. run_isci_onbellegi o yuzden burada (Tuzaklar 7y).
+// Iki eski deneme ikili gecici/kalici ayrimiyla kirdi (Tuzaklar 7y): isci
+// kabini kalici sayinca global'e PAYLASILDI, gecici sayinca ic noktalarda
+// doldurulan isci kabi (onbellek) sarkti — `0 0 <closure>`. O iki desen ve
+// kacis yollarinin hepsi (dizgi, kap, tipli dizi, anahtar, kapanis, arguman,
+// struct dizisi, ic ice thread, async) asagida; zehir kipinde de kosarlar
+// (tests/sarkan_isaretci.sh butun paketleri zehirde kosar).
 //
-// SABOTAJ (2026-11-27, elle): duzeltmesiz runtime ile iki bellek testi de
-// KIRMIZI (1000 thread: +1 029 169 KB).
+// SABOTAJ (2026-11-30, elle, zehir kipi): SUREC kabina THREAD degerini
+// kopyalamamak -> global yazmalari KIRMIZI; global atamada ayni -> g_son
+// `<object>`; SUREC kaba anahtari arenaya yazmak -> 'v0v1v2v3' yerine '0';
+// THREAD kaba NOKTA degerini kopyasiz yazmak -> onbellek KIRMIZI; kapanis
+// ortamini THREAD bolgesinden cikarmamak -> kapanis testi KIRMIZI.
 // Windows'ta heap_in_use -1 ve zehir kipinde (karantina) bellek testleri
 // gorunur sekilde atlar; digerleri her yerde kosar.
 // Calistir (depo kokunden): ./tulpar tests/thread_bellek.test.tpr
 import "test";
 
+struct P { int x; int y; }
+
 json g_ortak = [];
 json g_nesne = {};
 str g_son = "";
 int g_kilit = 0;
+var g_fn = () => "bos";
+P[] g_ps = [];
 
 // Butun isi kontrol noktasinda: thread bitince arena ucu en basta.
 func _noktali_isci(int x): int {
@@ -41,22 +53,53 @@ func _noktali_isci(int x): int {
     return n;
 }
 
-// Noktasiz: dizgi ve json arenada/kalici; ilk blok (4 KB) tutulur.
+// Noktasiz: dizgi ve json THREAD omurlu; thread bitince gider.
 func _noktasiz_isci(int x): int {
     str s = "is-" + toString(x) + "-biraz-uzun-bir-dizgi";
     json j = {"k": s, "l": [1, 2, 3]};
     return len(s) + len(j["l"]);
 }
 
-func _tur(int n, bool noktali) {
+// Arguman kopyasi (cagiranda alinir) iscinin THREAD bolgesine gecer.
+func _argli_isci(json a): int {
+    json j = {"k": a["ad"] + "-x", "l": a["l"]};
+    return len(j["l"]);
+}
+
+async func _ikiye(int x) {
+    str s = "a-" + toString(x);
+    return len(s) * 2;
+}
+
+// Async baglami (coroutine arenasi + zamanlayici durumu) thread bitince gider.
+// `var` ile: fonksiyon icinde `int a = await p` beklemiyor (ayri hata).
+func _async_isci(int x) {
+    var p1 = _ikiye(x);
+    var p2 = _ikiye(x + 1);
+    var a = await p1;
+    var b = await p2;
+    return a + b;
+}
+
+func _tur(int n, int kip) {
     for (int i = 0; i < n; i++) {
-        var t = noktali ? thread_create(_noktali_isci, i) : thread_create(_noktasiz_isci, i);
+        var t = 0;
+        if (kip == 0) { t = thread_create(_noktali_isci, i); }
+        if (kip == 1) { t = thread_create(_noktasiz_isci, i); }
+        if (kip == 2) {
+            // Cagiranin noktasi: argumanin ana thread'deki aslini birakir
+            // (yoksa olculen ana thread'in D2 kabi olur, iscinin degil).
+            int wm = arena_save();
+            t = thread_create(_argli_isci, {"ad": "is-" + toString(i), "l": [1, 2, 3, 4, 5, 6, 7, 8]});
+            arena_drop(wm);
+        }
+        if (kip == 3) { t = thread_create(_async_isci, i); }
         thread_join(t);
     }
 }
 
 // -1: olcum yok (platform ya da zehir kipi), yoksa KB.
-func _bin_thread_kb(bool noktali): int {
+func _bin_thread_kb(int kip): int {
     if (mem_stats()["heap_in_use"] < 0) {
         print("  atla: heap_in_use bu platformda yok");
         return -1;
@@ -68,26 +111,28 @@ func _bin_thread_kb(bool noktali): int {
         print("  atla: zehir kipi bloklari karantinada tutar");
         return -1;
     }
-    _tur(50, noktali);
+    // Isinma: malloc'un thread arenalari ilk yuzlerce thread'de buyuyor
+    // (bos thread'in ilk 1000'i de ~1,1 MB gosteriyor).
+    _tur(1000, kip);
     int h0 = mem_stats()["heap_in_use"];
-    _tur(1000, noktali);
+    _tur(1000, kip);
     int h1 = mem_stats()["heap_in_use"];
-    return (h1 - h0) / 1024;
+    int kb = (h1 - h0) / 1024;
+    print("  1000 thread: heap " + toString(kb) + " KB");
+    return kb;
 }
 
-func run_noktali_isci_hic_tutmaz() {
-    int kb = _bin_thread_kb(true);
+func _bellek_testi(int kip, str ad) {
+    int kb = _bin_thread_kb(kip);
     if (kb < 0) { return; }
-    // Olculen ~0; eski ~1 029 000 KB.
-    assert(kb < 1024, "1000 noktali thread'de heap " + toString(kb) + " KB buyudu");
+    // Olculen ~78 KB (birakilmayan thread kaydi); eskiden 1 GB / ~5 MB.
+    assert(kb < 1024, "1000 " + ad + " thread'de heap " + toString(kb) + " KB buyudu");
 }
 
-func run_noktasiz_isci_ilk_blok_kadar() {
-    int kb = _bin_thread_kb(false);
-    if (kb < 0) { return; }
-    // Olculen ~5 200 KB (thread basina 4 KB ilk blok + json); eski ~1 029 000.
-    assert(kb < 12288, "1000 noktasiz thread'de heap " + toString(kb) + " KB buyudu");
-}
+func run_noktali_isci_hic_tutmaz() { _bellek_testi(0, "noktali"); }
+func run_noktasiz_isci_hic_tutmaz() { _bellek_testi(1, "noktasiz"); }
+func run_arguman_kopyasi_birakilir() { _bellek_testi(2, "json argumanli"); }
+func run_async_isci_hic_tutmaz() { _bellek_testi(3, "async"); }
 
 func _yazan(int k): int {
     str yerel = "w" + toString(k) + "-dizgi";
@@ -104,6 +149,13 @@ func _yazan(int k): int {
     return 0;
 }
 
+func _cop() {
+    for (int i = 0; i < 300; i++) {
+        json cop = {"c": "cop-" + toString(i) + "-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"};
+        str[] cd = ["a-" + toString(i)];
+    }
+}
+
 // Noktasiz iscinin global'e yazdiklari (dizgi, kap, tipli dizi, anahtar)
 // thread bittikten ve bellek yeniden kullanildiktan sonra saglam.
 func run_isci_global_yazmalari_sag() {
@@ -113,10 +165,7 @@ func run_isci_global_yazmalari_sag() {
     int[] th = [];
     for (int k = 0; k < 4; k++) { push(th, thread_create(_yazan, k)); }
     for (int k = 0; k < 4; k++) { thread_join(th[k]); }
-    for (int i = 0; i < 300; i++) {
-        json cop = {"c": "cop-" + toString(i) + "-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"};
-        str[] cd = ["a-" + toString(i)];
-    }
+    _cop();
     assert_eq_int(len(g_ortak), 12);
     int dizgi = 0;
     int kap = 0;
@@ -135,9 +184,87 @@ func run_isci_global_yazmalari_sag() {
     mutex_destroy(g_kilit);
 }
 
-// Noktanin DISINDA kurulup ic noktalarda doldurulan isci kabi: kab kalici
-// sayilir, ic noktanin degerleri ona yazilirken kopyalanir. Ortuk-nokta
-// denemesinde tam burasi sarkti.
+// Kapanis: ortami (yakalanan THREAD dizgi + kap) global'e konunca SUREC
+// omrune terfi eder; thread bittikten sonra cagrilabilir.
+func _kapanis_yaz(int k): int {
+    str etiket = "kap-" + toString(k) + "-uzun-etiket";
+    json ic = {"v": "ic-" + toString(k)};
+    g_fn = () => etiket + "/" + ic["v"];
+    return 0;
+}
+
+// Arguman (THREAD omurlu kopya) global'e yazilinca kopyalanir.
+func _arg_yaz(json a) {
+    push(g_ortak, a);
+    g_nesne["arg"] = a["l"];
+    return 0;
+}
+
+// THREAD omurlu struct dizisi tutamaci global'e atanir: kopyaya doner.
+func _sarr_yaz(int k): int {
+    P[] yerel = [];
+    P a;
+    a.x = k;
+    a.y = k * 2;
+    push(yerel, a);
+    a.x = k + 1;
+    a.y = k * 3;
+    push(yerel, a);
+    g_ps = yerel;
+    return 0;
+}
+
+func _torun(json j): str { return j["ad"] + "-torun"; }
+
+// Iscinin isci'si: THREAD argumani ic thread'e kopyalanir, sonucu global'e.
+func _cocuk(int k): str {
+    json j = {"ad": "cocuk-" + toString(k)};
+    var t = thread_create(_torun, j);
+    str r = thread_join(t);
+    g_nesne["torun"] = r;
+    return r;
+}
+
+async func _co(int k) {
+    str s = "co-" + toString(k) + "-yazdi";
+    g_nesne["co"] = s;
+    return {"s": s, "l": [k, k + 1]};
+}
+
+// Coroutine (async baglaminda) global'e yazar; promise degeri thread sonucu.
+func _async_yaz(int k) {
+    var p = _co(k);
+    var r = await p;
+    return r;
+}
+
+func _sonuc_kapanis(int k) {
+    str m = "sonuc-" + toString(k);
+    return () => m + "!";
+}
+
+func run_isci_kacislari_sag() {
+    g_ortak = [];
+    g_nesne = {};
+    thread_join(thread_create(_kapanis_yaz, 7));
+    thread_join(thread_create(_arg_yaz, {"ad": "arg", "l": ["a1", "a2"]}));
+    thread_join(thread_create(_sarr_yaz, 5));
+    str torun = thread_join(thread_create(_cocuk, 2));
+    json ar = thread_join(thread_create(_async_yaz, 9));
+    var sk = thread_join(thread_create(_sonuc_kapanis, 4));
+    _cop();
+    assert_eq_str(g_fn(), "kap-7-uzun-etiket/ic-7");
+    assert_eq_str(toString(g_ortak[0]["ad"]) + " " + toString(g_nesne["arg"]), "arg [\"a1\", \"a2\"]");
+    assert_eq_int(len(g_ps), 2);
+    assert_eq_int(g_ps[0].x + g_ps[1].y, 20);
+    assert_eq_str(torun + " " + g_nesne["torun"], "cocuk-2-torun cocuk-2-torun");
+    assert_eq_str(toString(ar) + " " + g_nesne["co"], "{\"s\": \"co-9-yazdi\", \"l\": [9, 10]} co-9-yazdi");
+    assert_eq_str(sk(), "sonuc-4!");
+}
+
+// Noktanin DISINDA kurulup ic noktalarda doldurulan isci kabi: kap THREAD
+// omurlu, ic noktanin degerleri ona yazilirken (THREAD omurlu) kopyalanir.
+// Ortuk-nokta denemesinde tam burasi sarkti.
 func _onbellekli(int n): str {
     json cache = {};
     str[] ad = [];
@@ -177,8 +304,11 @@ func run_thread_sonucu_kopya() {
 
 print("=== isci thread bellegi ===");
 test("1000 noktali isci: arena tamamen birakilir", "run_noktali_isci_hic_tutmaz");
-test("1000 noktasiz isci: yalniz 4 KB ilk blok kalir", "run_noktasiz_isci_ilk_blok_kadar");
+test("1000 noktasiz isci: THREAD omru tamamen birakilir", "run_noktasiz_isci_hic_tutmaz");
+test("1000 json argumanli isci: arguman kopyasi birakilir", "run_arguman_kopyasi_birakilir");
+test("1000 async isci: async baglami birakilir", "run_async_isci_hic_tutmaz");
 test("noktasiz iscinin global yazmalari thread bitince sag", "run_isci_global_yazmalari_sag");
+test("isci kacislari (kapanis, arguman, struct dizisi, ic thread, async) sag", "run_isci_kacislari_sag");
 test("isci onbellegi ic noktalardan sag cikar", "run_isci_onbellegi");
 test("thread sonucu kopya olarak doner (Kural 6.4)", "run_thread_sonucu_kopya");
 test_summary();

@@ -2331,6 +2331,13 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
   (`tests/muteks.test.tpr`), 6.4 (`tests/thread_bellek.test.tpr`), 7.1/7.2
   (`tests/wings_baglanti_bellek_smoke.py`: throw → 500, sonra 200, heap düz).
   `sarkan_isaretci` artık Windows'ta da koşuyor.
+- ✅ **Thread yaşam katmanı (2026-11-30).** Üç ömür: süreç > thread > kontrol noktası.
+  İşçinin nokta dışı ayırmaları thread ömürlü; global'e / kalıcı kaba yazılırken
+  kopyalanır, thread bitince arena, kaplar, argüman kopyası ve async bağlamı tamamen
+  bırakılır. 1000 thread: noktasız işçi 4 609 → 78 KB, json argümanlı 5 281 → 78,
+  async işçi 5 331 → 78 (taban: thread kaydı). Kaçış yolları (dizgi, kap, anahtar,
+  kapanış, struct dizisi, iç thread, async) zehir kipinde sınanıyor; beş sabotaj
+  kırmızı. `tests/thread_bellek.test.tpr` 8 test.
 - ✅ **Wings evented (2026-11-26).** Bloklamayan yazma, pipelining düzeltmesi,
   `evented_workers(n)` çok çekirdek; gecikme histogramı Wings Serve Modes.md'de.
 - ✅ **Result + `?` (2026-11-26).** `import "sonuc"` (ya da `"result"`):
@@ -2415,6 +2422,15 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
 
 ### Runtime + codegen
 
+- 🔴 **Native fonksiyonda global kabın elemanına yazmak derleyiciyi çökertiyor
+  (2026-11-30'da bulundu).** `str[] g = ["", ""]; func f(int k): int { g[1] = "e"; return 0; }`
+  (ya da `g_nesne["x"] = {...}`) → `tulpar` SIGSEGV, `get_local_native`
+  (`codegen_native_func_def`). Dönüş tipi kaldırılınca (`func f(int k)`) derleniyor;
+  `push(g, ...)` etkilenmiyor. Thread yaşam katmanı testleri yazılırken bulundu.
+- 🔴 **Fonksiyon içinde `int a = await p;` beklemiyor (2026-11-30'da bulundu).**
+  Promise'in adresini tamsayı olarak döndürüyor, görev hazır kuyrukta kalıyor;
+  `var a = await p;` doğru. Ana thread'de de aynı; üst düzeyde `int r = await a;`
+  (examples/34_async.tpr) çalışıyor.
 - 🟢 **Per-request bellek sızıntısı (Wings hot path) — ÇÖZÜLDÜ (2026-06-17).**
   Benchmark ortaya çıkarmıştı: salt-okuma `GET /users/1` altında bile RSS lineer
   ve sınırsız büyüyordu (~2.6 KB/istek; 6.7→33 MB / 10k istek). **Kök neden:**
