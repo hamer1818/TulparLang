@@ -67,7 +67,6 @@ ONBELLEK_CALISMA_ZAMANI_AD("TULPAR_DB_CACHE_KB", "runtime: SQLite (src/vm/runtim
 ONBELLEK_CALISMA_ZAMANI_AD("TULPAR_DB_DEBUG", "runtime: SQLite (src/vm/runtime_db.cpp)")
 ONBELLEK_CALISMA_ZAMANI_AD("TULPAR_DB_NO_WAL", "runtime: SQLite (src/vm/runtime_db.cpp)")
 ONBELLEK_CALISMA_ZAMANI_AD("TULPAR_HTTP_POOL", "runtime: HTTP baglanti havuzu (src/vm/runtime_net.cpp)")
-ONBELLEK_CALISMA_ZAMANI_AD("TULPAR_TAME_MUTE", "runtime: tame sesi (runtime/tame_impl.c)")
 ONBELLEK_CALISMA_ZAMANI_AD("TULPAR_TLS_INSECURE", "runtime: HTTPS dogrulamasi (src/common/http_fetch.cpp)")
 ONBELLEK_CALISMA_ZAMANI_AD("TULPAR_CA_BUNDLE", "runtime: HTTPS kok sertifikalari (src/common/http_fetch.cpp)")
 // Derleme yolu disindaki araclar (derleyici okumaz; bir jeton degistikce

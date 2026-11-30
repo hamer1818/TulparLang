@@ -702,17 +702,19 @@ derlemesi `undefined symbol` ile ölüyor — ama masaüstü build'i, süitler v
   tazelenebilir), Android'de UYARI (NDK vendored değil — düzeltilemeyen bir
   kırmızı, kırmızıyı görmezden gelmeyi öğretir).
 - **Yeni binding eklerken:** beş noktayı bağladıktan sonra
-  `wasm/build_tame_web.sh` (ve NDK varsa `android/build_tame_android.sh`)
-  çalıştır, yoksa o hedefi kırmış olursun.
+  `wasm/build_runtime_web.sh` (ve NDK varsa `android/build_runtime_android.sh`;
+  2026-11-30'a kadar adları `build_tame_*` idi) çalıştır, yoksa o hedefi kırmış olursun.
 
 **Derleme YOLU da denetlenmiyordu.** Arşiv sembolleri tamam olsa bile
 manifest yazımı / PIC reloc / link bayrakları / NDK bulma kırık olabilir.
 Android hedefi "Temmuz'da emülatörde doğrulandı" diye duruyordu ve o günden
 bugüne İKİ ayrı kırık sessizce birikti — masaüstü build'i, 59 süit ve tüm
 örnekler bu süre boyunca yeşildi, çünkü hiçbiri o hedefi derlemiyordu.
-`build.sh suites` artık NDK varsa bir scene3d oyununu Android'e derleyip iki
-ABI + manifest üretildiğini denetliyor (~36 sn; scene3d seçildi çünkü tame'i
-de içeriyor, tek derleme iki arşivi birden sınıyor). NDK yoksa atlanıyor.
+`build.sh suites` artık NDK varsa bir programı Android'e derleyip iki
+ABI + manifest üretildiğini denetliyor. 2026-11-30'a kadar bu bir scene3d
+oyunuydu (tame arşivini de sınasın diye); tame hattı kalkınca düz bir `print`
+programı oldu — runtime arşivini ve NativeActivity kabuğunu
+(`libtulpar_android_kabuk.a`) birlikte sınıyor. NDK yoksa atlanıyor.
 `TULPAR_NO_ANDROID_SMOKE=1` kapatır.
 
 **Yan tuzak: paket kimliği herkeste AYNIYDI.** `tulpar.toml` yazmayan her
@@ -726,7 +728,7 @@ güncellenmez, yanına ikinci kopya kurulur.
 
 **Yan tuzak: NDK araması İKİ yerde yazılıydı** — sürücüde
 (`aot_pipeline.cpp`, derlemeyi yapan) ve betikte
-(`build_tame_android.sh`, arşivleri üreten). İkisi de yalnız
+(bugünkü `build_runtime_android.sh`, arşivleri üreten). İkisi de yalnız
 `~/Android/android-ndk-*`'a bakıyordu; Android Studio ise NDK'yı SDK'nın
 içine (`~/Android/Sdk/ndk/<sürüm>`) kuruyor. Sonuç: makinede çalışır bir NDK
 dururken ikisi de "NDK bulunamadı" diyordu ve Android hedefi kullanılamıyordu.
@@ -1583,9 +1585,10 @@ kapsama göre başka kod üretir.
 - `./build.sh test` + `suites` aynı anda ~18 GB RAM'e çıkabiliyor → OOM ile
   öldürülebilir; adımları AYRI komutlarda çalıştır.
 
-## 8. Sessiz veri kaybı — [[Editor]]'de tam liste
+## 8. Sessiz veri kaybı — eski TameEngine editöründen
 Belirti hep aynı: hata yok, ekranda bir şey görünmüyor, dosya sessizce
-yanlış. Dokuz ayrı örneği [[Editor]]'de tabloda. Ortak kök: **bir işlemin
+yanlış. Dokuz ayrı örneği eski Editor notundaki tabloda (editör ve not
+2026-11-30'da kaldırıldı; `git log -- docs/mindmap/Editor.md`). Ortak kök: **bir işlemin
 neyi koruyup neyi atacağı belirsiz bırakılmış.**
 
 **Alt sınıf: PARALEL DİZİ alan listesi İKİ yerde.** Bölgeyi silmek her
@@ -2618,7 +2621,7 @@ doğru" diyordu — ölçünce o da yanlıştı; doğru olan, dönüş tipinin y
 ölç. [[Concurrency]]
 
 ## İlgili
-[[Testing]] · [[Editor]] · [[Scene3D]] · [[Build System]] · [[Decisions]]
+[[Testing]] · [[Build System]] · [[Decisions]]
 
 ## 8. Motor tuzakları — **ayrı depoda**
 

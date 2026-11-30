@@ -17,10 +17,8 @@ Statically-typed, **AOT-derlenen** dil. C++17 + **LLVM 18–22** backend. Kaynak
 - [[Architecture]] — derleme pipeline'ı (Lexer → Parser → Typeinfer → AOT/LLVM → Runtime)
 - [[Standard Library]] — `lib/*.tpr` gömülü stdlib
 - [[Wings]] — HTTP framework (en aktif geliştirilen parça)
-- [[Tame]] — oyun kütüphanesi (`import "tame"`, vendored raylib; 2B **ve** 3B bağlamalar)
-- [[Arcade]] — 2B preset motoru (`import "arcade"`, saf Tulpar)
-- [[Scene3D]] — **3B motor** (`import "scene3d"`, saf Tulpar; entity/çarpışma/kamera/arazi)
-- [[Editor]] — **TameEngine**, sahne editörü (motorun içinde, saf Tulpar; dock/panel/dosya)
+- [[Eklentiler]] — yerel eklentiler (`--ext`); oyun motoru (tulpar-engine, ayrı depo) bu yoldan bağlanır.
+  Eski tame/arcade/scene3d hattı ve TameEngine editörü 2026-11-30'da kaldırıldı ([[Decisions]]).
 - [[Build System]] — CMake, `build.sh`, gömülü lib üretimi, `tulpar build` önbelleği
 - [[Decisions]] — mimari kararlar (ADR): AOT-only, port 8484, arena modeli
 - [[Performance]] — benchmark + stres testi sonuçları

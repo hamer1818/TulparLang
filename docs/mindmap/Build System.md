@@ -34,10 +34,10 @@ CLAUDE.md "Build"). `build.bat` / `build.ps1` / `run_tests.ps1` YOK ve gelmedi �
 Windows'ta da tek giriş. Shim'lerdeki `PLATFORM_WINDOWS` dalları artık derleniyor ve
 koşuyor. Windows'a özgü üç tuzak [[Tuzaklar]] §3g'de. → [[Cross-platform]]
 
-## Üç hedef
+## İki hedef
 `tulpar` (derleyici) · `tulpar_runtime` (static lib, `-DTULPAR_RUNTIME_ONLY`, AOT
-binary'lerin linklediği) · `tulpar_tame` (vendored raylib + `aot_tm_*` bağlamaları,
-yalnız `tame`/`tm_*` kullanan programa linkleniyor). → [[Runtime]] · [[Tame]]
+binary'lerin linklediği). Üçüncüsü `tulpar_tame` (vendored raylib + `aot_tm_*`)
+2026-11-30'da tame hattıyla kaldırıldı ([[Decisions]]). → [[Runtime]]
 
 ## Derleme önbelleği — içerik adresli anahtar (2026-10-05)
 `tulpar build` VE `tulpar dosya.tpr` aynı girdiyle ikinci kez derlemiyor
@@ -51,7 +51,7 @@ SHA-256 özeti:
   gömülü bir modülün diskten import ettiği dosya dahil (gömülü `router`
   `import "lib/http_utils.tpr"` yazıyor ve çalışma dizinine göre çözülüyor);
 - `tulpar.toml`; eklentilerin bildirim + modül içeriği, arşiv kimlikleri;
-- `libtulpar_runtime.a` / `libtulpar_tame.a` (+ OpenSSL `.a`) kimlikleri,
+- `libtulpar_runtime.a` (+ OpenSSL `.a`) kimlikleri,
   link satırının arama dizinlerinin HEPSİNDE; bağlama sürücüsü (`TULPAR_CC`
   ya da varsayılan, PATH'te çözülmüş) ve `ld`;
 - hedef üçlüsü + CPU, kip (çalıştır / derle + çıktı adı), dil, çalışma dizini;
@@ -187,7 +187,7 @@ Birlikte: **main'in birleşmiş hâlini hiçbir şey sınamıyor.** İki PR ayr�
 yeşil olup birleşince main'i bozabilir (biri bir fonksiyonu siler, öteki onu
 çağırır) ve CI yeşil kalır. Ölçüldü (2026-09-02): main-push koşumunda
 `Build with LLVM`, `Run tests`, `Run tests/*.test.tpr suites`,
-`AOT end-to-end smoke`, `Package TameEngine` — hepsi **skipped**.
+`AOT end-to-end smoke`, `Package TameEngine` (o adım 2026-11-30'da kalktı) — hepsi **skipped**.
 
 **✅ ÇÖZÜLDÜ (2026-09-02): `strict` açıldı.** Açıkken dal main'i içeriyor
 demektir; squash sonrası main'in ağacı PR'ın ağacına EŞİT olur, yani yeniden

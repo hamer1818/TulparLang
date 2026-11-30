@@ -9,8 +9,7 @@ ayni metni vermek ZORUNDA: farkli cikti, optimizasyona bagli tanimsiz
 davranisin (sarkan isaretci, baslatilmamis yuva, yanlis aliasing) belirtisidir
 — testin kendisi yanlis olmasa bile.
 
-KAPSAM ELLE TUTULMAZ. Uygun ornek = examples/*.tpr eksi grafik ornekleri
-(tame/arcade/scene3d import edenler, build.sh ile ayni desen) eksi build.sh
+KAPSAM ELLE TUTULMAZ. Uygun ornek = examples/*.tpr eksi build.sh
 COMPILE_ONLY_TESTS (listen() bekleyen sunucular). Her uygun ornegin YA altin
 dosyasi YA da `tests/altin/KARARSIZ.txt`'te gerekceli bir satiri olmali; ikisi
 de yoksa kapi kirmizi — yeni bir ornek sessizce kapsam disinda kalamaz.
@@ -44,7 +43,6 @@ KARARSIZ = os.path.join(ALTIN, "KARARSIZ.txt")
 # Ornek DISARIDA birakilmaz; yalnizca o oynak parca maskelenir.
 NORMAL = os.path.join(KOK, "tests", "altin", "NORMALLESTIR.txt")
 TULPAR = os.path.join(KOK, "tulpar")
-GRAFIK = re.compile(r'^\s*import\s+"(tame|arcade|scene3d)"', re.M)
 CALISMA_SURESI = 30
 
 
@@ -61,9 +59,6 @@ def uygun_ornekler():
     out = []
     for ad in sorted(os.listdir(os.path.join(KOK, "examples"))):
         if not ad.endswith(".tpr") or ad in co:
-            continue
-        yol = os.path.join(KOK, "examples", ad)
-        if GRAFIK.search(open(yol, encoding="utf-8", errors="replace").read()):
             continue
         out.append(ad[:-4])
     return out

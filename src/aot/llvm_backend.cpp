@@ -1256,204 +1256,23 @@ static void report_codegen_error(LLVMBackend *backend, int line,
   }
 }
 
-// ---------------------------------------------------------------------------
-// tame (2D oyun kütüphanesi) builtin ailesi — tablo-güdümlü bağlama.
-//
-// 26 `aot_tm_*_ptr` builtin'inin hepsi aynı N-pointer VMValue ABI'sini
-// kullanır (aot_ord_ptr ile birebir aynı çağrı düzeni), o yüzden tek tek
-// struct alanı + declare + dispatch bloğu yerine bu tablo üzerinden
-// declare_runtime_functions bir döngüyle bildirir, codegen_expression
-// LLVMGetNamedFunction ile bulup çağırır. Yeni bir tame builtin'i eklemek =
-// buraya bir satır + runtime/tame_bindings.cpp'ye impl + typeinfer + LSP.
-// Implementasyonlar libtulpar_tame.a'da yaşar; link satırına yalnız
-// backend->uses_tame işaretliyken eklenir (bkz. aot_pipeline.cpp).
-// ---------------------------------------------------------------------------
 typedef struct {
-  const char *name; // Tulpar kaynak adı (tm_*)
-  const char *sym;  // runtime sembolü (aot_tm_*_ptr)
+  const char *name; // Tulpar kaynak adı
+  const char *sym;  // runtime sembolü (aot_*_ptr)
   int argc;
-} TameBuiltin;
+} TabloBuiltin;
 
-#define TAME_MAX_ARGS 8
-
-static const TameBuiltin k_tame_builtins[] = {
-    // pencere / döngü
-    {"tm_window", "aot_tm_window_ptr", 3},
-    {"tm_window_resizable", "aot_tm_window_resizable_ptr", 1},
-    {"tm_fullscreen", "aot_tm_fullscreen_ptr", 1},
-    {"tm_is_fullscreen", "aot_tm_is_fullscreen_ptr", 0},
-    {"tm_maximize", "aot_tm_maximize_ptr", 1},
-    {"tm_window_resized", "aot_tm_window_resized_ptr", 0},
-    {"tm_running", "aot_tm_running_ptr", 0},
-    {"tm_close", "aot_tm_close_ptr", 0},
-    {"tm_set_fps", "aot_tm_set_fps_ptr", 1},
-    {"tm_begin", "aot_tm_begin_ptr", 0},
-    {"tm_end", "aot_tm_end_ptr", 0},
-    {"tm_fps", "aot_tm_fps_ptr", 0},
-    {"tm_frame_time", "aot_tm_frame_time_ptr", 0},
-    {"tm_time", "aot_tm_time_ptr", 0},
-    {"tm_width", "aot_tm_width_ptr", 0},
-    {"tm_height", "aot_tm_height_ptr", 0},
-    {"tm_view_left", "aot_tm_view_left_ptr", 0},
-    {"tm_view_right", "aot_tm_view_right_ptr", 0},
-    {"tm_view_top", "aot_tm_view_top_ptr", 0},
-    {"tm_view_bottom", "aot_tm_view_bottom_ptr", 0},
-    {"tm_accel_x", "aot_tm_accel_x_ptr", 0},
-    {"tm_accel_y", "aot_tm_accel_y_ptr", 0},
-    {"tm_accel_z", "aot_tm_accel_z_ptr", 0},
-    {"tm_accel_available", "aot_tm_accel_available_ptr", 0},
-    {"tm_active", "aot_tm_active_ptr", 0},
-    {"tm_beep", "aot_tm_beep_ptr", 2},
-    {"tm_tone", "aot_tm_tone_ptr", 3},
-    // çizim
-    {"tm_clear", "aot_tm_clear_ptr", 1},
-    {"tm_rect", "aot_tm_rect_ptr", 5},
-    {"tm_rect_lines", "aot_tm_rect_lines_ptr", 5},
-    {"tm_circle", "aot_tm_circle_ptr", 4},
-    {"tm_line", "aot_tm_line_ptr", 5},
-    {"tm_pixel", "aot_tm_pixel_ptr", 3},
-    {"tm_text", "aot_tm_text_ptr", 5},
-    {"tm_text_width", "aot_tm_text_width_ptr", 2},
-    // render texture — editörün sahne görünümü paneli
-    {"tm_font_width", "aot_tm_font_width_ptr", 3},
-    {"tm_scissor", "aot_tm_scissor_ptr", 4},
-    {"tm_scissor_end", "aot_tm_scissor_end_ptr", 0},
-    {"tm_rt_new", "aot_tm_rt_new_ptr", 2},
-    {"tm_rt_free", "aot_tm_rt_free_ptr", 1},
-    {"tm_rt_w", "aot_tm_rt_w_ptr", 1},
-    {"tm_rt_h", "aot_tm_rt_h_ptr", 1},
-    {"tm_rt_begin", "aot_tm_rt_begin_ptr", 1},
-    {"tm_rt_end", "aot_tm_rt_end_ptr", 0},
-    {"tm_rt_draw", "aot_tm_rt_draw_ptr", 3},
-    // girdi — klavye
-    {"tm_key_down", "aot_tm_key_down_ptr", 1},
-    {"tm_key_pressed", "aot_tm_key_pressed_ptr", 1},
-    {"tm_key_released", "aot_tm_key_released_ptr", 1},
-    {"tm_char_pressed", "aot_tm_char_pressed_ptr", 0},
-    // girdi — fare
-    {"tm_mouse_x", "aot_tm_mouse_x_ptr", 0},
-    {"tm_mouse_y", "aot_tm_mouse_y_ptr", 0},
-    {"tm_mouse_down", "aot_tm_mouse_down_ptr", 1},
-    {"tm_mouse_pressed", "aot_tm_mouse_pressed_ptr", 1},
-    {"tm_mouse_wheel", "aot_tm_mouse_wheel_ptr", 0},
-    {"tm_mouse_dx", "aot_tm_mouse_dx_ptr", 0},
-    {"tm_mouse_dy", "aot_tm_mouse_dy_ptr", 0},
-    {"tm_cursor_lock", "aot_tm_cursor_lock_ptr", 1},
-    {"tm_exit_key", "aot_tm_exit_key_ptr", 1},
-    {"tm_cursor_locked", "aot_tm_cursor_locked_ptr", 0},
-    // Touch (mobil çok-parmak); masaüstünde mouse_* tek dokunuşu zaten alır.
-    {"tm_touch_count", "aot_tm_touch_count_ptr", 0},
-    {"tm_touch_x", "aot_tm_touch_x_ptr", 1},
-    {"tm_touch_y", "aot_tm_touch_y_ptr", 1},
-    // Faz 3 — texture / font (int handle registry'si, DB-handle deseni)
-    {"tm_load_texture", "aot_tm_load_texture_ptr", 1},
-    {"tm_draw_texture", "aot_tm_draw_texture_ptr", 3},
-    {"tm_draw_texture_ex", "aot_tm_draw_texture_ex_ptr", 5},
-    {"tm_texture_width", "aot_tm_texture_width_ptr", 1},
-    {"tm_texture_height", "aot_tm_texture_height_ptr", 1},
-    {"tm_unload_texture", "aot_tm_unload_texture_ptr", 1},
-    {"tm_load_font", "aot_tm_load_font_ptr", 2},
-    {"tm_text_font", "aot_tm_text_font_ptr", 6},
-    {"tm_measure_text", "aot_tm_measure_text_ptr", 2},
-    // Faz 4 — ses / müzik (müzik stream'leri tm_end'de otomatik pompalanır)
-    {"tm_load_sound", "aot_tm_load_sound_ptr", 1},
-    {"tm_play_sound", "aot_tm_play_sound_ptr", 1},
-    {"tm_stop_sound", "aot_tm_stop_sound_ptr", 1},
-    {"tm_sound_volume", "aot_tm_sound_volume_ptr", 2},
-    {"tm_sound_pan", "aot_tm_sound_pan_ptr", 2},
-    {"tm_load_music", "aot_tm_load_music_ptr", 1},
-    {"tm_play_music", "aot_tm_play_music_ptr", 1},
-    {"tm_stop_music", "aot_tm_stop_music_ptr", 1},
-    {"tm_music_volume", "aot_tm_music_volume_ptr", 2},
-    {"tm_master_volume", "aot_tm_master_volume_ptr", 1},
-    // ek çizim / araç
-    {"tm_triangle", "aot_tm_triangle_ptr", 7},
-    {"tm_screenshot", "aot_tm_screenshot_ptr", 1},
-    // 3D (Faz 0) — tek küresel Camera3D + temel primitifler
-    {"tm3_camera", "aot_tm3_camera_ptr", 7},
-    {"tm3_begin", "aot_tm3_begin_ptr", 0},
-    {"tm3_end", "aot_tm3_end_ptr", 0},
-    {"tm3_cube", "aot_tm3_cube_ptr", 7},
-    {"tm3_cube_wires", "aot_tm3_cube_wires_ptr", 7},
-    {"tm3_grid", "aot_tm3_grid_ptr", 2},
-    // 3D (Faz 1) — primitifler + raycast
-    {"tm3_sphere", "aot_tm3_sphere_ptr", 5},
-    {"tm3_sphere_wires", "aot_tm3_sphere_wires_ptr", 6},
-    {"tm3_cylinder", "aot_tm3_cylinder_ptr", 6},
-    {"tm3_plane", "aot_tm3_plane_ptr", 6},
-    {"tm3_line", "aot_tm3_line_ptr", 7},
-    {"tm3_pick_box", "aot_tm3_pick_box_ptr", 8},
-    {"tm3_pick_sphere", "aot_tm3_pick_sphere_ptr", 6},
-    // 3D (Faz 2) — model yükleme / üretme / çizim / animasyon
-    {"tm3_load_model", "aot_tm3_load_model_ptr", 1},
-    {"tm3_gen", "aot_tm3_gen_ptr", 5},
-    {"tm3_draw_model", "aot_tm3_draw_model_ptr", 6},
-    {"tm3_draw_model_rot", "aot_tm3_draw_model_rot_ptr", 7},
-    {"tm3_model_texture", "aot_tm3_model_texture_ptr", 2},
-    {"tm3_anim_count", "aot_tm3_anim_count_ptr", 1},
-    {"tm3_anim_frames", "aot_tm3_anim_frames_ptr", 2},
-    {"tm3_anim", "aot_tm3_anim_ptr", 3},
-    {"tm3_anim_blend", "aot_tm3_anim_blend_ptr", 6},
-    {"tm3_unload_model", "aot_tm3_unload_model_ptr", 1},
-    // 3D (Faz 4) — ışıklandırma
-    {"tm3_lights", "aot_tm3_lights_ptr", 1},
-    {"tm3_light_set", "aot_tm3_light_set_ptr", 6},
-    {"tm3_light_off", "aot_tm3_light_off_ptr", 1},
-    {"tm3_ambient", "aot_tm3_ambient_ptr", 1},
-    {"tm3_shadows", "aot_tm3_shadows_ptr", 1},
-    {"tm3_shadow_area", "aot_tm3_shadow_area_ptr", 1},
-    {"tm3_shadows_active", "aot_tm3_shadows_active_ptr", 0},
-    // 3D (Faz 5) — doku / materyal / gökyüzü
-    {"tm3_texture", "aot_tm3_texture_ptr", 3},
-    {"tm3_material", "aot_tm3_material_ptr", 2},
-    {"tm3_sky", "aot_tm3_sky_ptr", 2},
-    {"tm3_sky_off", "aot_tm3_sky_off_ptr", 0},
-    {"tm3_fog", "aot_tm3_fog_ptr", 2},
-    // 3D (Faz 8) — billboard (parçacık/etiket) + dünya→ekran izdüşümü
-    {"tm3_billboard", "aot_tm3_billboard_ptr", 6},
-    {"tm3_billboard_pro", "aot_tm3_billboard_pro_ptr", 8},
-    {"tm3_atlas_grid", "aot_tm3_atlas_grid_ptr", 3},
-    {"tm3_atlas_frames", "aot_tm3_atlas_frames_ptr", 1},
-    {"tm3_screen_x", "aot_tm3_screen_x_ptr", 3},
-    {"tm3_screen_y", "aot_tm3_screen_y_ptr", 3},
-    // 3D (Faz 10) — gerçek arazi (heightmap)
-    {"tm3_terrain_gen", "aot_tm3_terrain_gen_ptr", 7},
-    {"tm3_terrain_load", "aot_tm3_terrain_load_ptr", 5},
-    {"tm3_terrain_height", "aot_tm3_terrain_height_ptr", 2},
-    {"tm3_terrain_off", "aot_tm3_terrain_off_ptr", 0},
-    {"tm3_cube_rot", "aot_tm3_cube_rot_ptr", 8},
-    {"tm3_sky_stars", "aot_tm3_sky_stars_ptr", 1},
-    {"tm3_sky_clouds", "aot_tm3_sky_clouds_ptr", 1},
-    {"tm3_terrain_layer", "aot_tm3_terrain_layer_ptr", 2},
-    {"tm3_terrain_layers", "aot_tm3_terrain_layers_ptr", 7},
-    {"tm3_terrain_layers_off", "aot_tm3_terrain_layers_off_ptr", 0},
-    {"tm_checker", "aot_tm_checker_ptr", 5},
-    // girdi — gamepad (buton/eksen adla: "A"/"LB"/"START", "LX"/"RT"...)
-    {"tm_gamepad_available", "aot_tm_gamepad_available_ptr", 1},
-    {"tm_gamepad_name", "aot_tm_gamepad_name_ptr", 1},
-    {"tm_gamepad_down", "aot_tm_gamepad_down_ptr", 2},
-    {"tm_gamepad_pressed", "aot_tm_gamepad_pressed_ptr", 2},
-    {"tm_gamepad_axis", "aot_tm_gamepad_axis_ptr", 2},
-    // kalıcı kayıt (Android'de internal storage, masaüstünde CWD) + titreşim
-    {"tm_save_data", "aot_tm_save_data_ptr", 2},
-    {"tm_load_data", "aot_tm_load_data_ptr", 1},
-    {"tm_download", "aot_tm_download_ptr", 2},
-    {"tm_is_web", "aot_tm_is_web_ptr", 0},
-    {"tm_vibrate", "aot_tm_vibrate_ptr", 1},
-};
-
-#define TAME_BUILTIN_COUNT \
-  ((int)(sizeof(k_tame_builtins) / sizeof(k_tame_builtins[0])))
+#define TABLO_MAX_ARGS 8
 
 // ---------------------------------------------------------------------------
-// Sunucu/ag yardimcilari — tame ile AYNI tablo-gudumlu baglama (N-ptr VMValue
-// ABI), ama tame arsivine degil cekirdek runtime'a (src/vm/runtime_server.cpp,
+// Sunucu/ag yardimcilari — tablo-gudumlu baglama (N-ptr VMValue ABI, aot_ord_ptr
+// ile ayni cagri duzeni), cekirdek runtime'a (src/vm/runtime_server.cpp,
 // TLS istemcisi runtime_net.cpp) bagli ve kullanici fonksiyonu ayni adi
 // tanimlarsa GOLGELENIR (dispatch bi_name uzerinden). Yeni satir = runtime'da
 // `aot_X_ptr` + buraya satir + typeinfer + LSP; struct alani / elle dispatch
 // blogu yok. tests/dist_archive_audit.py bu satirlari da okuyor.
 // ---------------------------------------------------------------------------
-static const TameBuiltin k_std_builtins[] = {
+static const TabloBuiltin k_std_builtins[] = {
     {"bcrypt_hash", "aot_bcrypt_hash_ptr", 2},
     {"bcrypt_verify", "aot_bcrypt_verify_ptr", 2},
     {"bcrypt_cost", "aot_bcrypt_cost_ptr", 1},
@@ -1488,16 +1307,9 @@ static const TameBuiltin k_std_builtins[] = {
 #define STD_BUILTIN_COUNT \
   ((int)(sizeof(k_std_builtins) / sizeof(k_std_builtins[0])))
 
-static const TameBuiltin *std_builtin_lookup(const char *name) {
+static const TabloBuiltin *std_builtin_lookup(const char *name) {
   for (int i = 0; i < STD_BUILTIN_COUNT; i++) {
     if (strcmp(k_std_builtins[i].name, name) == 0) return &k_std_builtins[i];
-  }
-  return nullptr;
-}
-
-static const TameBuiltin *tame_builtin_lookup(const char *name) {
-  for (int i = 0; i < TAME_BUILTIN_COUNT; i++) {
-    if (strcmp(k_tame_builtins[i].name, name) == 0) return &k_tame_builtins[i];
   }
   return nullptr;
 }
@@ -2131,20 +1943,14 @@ void declare_runtime_functions(LLVMBackend *backend) {
   backend->func_aot_chr =
       LLVMAddFunction(backend->module, "aot_chr_ptr", read_type);
 
-  // tame (2D oyun) builtin ailesi — k_tame_builtins tablosundan tek
-  // döngüyle bildirilir; hepsi N-ptr VMValue ABI'si. Dispatch tarafı
-  // LLVMGetNamedFunction ile bulur, struct alanı tutulmaz.
+  // Tablo-gudumlu builtin'ler (k_std_builtins) — tek döngüyle bildirilir;
+  // hepsi N-ptr VMValue ABI'si. Dispatch tarafı LLVMGetNamedFunction ile bulur.
   {
-    LLVMTypeRef tm_params[TAME_MAX_ARGS];
-    for (int i = 0; i < TAME_MAX_ARGS; i++) tm_params[i] = backend->ptr_type;
-    for (int i = 0; i < TAME_BUILTIN_COUNT; i++) {
-      LLVMTypeRef tm_ft = llvm_make_vmvalue_func_type(
-          backend, tm_params, k_tame_builtins[i].argc, 0);
-      LLVMAddFunction(backend->module, k_tame_builtins[i].sym, tm_ft);
-    }
+    LLVMTypeRef tb_params[TABLO_MAX_ARGS];
+    for (int i = 0; i < TABLO_MAX_ARGS; i++) tb_params[i] = backend->ptr_type;
     for (int i = 0; i < STD_BUILTIN_COUNT; i++) {
       LLVMTypeRef sb_ft = llvm_make_vmvalue_func_type(
-          backend, tm_params, k_std_builtins[i].argc, 0);
+          backend, tb_params, k_std_builtins[i].argc, 0);
       LLVMAddFunction(backend->module, k_std_builtins[i].sym, sb_ft);
     }
   }
@@ -12775,38 +12581,10 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       return llvm_call_vmvalue_func(backend, backend->func_aot_chr, args, 1,
                                     "chr_res");
     }
-    // tame (2D oyun) builtin ailesi — tablo-güdümlü dispatch. Her arg bir
-    // entry-alloca'ya konup pointer'ı geçirilir (ord'un N-ptr ABI'sinin
-    // genellemesi). Eksik trailing arg'lar dilin genel kuralıyla uyumlu
-    // olarak int 0 ile padlenir. Bir tm_* çağrısı görülmesi, link satırına
-    // libtulpar_tame.a eklenmesi için yeterli sinyaldir (uses_tame).
-    if (node->name && (strncmp(node->name, "tm_", 3) == 0 ||
-                       strncmp(node->name, "tm3_", 4) == 0)) {
-      const TameBuiltin *tb = tame_builtin_lookup(node->name);
-      if (tb) {
-        backend->uses_tame = 1;
-        LLVMValueRef tm_fn =
-            LLVMGetNamedFunction(backend->module, tb->sym);
-        LLVMValueRef tm_args[TAME_MAX_ARGS];
-        for (int i = 0; i < tb->argc; i++) {
-          LLVMValueRef v = (i < node->argument_count)
-                               ? codegen_expression(backend,
-                                                    node->arguments[i])
-                               : llvm_vm_val_int(backend, 0);
-          LLVMValueRef slot = llvm_build_alloca_at_entry(
-              backend, backend->vm_value_type, "tm_arg");
-          LLVMBuildStore(backend->builder, v, slot);
-          tm_args[i] = LLVMBuildBitCast(backend->builder, slot,
-                                        backend->ptr_type, "tm_arg_void");
-        }
-        return llvm_call_vmvalue_func(backend, tm_fn, tm_args,
-                                      (unsigned)tb->argc, "tm_res");
-      }
-    }
     if (*bi_name) {
-      if (const TameBuiltin *sb = std_builtin_lookup(bi_name)) {
+      if (const TabloBuiltin *sb = std_builtin_lookup(bi_name)) {
         LLVMValueRef sb_fn = LLVMGetNamedFunction(backend->module, sb->sym);
-        LLVMValueRef sb_args[TAME_MAX_ARGS];
+        LLVMValueRef sb_args[TABLO_MAX_ARGS];
         for (int i = 0; i < sb->argc; i++) {
           LLVMValueRef v = (i < node->argument_count)
                                ? codegen_expression(backend,
@@ -17576,9 +17354,6 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     return codegen_expression(backend, node);
   case AST_IMPORT: {
     const char *rel_path = node->value.string_value;
-    // "tame" (2D oyun kütüphanesi) importu — link satırına libtulpar_tame.a
-    // eklenmesi gerektiğini işaretle (dup-import erken dönse de idempotent).
-    if (rel_path && strcmp(rel_path, "tame") == 0) backend->uses_tame = 1;
     if (!rel_path) return nullptr;
     ImportState *kist = import_state_of(backend);
     // Tekillestirme DOSYA KIMLIGIYLE (oyun geri bildirimi #6; ImportState::
@@ -20321,7 +20096,7 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
 
     // Pass 1a.5: Register every top-level BOXED function's name -> entry point
     // in the call() dispatch cache at program start, so call() (and thus
-    // tame's run()/wings' listen()) resolves handlers by name WITHOUT dlsym.
+    // wings' listen()) resolves handlers by name WITHOUT dlsym.
     // dlsym(RTLD_DEFAULT) worked natively only because of `-rdynamic`; under
     // Emscripten a static wasm module exposes no symbol table, so the managed
     // loop `run(update, draw)` failed every frame ("Function not found
@@ -20492,7 +20267,7 @@ int llvm_backend_emit_ir_file(LLVMBackend *backend, const char *filename) {
 // `wasm-ld: undefined symbol: setjmp` ile linkte dusuyordu (em++'in link
 // satirinda ayni bayragi gormek yaniltici: o yalniz LTO kodgenini etkiler).
 //
-// MOD runtime arsiviyle AYNI olmali: wasm/build_tame_web.sh runtime'i em++'in
+// MOD runtime arsiviyle AYNI olmali: wasm/build_runtime_web.sh runtime'i em++'in
 // varsayilaniyla (SUPPORT_LONGJMP=emscripten, JS tabanli) derliyor; aot_throw
 // icindeki longjmp oradan `emscripten_longjmp`e iner. Wasm EH tabanli SjLj
 // (`-wasm-enable-sjlj`) secilseydi iki taraf farkli ABI konusurdu.

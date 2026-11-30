@@ -203,8 +203,25 @@ değiştirmeden ancak yeni bir AST düğümü ve kodgen ister — deyim sonu bi�
 çoğunu kapsıyor ve hiç kodgen istemiyor. İstisnayla (throw) yayma denendi ve REDDEDİLDİ:
 kullanıcının kendi `try`'ı yayma işaretini yakalardı.
 
+## Eski oyun hattı kaldırıldı: tame/arcade/scene3d + TameEngine (2026-11-30)
+**Karar (kullanıcı):** `lib/{tame,arcade,scene3d}.tpr`, vendored raylib, `tulpar_tame`
+hedefi ve 114 `tm_*`/`tm3_*` yerleşiği, TameEngine editörü ve sürüm paketi, 68 oyun/sahne
+örneği (+ `examples/en/` ikizleri, varlıklar), `web_demo/` ve CI'daki paketleme/X11 adımları
+depodan **silindi**. **Neden:** oyun motoru 2026-09-20'den beri ayrı depoda (tulpar-engine)
+ve bu hattı kullanmıyor — motorun Tulpar'dan aldığı yalnız derleyici, `--ext`,
+`--target=android`, runtime arşivi ve paketleme betikleri (kontrol edildi). Hat 2026-09-22'den
+beri CI'da ölçülmüyordu; derlenen ama sınanmayan bir kütüphane ve pencere açan örnekler
+yalnız bakım yüküydü. **Taşınan:** tablo güdümlü yerleşik deseni (`TabloBuiltin`,
+`k_std_builtins`), düz konsol web kabuğu (`<pre>`), Android NativeActivity kabuğu
+(`runtime/android_kabuk.c` → `libtulpar_android_kabuk.a`, yalnız eklentisiz programa).
+Betikler `wasm/build_runtime_web.sh` / `android/build_runtime_android.sh` adını aldı.
+**Geri getirilmez:** grafik bir eklentiden gelir. Eski sürümler varlıklarını korur.
+
 ## Sunset (geri getirme)
 Tree-walk interpreter (`src/interpreter/`) + x64 JIT (`src/jit/`) — 2026-05-05 kaldırıldı.
+tame/arcade/scene3d + TameEngine editörü — 2026-11-30 kaldırıldı (yukarıdaki ADR).
+Bu dosyadaki eski [[Editor]] / [[Tame]] / [[Scene3D]] bağlantıları o notlarla birlikte
+silindi; geçmiş için `git log -- docs/mindmap/Editor.md`.
 
 ## İlgili
-[[Architecture]] · [[Memory Model]] · [[Editor]] · [[Tuzaklar]] · [[Roadmap]]
+[[Architecture]] · [[Memory Model]] · [[Eklentiler]] · [[Tuzaklar]] · [[Roadmap]]

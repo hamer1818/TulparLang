@@ -1,6 +1,6 @@
 /*
  * WEB SjLj UYUMU — LLVM <= 18 ile derlenmis `tulpar` surucusu icin
- * (2026-10-02). Yalniz wasm/build_tame_web.sh derler (web runtime arsivi);
+ * (2026-10-02). Yalniz wasm/build_runtime_web.sh derler (web runtime arsivi);
  * yerel derlemeye girmez.
  *
  * try/catch modulde `setjmp`e iner; web hedefinde surucu LLVM'in

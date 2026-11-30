@@ -539,7 +539,9 @@ int run_install_script_fallback() {
 // ANDROID KITI (2026-11-02). Surumler `tulpar build --target=android`in
 // istedigi araclari da yayinliyor: `tulpar-android-kit.tar.gz` = `android/`
 // (package_apk.sh, package_aab.sh, install_run.sh, symbolize.sh,
-// build_tame_android.sh, dist/<abi>/libtulpar_{runtime,tame}_android.a, SURUM).
+// build_runtime_android.sh, dist/<abi>/libtulpar_runtime_android.a,
+// dist/<abi>/libtulpar_android_kabuk.a, SURUM; 2026-11-30'a kadar kabugun
+// yerinde libtulpar_tame_android.a vardi — tame hatti kaldirildi).
 // Daha once yalniz kaynak agacinda vardi: kurulu tulpar APK uretemiyordu ve
 // motorun oyunu araclari bir CI artefaktindan (3 gunde siliniyor) topluyordu.
 //
@@ -584,8 +586,10 @@ bool install_android_kit(const std::string &tar_path,
     const std::string acilan = path_join(yeni, "android");
     static const char *const kZorunlu[] = {
         "package_apk.sh", "package_aab.sh", "SURUM",
-        "dist/arm64-v8a/libtulpar_runtime_android.a", "dist/arm64-v8a/libtulpar_tame_android.a",
-        "dist/x86_64/libtulpar_runtime_android.a",    "dist/x86_64/libtulpar_tame_android.a",
+        "dist/arm64-v8a/libtulpar_runtime_android.a",
+        "dist/x86_64/libtulpar_runtime_android.a",
+        "dist/arm64-v8a/libtulpar_android_kabuk.a",
+        "dist/x86_64/libtulpar_android_kabuk.a",
     };
     for (const char *f : kZorunlu) {
         if (!path_exists(path_join(acilan, f))) {

@@ -158,7 +158,8 @@ HUD fontunu oradaki girdilerde arar — tulpar-engine Tuzaklar 8cp).
   Float→int **doyurarak** (`llvm.fptosi.sat`: NaN/taşma poison değil).
   Modüller `import_load_module`'da gömülüden sonra, diskten önce.
 - `src/aot/aot_pipeline.cpp` — yalnız **kullanılan** eklentinin bayrakları,
-  tame'den sonra `-ltulpar_runtime`dan önce (native, sessiz, web, Android).
+  `-ltulpar_runtime`dan önce (native, sessiz, web, Android). Android'de eklenti
+  kullanılınca `libtulpar_android_kabuk.a` linklenmez: NativeActivity kabuğunu eklenti getirir.
   Kullanılan eklentinin o hedef için `link` bölümü yoksa adıyla durur. Sessiz
   (çalıştır) yolda eklenti kullanıldıysa linker çıktısı atılmaz: düşen linkte
   tanımsız sembolün **adı** basılır.

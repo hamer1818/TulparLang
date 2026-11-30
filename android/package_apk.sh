@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-# Tame Android — APK paketleyici (staging dizini -> imzalı .apk)
+# Tulpar Android — APK paketleyici (staging dizini -> imzalı .apk)
 #
 # Girdi:  `tulpar build --target=android oyun.tpr <out>`in ürettiği
 #         <out>_apk/ staging dizini (lib/<abi>/libtulpargame.so +
@@ -162,7 +162,7 @@ dex_out = sys.argv[3] if len(sys.argv) > 3 else ""
 libroot = os.path.join(stage, "lib")
 with zipfile.ZipFile(base, "a", zipfile.ZIP_STORED) as z:
     for abi in sorted(os.listdir(libroot)):
-        # Tame: libtulpargame.so — dizindeki her .so (dongu genel)
+        # libtulpargame.so — dizindeki her .so (dongu genel)
         for name in sorted(os.listdir(os.path.join(libroot, abi))):
             if not name.endswith(".so"):
                 continue

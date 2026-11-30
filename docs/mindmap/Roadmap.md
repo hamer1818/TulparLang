@@ -7,7 +7,8 @@ tags: [moc, roadmap, gaps]
 > **Güncel açık işler artık [TODO.md](../../TODO.md)'de tutuluyor** (işlenebilir
 > kontrol listesi; biten madde silinip CHANGELOG'a geçer). Bu not tarihsel/anlatı
 > bağlam için duruyor — çelişirlerse TODO.md ve [STATUS.md](../../STATUS.md) esastır.
-> 3B motorun durumu: [[Scene3D]], editör: [[Editor]]. Test disiplini: [[Testing]].
+> Eski 3B motor (scene3d) ve TameEngine editörü 2026-11-30'da depodan kaldırıldı
+> ([[Decisions]]); aşağıdaki ilgili bölümler tarihsel kayıt. Test disiplini: [[Testing]].
 > Bir sorun çıktığında ilk bakılacak yer: [[Tuzaklar]].
 
 Tek doğruluk kaynağı [STATUS.md](../../STATUS.md) (🔴 kritik / 🟡 önemli / 🟢 nice-to-have). Çekirdek olgun; kalanlar çoğunlukla DB katmanı + polish.

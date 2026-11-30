@@ -26,10 +26,13 @@ Arşiv VAR ama eksikse:
               gelmeyi öğretir — bu denetimin kapatmaya çalıştığı hatanın ta
               kendisi.
 
-IKI AILE DENETLENIYOR
---------------------
-  1. aot_tm_* / aot_tm3_*  (tame)   -> libtulpar_tame_{web,android}.a
-  2. codegen'in adiyla bildirdigi cekirdek aot_* -> libtulpar_runtime_*.a
+DENETLENEN AILE
+---------------
+  codegen'in adiyla (ve k_std_builtins tablosuyla) bildirdigi cekirdek aot_*
+  -> libtulpar_runtime_{web,android}.a
+
+Tame ailesi (aot_tm_* -> libtulpar_tame_*.a) 2026-11-30'da tame hattiyla
+birlikte kaldirildi.
 
 Ucuncu bir aile daha vardi — motor koprusu (aot_eng_* / teng_*). Motor
 2026-09-20'de ayri depoya (tulpar-engine) tasindi; o ailenin denetimi de
@@ -45,48 +48,19 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Arşiv yolu, insan adı, eksik sembol HATA mı (True) yoksa UYARI mı (False).
-# Tame arsivleri (aot_tm_* ailesi) — tablo tabanli denetim.
-ARCHIVES = [
-    ("wasm/dist/libtulpar_tame_web.a", "web", True, "wasm/build_tame_web.sh"),
-    ("android/dist/arm64-v8a/libtulpar_tame_android.a", "android/arm64-v8a",
-     False, "android/build_tame_android.sh"),
-    ("android/dist/x86_64/libtulpar_tame_android.a", "android/x86_64",
-     False, "android/build_tame_android.sh"),
-]
-
-
-def table_symbols():
-    """`k_tame_builtins` satırlarındaki aot_* sembolleri."""
-    path = os.path.join(ROOT, "src/aot/llvm_backend.cpp")
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        src = fh.read()
-    m = re.search(r"k_tame_builtins\s*\[\s*\]\s*=\s*\{(.*?)\n\s*\}\s*;", src, re.S)
-    if not m:
-        print("dist denetimi: k_tame_builtins tablosu bulunamadi", file=sys.stderr)
-        sys.exit(1)
-    rows = re.findall(
-        r'\{\s*"(tm[0-9_a-z]*)"\s*,\s*"(aot_[A-Za-z0-9_]+)"\s*,\s*(\d+)\s*\}',
-        m.group(1))
-    if not rows:
-        print("dist denetimi: tablo bos okundu", file=sys.stderr)
-        sys.exit(1)
-    return [sym for _name, sym, _arity in rows]
-
-
 # --- Cekirdek runtime sembolleri --------------------------------------------
-# NEDEN: tablo denetimi yalniz `aot_tm_*` ailesine bakiyordu. Olculdu
+# NEDEN: eski tablo denetimi yalniz `aot_tm_*` ailesine bakiyordu. Olculdu
 # (2026-09-15): wasm/dist bayatken denetim "TEMIZ" dedi, ama her web derlemesi
 # `undefined symbol: aot_intern_string` ile patliyordu — cekirdek runtime
 # sembolu tabloda yok, dolayisiyla denetimin kor noktasindaydi. Codegen
 # sembolleri ADIYLA bildiriyor (LLVMAddFunction(module, "aot_...")); o adlarin
 # hepsi hedefin runtime arsivinde TANIMLI olmali.
 RUNTIME_ARCHIVES = [
-    ("wasm/dist/libtulpar_runtime_web.a", "web-runtime", True, "wasm/build_tame_web.sh"),
+    ("wasm/dist/libtulpar_runtime_web.a", "web-runtime", True, "wasm/build_runtime_web.sh"),
     ("android/dist/arm64-v8a/libtulpar_runtime_android.a", "android/arm64-v8a-runtime",
-     False, "android/build_tame_android.sh"),
+     False, "android/build_runtime_android.sh"),
     ("android/dist/x86_64/libtulpar_runtime_android.a", "android/x86_64-runtime",
-     False, "android/build_tame_android.sh"),
+     False, "android/build_runtime_android.sh"),
 ]
 
 # Hedefte BILEREK olmayan aileler: eksiklikleri hata degil (sebebi yazili).
@@ -103,15 +77,6 @@ EXPECTED_MISSING = {
 }
 
 
-# Cekirdek runtime arsivinde ARANMAYACAK aileler: bunlar BASKA arsivlerde
-# yasiyor ve yalnizca ilgili program onlari kullanirsa linke girer.
-#   aot_tm_* / aot_tm3_*  -> libtulpar_tame_*   (tablo denetimi zaten bakiyor)
-# DIKKAT: burasi bir ELEME listesi, "denetlenmiyor" listesi DEGIL. Bir aileyi
-# buraya ekleyip ona bakan bir bolum yazmamak = sessiz kapsam kaybi; aot_eng_*
-# 2026-09-15'e kadar tam olarak bu durumdaydi (o aile artik ayri depoda).
-OTHER_ARCHIVE_PREFIXES = ("aot_tm_", "aot_tm3_")
-
-
 def codegen_runtime_symbols():
     """Codegen'in ADIYLA bildirdigi aot_* sembolleri (LLVMAddFunction cagrilari)."""
     syms = set()
@@ -122,9 +87,9 @@ def codegen_runtime_symbols():
         with open(path, encoding="utf-8", errors="replace") as fh:
             src = fh.read()
         syms.update(re.findall(r'LLVMAddFunction\s*\([^,]+,\s*"(aot_[A-Za-z0-9_]+)"', src))
-        # Tablodan gelen semboller (tame) ayri satirlarda duruyor.
+        # Tablodan gelen semboller (k_std_builtins) ayri satirlarda duruyor.
         syms.update(re.findall(r'\{\s*"[a-z0-9_]+"\s*,\s*"(aot_[A-Za-z0-9_]+)"\s*,\s*\d+\s*\}', src))
-    return sorted(x for x in syms if not x.startswith(OTHER_ARCHIVE_PREFIXES))
+    return sorted(syms)
 
 
 def archive_symbols(path, prefixes=("aot_",)):
@@ -160,17 +125,11 @@ def archive_symbols(path, prefixes=("aot_",)):
 #  "driver" ise surucuden okunan liste kullanilir)
 FRESHNESS_ARCHIVES = [
     ("wasm/dist/libtulpar_runtime_web.a", "web-runtime", True,
-     "wasm/build_tame_web.sh", "driver"),
-    ("wasm/dist/libtulpar_tame_web.a", "web-tame", True,
-     "wasm/build_tame_web.sh", "driver"),
+     "wasm/build_runtime_web.sh", "driver"),
     ("android/dist/arm64-v8a/libtulpar_runtime_android.a",
-     "android/arm64-v8a-runtime", False, "android/build_tame_android.sh", "driver"),
-    ("android/dist/arm64-v8a/libtulpar_tame_android.a",
-     "android/arm64-v8a-tame", False, "android/build_tame_android.sh", "driver"),
+     "android/arm64-v8a-runtime", False, "android/build_runtime_android.sh", "driver"),
     ("android/dist/x86_64/libtulpar_runtime_android.a",
-     "android/x86_64-runtime", False, "android/build_tame_android.sh", "driver"),
-    ("android/dist/x86_64/libtulpar_tame_android.a",
-     "android/x86_64-tame", False, "android/build_tame_android.sh", "driver"),
+     "android/x86_64-runtime", False, "android/build_runtime_android.sh", "driver"),
 ]
 
 
@@ -236,7 +195,7 @@ def check_archive_freshness(driver_srcs):
 
 
 # NDK araması İKİ yerde yazılı: sürücü (aot_pipeline.cpp, derlemeyi yapan) ve
-# betik (build_tame_android.sh, arşivleri üreten). Ayrışırlarsa biri NDK'yı
+# betik (build_runtime_android.sh, arşivleri üreten). Ayrışırlarsa biri NDK'yı
 # bulur öteki bulmaz — ölçüldü: ikisi de yalnız `~/Android/android-ndk-*`'a
 # bakıyordu ve Android Studio'nun kurduğu `~/Android/Sdk/ndk/*` görünmüyordu,
 # yani makinede çalışır NDK dururken Android hedefi kullanılamıyordu.
@@ -245,7 +204,7 @@ NDK_SPOTS = ["ANDROID_HOME", "Android/Sdk/ndk", "Library/Android/sdk/ndk",
 
 
 def check_ndk_search_agrees():
-    files = ["src/aot/aot_pipeline.cpp", "android/build_tame_android.sh"]
+    files = ["src/aot/aot_pipeline.cpp", "android/build_runtime_android.sh"]
     texts = {}
     for rel in files:
         path = os.path.join(ROOT, rel)
@@ -269,34 +228,9 @@ def main():
     # değil, bir KUSUR. Yerelde varsayılan davranış (android UYARI, yoksa
     # atla) değişmiyor.
     strict = os.environ.get("TULPAR_DIST_ZORUNLU") == "1"
-    wanted = table_symbols()
     fail = False
     checked = 0
     dirty = 0
-    for rel, label, hard, refresh in ARCHIVES:
-        path = os.path.join(ROOT, rel)
-        if not os.path.exists(path):
-            continue          # hedef kullanılmıyor
-        have = archive_symbols(path)
-        if have is None:
-            print("dist denetimi: %s okunamadi (llvm-nm/nm yok) — atlandi" % label)
-            continue
-        checked += 1
-        missing = [s for s in wanted if s not in have]
-        if not missing:
-            continue
-        hard = hard or strict
-        head = "HATA" if hard else "UYARI"
-        print("%s: %s arsivinde %d builtin YOK — bu hedefin her derlemesi "
-              "link'te patlar" % (head, label, len(missing)))
-        for sym in missing[:10]:
-            print("    %s" % sym)
-        if len(missing) > 10:
-            print("    ... (+%d)" % (len(missing) - 10))
-        print("    tazele: %s" % refresh)
-        dirty += 1
-        if hard:
-            fail = True
     # --- Cekirdek runtime arsivleri -----------------------------------------
     core = codegen_runtime_symbols()
     for rel, label, hard, refresh in RUNTIME_ARCHIVES:
@@ -337,7 +271,7 @@ def main():
             fail = True
         dirty += fstale
 
-    expected = len(ARCHIVES) + len(RUNTIME_ARCHIVES)
+    expected = len(RUNTIME_ARCHIVES)
     if strict and checked < expected:
         print("HATA: TULPAR_DIST_ZORUNLU=1 ama %d/%d arsiv denetlenebildi — "
               "arsivler uretilmemis ya da okunamiyor; kapi olcmeden yesil "
@@ -356,9 +290,9 @@ def main():
         print("dist arsiv denetimi: %d arsiv denetlendi, %d sorun BAYAT/EKSIK "
               "(yukariya bak)" % (checked, dirty))
         return 0
-    print("dist arsiv denetimi temiz (%d arsiv, %d tame builtin, %d cekirdek "
+    print("dist arsiv denetimi temiz (%d arsiv, %d cekirdek "
           "sembol, %d arsivde tazelik)"
-          % (checked, len(wanted), len(core),
+          % (checked, len(core),
              sum(1 for r in FRESHNESS_ARCHIVES if os.path.exists(os.path.join(ROOT, r[0])))))
     return 0
 

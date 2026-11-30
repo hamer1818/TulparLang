@@ -42,9 +42,9 @@ disk_importu() {  # $1 = dosya; disk yolu import eden satirlari basar
   grep -nE '^[[:space:]]*import[[:space:]]+"([^"]*/[^"]*|[^"]*\.tpr)"' "$1" | tr -d '\r'
 }
 mkdir -p "$TMP/pk"
-printf '// yapay ihlal\nimport "lib/http_utils.tpr";\nimport "tame";\n' > "$TMP/pk/ihlal.tpr"
+printf '// yapay ihlal\nimport "lib/http_utils.tpr";\nimport "wings";\n' > "$TMP/pk/ihlal.tpr"
 pk=$(disk_importu "$TMP/pk/ihlal.tpr")
-if [ -n "$pk" ] && ! grep -q '"tame"' <<<"$pk"; then
+if [ -n "$pk" ] && ! grep -q '"wings"' <<<"$pk"; then
   gecti "pozitif kontrol: yapay disk importu yakalandi, gomulu ad serbest"
 else
   dustu "pozitif kontrol: statik tarama yapay ihlali yakalamadi ya da gomulu adi yanlislikla yakaladi ('$pk')"
@@ -58,9 +58,6 @@ done
 [ $statik -eq 0 ] && gecti "statik: ${#GOMULU[@]} gomulu kitapligin hicbiri disk yolu import etmiyor"
 
 # --- 2. DINAMIK (lib/ olmayan dizin) -----------------------------------------
-# Grafik kitapliklari (tame/arcade/scene3d) yalniz DERLENIR: Windows'ta
-# ekransiz runner'da pencere kitapligi calistirilamaz (build.sh test ile ayni
-# kural); import + print programi pencere acmaz ama kosmak gereksiz risk.
 cd "$TMP"
 for satir in "${GOMULU[@]}"; do
   ad="${satir%% *}"
@@ -75,9 +72,6 @@ for satir in "${GOMULU[@]}"; do
     dustu "lib/ olmayan dizinde import \"$ad\" derlenmedi: $(tr -d '\r' < "g_$ad.log" | grep -m2 -iE 'hata|error|bulun' | tr '\n' ' ')"
     continue
   fi
-  case "$ad" in
-    tame|arcade|scene3d) gecti "import \"$ad\" derlendi (grafik: calistirilmadi)"; continue ;;
-  esac
   cikti=$(DISPLAY= WAYLAND_DISPLAY= "./g_$ad" 2>&1 | tr -d '\r' | tail -1)
   if [ "$cikti" = "gomulu $ad tamam" ]; then gecti "import \"$ad\" derlendi ve kostu"
   else dustu "import \"$ad\" kostu ama cikti '$cikti'"; fi

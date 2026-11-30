@@ -59,10 +59,9 @@ ikili_yaz() {   # $1 surum -> art/tulpar-linux-x64/tulpar-linux-x64
   chmod +x "$T/art/tulpar-linux-x64/tulpar-linux-x64"
 }
 kur() {   # $1 kaydedilen agac, $2 kaydedilen surum, $3 ikili surum
-  rm -rf "$T/art"; mkdir -p "$T/art/derleme-bilgisi-linux-x64" "$T/art/libtulpar_runtime-linux-x64" "$T/art/TameEngine-linux-x64"
+  rm -rf "$T/art"; mkdir -p "$T/art/derleme-bilgisi-linux-x64" "$T/art/libtulpar_runtime-linux-x64"
   printf 'agac=%s\nsurum=%s\n' "$1" "$2" > "$T/art/derleme-bilgisi-linux-x64/derleme-bilgisi.txt"
   echo a > "$T/art/libtulpar_runtime-linux-x64/libtulpar_runtime-linux-x64.a"
-  echo t > "$T/art/TameEngine-linux-x64/TameEngine-linux-x64.tar.gz"
   ikili_yaz "$3"
   echo "baspr123 MERGED $ETIKET_SHA" > "$T/pr.txt"
   echo 4242 > "$T/kosum.txt"
@@ -87,8 +86,8 @@ kur "$AGAC" v1.1.0 v1.0.9
 [ "$(kos refs/tags/v1.1.0)" = "reused=false" ] && grep -q "surumu etiketle tutmadi" "$T/log" && [ ! -e "$R/dist" ] \
   && gecti "KONTROL: kayit dogru, ikili yanlis surum -> sifirdan (ikili calistirildi), dist/ temizlendi" \
   || { dustu "ikili yanlis surumken yeniden kullanildi"; tail -5 "$T/log"; }
-kur "$AGAC" v1.1.0 v1.1.0; rm -rf "$T/art/TameEngine-linux-x64"
-[ "$(kos refs/tags/v1.1.0)" = "reused=false" ] && grep -q "TameEngine-linux-x64 indirilemedi" "$T/log" \
+kur "$AGAC" v1.1.0 v1.1.0; rm -rf "$T/art/libtulpar_runtime-linux-x64"
+[ "$(kos refs/tags/v1.1.0)" = "reused=false" ] && grep -q "libtulpar_runtime-linux-x64 indirilemedi" "$T/log" \
   && gecti "KONTROL: artefakt eksik -> sifirdan (kirmizi degil)" || { dustu "artefakt eksikken"; tail -5 "$T/log"; }
 kur "" "" v1.0.0-3-gabc
 [ "$(kos refs/heads/main)" = "reused=true" ] \

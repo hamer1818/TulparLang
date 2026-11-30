@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-# Tame Android — AAB paketleyici (staging dizini -> imzalı .aab)
+# Tulpar Android — AAB paketleyici (staging dizini -> imzalı .aab)
 #
 # Play Store'a YÜKLENEBİLİR Android App Bundle üretir. APK'nın kardeşi
 # (package_apk.sh) ama çıktı bundletool ile .aab. Play, AAB'den cihaza özel

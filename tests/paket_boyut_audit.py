@@ -31,7 +31,6 @@ MB = 1024 * 1024
 SIZE_LIMITS = [
     ("libtulpar_runtime.a", "masaustu runtime arsivi", 8 * MB, "olculen 3.28 MB"),
     ("wasm/dist/libtulpar_runtime_web.a", "web runtime arsivi", 5 * MB, "olculen 2.06 MB"),
-    ("wasm/dist/libtulpar_tame_web.a", "web tame arsivi", 5 * MB, "olculen 1.84 MB"),
     ("android/dist/arm64-v8a/libtulpar_runtime_android.a", "android runtime (arm64)", 7 * MB, "olculen 2.72 MB"),
 ]
 # Arsiv GRUPLARI: tek tek degil, baglanacak yigin onemli. (Motor arsivleri
@@ -39,7 +38,7 @@ SIZE_LIMITS = [
 ARCHIVE_GROUPS = []
 # Uretilen paketler: varsa olculur (yoksa atlanir — herkeste emsdk/NDK yok).
 ARTIFACT_LIMITS = [
-    (".wasm", "web wasm", 8 * MB, "arcade oyunu ~1.7 MB; oyun basina esik"),
+    (".wasm", "web wasm", 8 * MB, "program basina esik (eski arcade oyunu ~1.7 MB idi)"),
     (".apk", "android apk", 32 * MB, "aksiyon APK 11.6 MB (iki ABI, STRIPLENMIS); 71 MB idi"),
 ]
 

@@ -98,8 +98,7 @@ Every release ships:
 | `tulpar-macos-arm64`                   | macOS driver binary, **Apple Silicon only** (built on `macos-latest`); Intel Macs are not built. |
 | `tulpar-macos-universal`, `libtulpar_runtime-macos-universal.a` | **Transition copies** — byte-identical to the `-macos-arm64` files. Until 2026-10-05 the macOS assets carried this name although they were never universal. `tulpar update` from v3.38.5 and earlier and the site's `install.sh` still download it (the engine CI moved to the new name on 2026-10-05), so the release job copies the files under the old name too ("Eski macOS adlari" step) and lists them in `SHA256SUMS.txt`. Removal condition and checklist: [Old macOS asset names — when they go](#old-macos-asset-names--when-they-go) (`tools/eski_macos_adlari.py`). |
 | `libtulpar_runtime-<platform>.a`       | Per-platform runtime archive (linked into AOT-compiled user binaries). |
-| `TameEngine-<platform>.tar.gz`         | The 3D scene editor as a standalone bundle — binary + texture/sound/model palettes + sample scenes. Does **not** require the compiler to run. |
-| `tulpar-android-kit.tar.gz`            | Android build kit (2026-11-02): `android/` = `package_apk.sh`, `package_aab.sh`, `install_run.sh`, `symbolize.sh`, `build_tame_android.sh`, `dist/{arm64-v8a,x86_64}/libtulpar_{runtime,tame}_android.a` (from this tag's `dist-arsivleri` job) and `SURUM` (`TulparLang <tag>`). `tulpar update --android` installs it next to the binary; once installed every update refreshes it. The Android build refuses a kit whose `SURUM` differs from `tulpar --version` (`TULPAR_ANDROID_KIT_SURUM_IZIN=1` overrides). Gate: `tests/android_kiti.sh`. |
+| `tulpar-android-kit.tar.gz`            | Android build kit (2026-11-02): `android/` = `package_apk.sh`, `package_aab.sh`, `install_run.sh`, `symbolize.sh`, `build_runtime_android.sh`, `dist/{arm64-v8a,x86_64}/libtulpar_{runtime_android,android_kabuk}.a` (from this tag's `dist-arsivleri` job) and `SURUM` (`TulparLang <tag>`). `tulpar update --android` installs it next to the binary; once installed every update refreshes it. The Android build refuses a kit whose `SURUM` differs from `tulpar --version` (`TULPAR_ANDROID_KIT_SURUM_IZIN=1` overrides). Gate: `tests/android_kiti.sh`. |
 | `SHA256SUMS.txt`                       | `sha256sum -b` manifest. `tulpar update` verifies every download against this. |
 | `SHA256SUMS.txt.asc`                   | Detached GPG signature over the manifest. Present only when the signing secret is configured (absent on forks). |
 
@@ -170,7 +169,8 @@ four installed.
   `ld: library 'ssl' not found`). The libunwind came from the link *driver*:
   with `brew link llvm@18`, `clang++` on `PATH` is Homebrew's. On macOS the
   default driver is now `/usr/bin/clang++` (Apple); `TULPAR_CC` overrides.
-- **Copy to a new inode.** CI's "Package TameEngine" step once died with
+- **Copy to a new inode.** CI's "Package TameEngine" step (removed 2026-11-30
+  with the tame line) once died with
   `Killed: 9` 3 ms into `./tulpar build` and was green on the next run of the
   same tree (2026-10-02). The step did `cp build/tulpar tulpar` **in place**
   over a binary the previous step had executed hundreds of times; the macOS
@@ -225,22 +225,13 @@ registry's platform id `macos-universal` (`src/pkg/pkg_cli.cpp`,
 `src/pkg/manifest.hpp`) is a **different thing** — a contract in published
 packages' `tulpar.toml` — and stays.
 
-### Why TameEngine ships as a bundle, not a bare binary
+### TameEngine bundle — removed
 
-The editor's texture / sound / model browsers glob their paths **relative to
-the working directory** (`examples/assets/dokular/*.png`,
-`examples/assets/sesler/*.wav`, `varliklar/*.glb`), and the scene templates
-build the same paths. A lone binary starts fine but shows empty palettes and
-lays out untextured templates, so the archive preserves that layout and the
-README tells the user to run it from inside the folder.
-
-`tools/package_tameengine.sh` builds and **audits its own output** — palettes
-non-empty, no build residue (`.o`/`.ll`) leaked, and on Linux the binary is
-actually launched headless to prove it links and starts. A failing check
-refuses to produce the archive rather than shipping a broken one. The
-packaging step runs on **every** build, not only on tags: a release path that
-is exercised once, at the worst possible moment, is how this repo has been
-bitten before.
+Releases up to 2026-11-30 also shipped `TameEngine-<platform>.tar.gz` (the
+3D scene editor written on the tame/scene3d line). That line — `lib/tame.tpr`,
+`lib/arcade.tpr`, `lib/scene3d.tpr`, vendored raylib, the `tm_*` builtins and
+the editor — was removed from this repository; the game engine lives in
+<https://github.com/hamer1818/tulpar-engine>. Old releases keep their assets.
 
 ## `TULPAR_VERSION` resolution
 

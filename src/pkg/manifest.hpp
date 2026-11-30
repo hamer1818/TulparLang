@@ -92,7 +92,7 @@ struct Manifest {
     //   version_code = "2"                    (integer string; default "1")
     //   version_name = "1.1"                  (default "1.0")
     //   assets       = "assets"               (dir copied into the APK's
-    //                  assets/; raylib reads it via AAssetManager with the
+    //                  assets/; the extension's NativeActivity shell reads it via AAssetManager with the
     //                  same relative paths — load_texture("top.png"). Env
     //                  TULPAR_ANDROID_ASSETS overrides, mirroring the web
     //                  target's TULPAR_WEB_ASSETS.)

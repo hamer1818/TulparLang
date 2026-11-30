@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-# Tame Android — imzalı APK'yı çalışan cihaza/emülatöre kurar + başlatır
+# Tulpar Android — imzalı APK'yı çalışan cihaza/emülatöre kurar + başlatır
 #
 # Kullanım:  android/install_run.sh <out>.apk [--screenshot <cikti.png>]
 #
@@ -75,7 +75,7 @@ if [ -n "$SHOT" ]; then
     "$ADB" exec-out screencap -p > "$SHOT"
     echo "  -> $SHOT ($(du -h "$SHOT" | cut -f1))"
     # canli mi? logcat'ten aktivite/native kontrolu (son 40 satir)
-    echo "  --- son logcat (tulpar/tame) ---"
-    "$ADB" logcat -d -t 200 2>/dev/null | grep -iE 'tulpar|tame|raylib|NativeActivity|libtulpargame|FATAL|AndroidRuntime' | tail -12 || true
+    echo "  --- son logcat (tulpar) ---"
+    "$ADB" logcat -d -t 200 2>/dev/null | grep -iE 'tulpar|NativeActivity|libtulpargame|FATAL|AndroidRuntime' | tail -12 || true
 fi
 echo "Tamam."

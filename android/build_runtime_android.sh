@@ -1,11 +1,16 @@
 #!/bin/bash
 # ============================================================
-# Tame Android — NDK statik arşivlerini üretir (Tulpar oyunları Android'de)
+# Android runtime — NDK statik arşivini üretir
 #
 # Çıktılar (android/dist/<abi>/):
 #   libtulpar_runtime_android.a — Tulpar runtime'ının bionic derlemesi
-#   libtulpar_tame_android.a    — raylib PLATFORM_ANDROID + native_app_glue
-#                                 + aot_tm_* binding'leri
+#   libtulpar_android_kabuk.a   — NativeActivity kabuğu (runtime/android_kabuk.c
+#                                 + NDK native_app_glue); yalnız eklenti
+#                                 KULLANMAYAN programlara bağlanır
+#
+# 2026-11-30'a kadar adı build_tame_android.sh idi ve libtulpar_tame_android.a
+# (raylib + native_app_glue + aot_tm_*) da üretiyordu; tame hattı kaldırıldı,
+# raylib'in sağladığı NativeActivity kabuğu libtulpar_android_kabuk.a'ya geçti.
 #
 # ABI'ler: arm64-v8a (gerçek cihazlar) + x86_64 (Android Studio emülatörü).
 # Bunlar `tulpar build --target=android oyun.tpr` link adımında kullanılır
@@ -14,14 +19,12 @@
 # NDK: TULPAR_ANDROID_NDK env'i, yoksa SDK içi (~/Android/Sdk/ndk/*,
 #      $ANDROID_HOME/ndk/*) ve tek başına indirilen (~/Android/android-ndk-*)
 #      kurulumlar aranır — Android Studio ilkini kuruyor.
-# wasm/build_tame_web.sh'nin birebir kardeşi. Notlar:
+# wasm/build_runtime_web.sh'nin birebir kardeşi. Notlar:
 # - tulpar_async.cpp DERLENIYOR (2026-09-28, K233): bionic'te
 #   makecontext/swapcontext yok, ama async artık x86_64/AArch64'te el yazımı
 #   bağlam geçişi kullanıyor (runtime/tulpar_async.cpp, TULPAR_ASYNC_ASM) —
 #   iki Android ABI'sinin ikisi de o yolda. Eskiden burada async'i abort
 #   eden android_stubs.cpp vardı; kaldırıldı.
-# - raylib'de rglfw.c DERLENMEZ (masaüstü); pencere/girdi
-#   platforms/rcore_android.c + NDK native_app_glue üzerinden gelir.
 # - Android 15+ 16KB sayfa imajları için .so linkinde
 #   -Wl,-z,max-page-size=16384 gerekir — o bayrak Faz 2'nin link
 #   satırında (buradaki arşivler etkilenmez).
@@ -78,8 +81,10 @@ build_abi() {
     # tasindi, yani dizin su an paylasimli degil — ama hedefli silme yine de
     # dogru olan: bir sonraki paylasimda ayni tuzaga dusmeyelim.
     rm -rf "$OBJ"
-    rm -f "$OUT/libtulpar_runtime_android.a" "$OUT/libtulpar_tame_android.a"
-    mkdir -p "$OBJ/tame"
+    # libtulpar_tame_android.a: eski (tame'li) surumlerden kalmis olabilir.
+    rm -f "$OUT/libtulpar_runtime_android.a" "$OUT/libtulpar_android_kabuk.a" \
+          "$OUT/libtulpar_tame_android.a"
+    mkdir -p "$OBJ/kabuk"
 
     local CXXFLAGS="-O2 -std=c++17 -fPIC -I$ROOT/src -I$ROOT/runtime -DTULPAR_RUNTIME_ONLY -DPLATFORM_LINUX -Wno-deprecated-declarations"
     local CFLAGS="-O2 -fPIC -I$ROOT/src -DTULPAR_RUNTIME_ONLY"
@@ -121,27 +126,18 @@ build_abi() {
     "$AR" rcs "$OUT/libtulpar_runtime_android.a" "$OBJ"/*.o
     echo "  -> $OUT/libtulpar_runtime_android.a"
 
-    echo "[2/3] raylib (PLATFORM_ANDROID) + native_app_glue + tame binding'leri..."
-    local RAYLIB_DIR="$ROOT/lib/raylib"
-    local RAYFLAGS="-O2 -fPIC -DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2 -I$RAYLIB_DIR -I$GLUE -w"
-    for m in rcore rshapes rtextures rtext rmodels raudio utils; do
-        echo "  CC  $m.c"
-        "$CC" $RAYFLAGS -c "$RAYLIB_DIR/$m.c" -o "$OBJ/tame/$m.o"
-    done
+    # NativeActivity kabugu: eklenti KULLANMAYAN programlarin android_main'i
+    # (runtime/android_kabuk.c + NDK native_app_glue). Ayri arsiv, cunku kendi
+    # kabugunu getiren bir eklenti (tulpar-engine) kullanildiginda surucu bunu
+    # baglamaz — iki android_main olmasin (aot_pipeline.cpp, android yolu).
+    # Nesneler obj/kabuk/ altinda: yukaridaki "$OBJ"/*.o yalniz ust duzeyi alir.
+    echo "[2/3] NativeActivity kabugu derleniyor..."
     echo "  CC  android_native_app_glue.c"
-    "$CC" -O2 -fPIC -I"$GLUE" -c "$GLUE/android_native_app_glue.c" \
-        -o "$OBJ/tame/android_native_app_glue.o"
-    echo "  CC  tame_impl.c"
-    # RAYFLAGS şart: -DPLATFORM_ANDROID olmadan tame_impl'in Android'e özgü
-    # kısımları (JNI titreşim vb.) no-op şubeye düşer; -I$GLUE de
-    # android_native_app_glue.h için gerekli.
-    "$CC" $RAYFLAGS -c "$ROOT/runtime/tame_impl.c" \
-        -o "$OBJ/tame/tame_impl.o"
-    echo "  CXX tame_bindings.cpp"
-    "$CXX" $CXXFLAGS -c "$ROOT/runtime/tame_bindings.cpp" -o "$OBJ/tame/tame_bindings.o"
-
-    "$AR" rcs "$OUT/libtulpar_tame_android.a" "$OBJ/tame"/*.o
-    echo "  -> $OUT/libtulpar_tame_android.a"
+    "$CC" -O2 -fPIC -I"$GLUE" -c "$GLUE/android_native_app_glue.c" -o "$OBJ/kabuk/android_native_app_glue.o"
+    echo "  CC  android_kabuk.c"
+    "$CC" -O2 -fPIC -I"$GLUE" -c "$ROOT/runtime/android_kabuk.c" -o "$OBJ/kabuk/android_kabuk.o"
+    "$AR" rcs "$OUT/libtulpar_android_kabuk.a" "$OBJ"/kabuk/*.o
+    echo "  -> $OUT/libtulpar_android_kabuk.a"
 }
 
 build_abi "arm64-v8a" "aarch64-linux-android"
@@ -151,4 +147,4 @@ echo ""
 echo "[3/3] Özet"
 ls -lh dist/*/*.a
 echo ""
-echo "Tamam. 'tulpar build --target=android oyun.tpr' bu arşivleri android/dist/<abi>/ altında arar."
+echo "Tamam. 'tulpar build --target=android prog.tpr' bu arşivleri android/dist/<abi>/ altında arar."

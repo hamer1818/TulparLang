@@ -101,12 +101,6 @@ venv/
 # the local copy was orphaned. Ignored to stop a stray LLVM extract or
 # tool-driven auto-vendor from sneaking it back into git.
 include/
-# ...but the vendored raylib GLFW public headers ARE real source we ship — the
-# tame/raylib build needs them on a fresh checkout (CI) or raylib_objs fails
-# with "GLFW/glfw3.h: No such file or directory". Keep this include/ tracked.
-!lib/raylib/external/glfw/include/
-!lib/raylib/external/glfw/include/GLFW/
-!lib/raylib/external/glfw/include/GLFW/*.h
 
 # ==== Scratch / debug dumps ====
 # Files that show up from ad-hoc dev sessions: gdb backtrace dumps,
@@ -130,7 +124,7 @@ test_results.txt
 /utils
 
 # ==== WASM build dirs ====
-# wasm/build_tame_web.sh writes its archives into wasm/dist/ (rebuilt on
+# wasm/build_runtime_web.sh writes its archives into wasm/dist/ (rebuilt on
 # demand, never committed). wasm/build_wasm/ was the output of the legacy
 # playground script (deleted 2026-10-02); kept so a stale local copy stays
 # ignored.
@@ -169,7 +163,7 @@ tags
 docs/mindmap/.obsidian/workspace.json
 _fio_t*.txt
 
-# Android build outputs (android/build_tame_android.sh)
+# Android build outputs (android/build_runtime_android.sh)
 android/dist/
 *_apk/
 *.apk
@@ -177,6 +171,8 @@ android/dist/
 *.aab
 *.keystore
 
+# ESKİ tame/arcade/scene3d hattının artıkları (hat 2026-11-30'da kaldırıldı).
+# Geliştirici makinelerinde CWD'de kalmış olabilirler; görünmesinler diye duruyor.
 # Arcade oyunlarının çalışma-zamanı kalıcı en iyi-skor dosyaları (CWD'ye yazılır)
 arcade_best_*.txt
 arcade_snd.txt
