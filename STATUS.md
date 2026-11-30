@@ -2422,11 +2422,22 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
 
 ### Runtime + codegen
 
-- 🔴 **Native fonksiyonda global kabın elemanına yazmak derleyiciyi çökertiyor
-  (2026-11-30'da bulundu).** `str[] g = ["", ""]; func f(int k): int { g[1] = "e"; return 0; }`
-  (ya da `g_nesne["x"] = {...}`) → `tulpar` SIGSEGV, `get_local_native`
-  (`codegen_native_func_def`). Dönüş tipi kaldırılınca (`func f(int k)`) derleniyor;
-  `push(g, ...)` etkilenmiyor. Thread yaşam katmanı testleri yazılırken bulundu.
+- 🟢 **Native fonksiyonda global kabın elemanına yazmak derleyiciyi çökertiyordu —
+  ÇÖZÜLDÜ (2026-11-30, aynı gün bulundu).** `str[] g = ["", ""]; func f(int k): int
+  { g[1] = "e"; return 0; }` (ya da `g["x"] = {...}`, `g.x = v`, `int[]` eleman)
+  → `tulpar` SIGSEGV, `get_local_native` ← `codegen_native_func_def`. Thread yaşam
+  katmanı testleri yazılırken bulundu. **Kök neden:** native (i64) ABI kapısı
+  `native_codegen_supports_stmt` atamayı `stmt->name != NULL` ile "düz `x = v`"
+  sayıyordu; parser'ın C köprüsü ise `Assignment` adını koşulsuz `dup_cstr`'liyor,
+  yani alt simge hedefinde ad `""` (null değil) ve `left` = ArrayAccess. Kapı
+  `left`'e hiç bakmadan geçti, üretici `get_local_native(left->name == NULL)` ile
+  `strcmp` yaptı. Yerel `json`/`str[]` bildirimi zaten kutulu yola düşürdüğü için
+  yalnız **global** hedefte görünüyordu; dönüş tipi yokken fonksiyon native aday
+  değil, `push(...)` çağrı deyimi de kapıyı kapatıyor. **Düzeltme:** `left` doluysa
+  (karmaşık hedef) kutulu yola düş, düz atama boş olmayan ad ister. Kapı:
+  `tests/native_global_alt_simge.test.tpr` (str[]/json/alan/int[] yazma, döngü
+  gövdesi, düz global atama); düzeltme geri alınınca derleyici rc 139, `Tests:`
+  satırı yok → `build.sh suites` kırmızı.
 - 🟢 **Fonksiyon içinde `int a = await p;` beklemiyordu — ÇÖZÜLDÜ (2026-11-30).**
   `func f(int x): int { var p = ikiye(x); int a = await p; return a; }` 6 yerine
   promise'in adresini döndürüyordu, görev hazır kuyrukta kalıyordu; ana thread'de
