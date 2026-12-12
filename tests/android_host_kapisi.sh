@@ -6,7 +6,7 @@
 #   (a) iki ABI'nin libtulpargame.so'su olusur ve dogru makine icindir (ELF e_machine:
 #       AArch64 = 0xb7, x86-64 = 0x3e);
 #   (b) kod uretimi HEDEFIN ABI'sini kullanir, host'unkini degil: IR'de Win64 izleri yok
-#       (VMValue donusu `sret` degil `{ i64, i64 }`, try/catch `_setjmpex` degil 1
+#       (VMValue donusu gizli ilk `ptr` parametresi [sret] degil `{ i64, i64 }`, try/catch `_setjmpex` degil 1
 #       argumanli `setjmp`, modul triple'i windows/mingw degil). Eskiden bu kararlar
 #       `#if PLATFORM_WINDOWS` ile HOST'a gore veriliyordu (llvm_backend.cpp
 #       codegen_hedef_windows). try/catch'li programda link `_setjmpex` tanimsiz diye
@@ -17,7 +17,7 @@
 #       windows-x86_64; aot_pipeline.cpp ndk_host_tag).
 #
 # POZITIF KONTROLLER (kapi bir sey olcuyor mu?):
-#   (b') Windows host'ta AYNI programin YEREL (Windows) derlemesinin IR'i sret ve
+#   (b') Windows host'ta AYNI programin YEREL (Windows) derlemesinin IR'i ptr donus ve
 #        _setjmpex TASIMALI — tasimiyorsa (b)'nin grep'i kordur. Linux/macOS'ta yerel
 #        derleme zaten SysV, kontrol orada anlamsiz (yazilir, atlanir).
 #   (c') Sahte NDK: gercek arac zinciri YANLIS host adiyla bagli -> derleme "NDK gerekir"
@@ -55,7 +55,7 @@ T=$(mktemp -d "$PWD/.tulpar-android-host-XXXXXX") || exit 1
 temizle() {
     if [ "$WIN" = 1 ]; then
         for j in "$T"/ndk_*/toolchains/llvm/prebuilt/*; do
-            [ -e "$j" ] && cmd //c rmdir "$(cygpath -w "$j")" >/dev/null 2>&1
+            [ -e "$j" ] && MSYS2_ARG_CONV_EXCL='*' cmd /c rmdir "$(cygpath -w "$j")" >/dev/null 2>&1
         done
     fi
     rm -rf "$T"
@@ -104,8 +104,13 @@ else
 fi
 
 # (b) hedef ABI'si
+# Win64 izleri. VMValue donusu Win64'te `sret` OZNITELIGI TASIMAZ (llvm_values.cpp: duz ilk
+# `ptr` parametresi + call-site byval): isaret `declare void @aot_get_exception(ptr`. Ilk surum
+# ' sret' ariyordu ve Windows yerel IR'inde HIC bulmadi — (b') kontrolu bunu yakaladi (CI kosum
+# 48984635034, 2026-12-12).
+WIN64_DONUS='declare void @aot_get_exception\(ptr'
 win64_izleri() {  # win64_izleri <.ll>: Win64 izlerini satir satir yaz
-    grep -nE ' sret|@_setjmpex|^target triple = ".*(windows|mingw|msvc)' "$1" | head -3
+    grep -nE "$WIN64_DONUS|@_setjmpex|^target triple = \".*(windows|mingw|msvc)" "$1" | head -3
 }
 LL="$T/tc.ll"
 if [ ! -s "$LL" ]; then
@@ -122,10 +127,11 @@ fi
 if [ "$WIN" = 1 ]; then
     TULPAR_AOT_EMIT_LL=1 TULPAR_AOT_NOCACHE=1 TULPAR_AOT_BOLUM=1 \
         "$TULPAR" build "$(yol "$T/tc.tpr")" "$(yol "$T/yerel")" >"$T/yerel.out" 2>&1
-    if [ -s "$T/yerel.ll" ] && grep -q ' sret' "$T/yerel.ll" && grep -q '@_setjmpex' "$T/yerel.ll"; then
-        gec "(b') ayni denetim Windows yerel IR'inde Win64 izlerini buluyor (sret + _setjmpex)"
+    d1=$(grep -cE "$WIN64_DONUS" "$T/yerel.ll" 2>/dev/null); d2=$(grep -c '@_setjmpex' "$T/yerel.ll" 2>/dev/null)
+    if [ "${d1:-0}" -gt 0 ] && [ "${d2:-0}" -gt 0 ]; then
+        gec "(b') ayni denetim Windows yerel IR'inde Win64 izlerini buluyor (ptr donus $d1, _setjmpex $d2 satir)"
     else
-        dus "(b') Windows yerel IR'inde Win64 izi bulunamadi — (b) bir sey olcmuyor: $(tail -3 "$T/yerel.out")"
+        dus "(b') Windows yerel IR'inde Win64 izi eksik (ptr donus ${d1:-0}, _setjmpex ${d2:-0}) — (b) kor: $(grep -m2 -E 'aot_get_exception|setjmp' "$T/yerel.ll" 2>/dev/null)"
     fi
 else
     echo "  (b') atlandi: bu host'un yerel ABI'si zaten SysV (kontrol yalniz Windows'ta anlamli)"
@@ -151,7 +157,11 @@ else
     bagla() {  # bagla <sahte kok> <ad>: gercek arac zincirini <ad> adiyla bagla
         mkdir -p "$1/toolchains/llvm/prebuilt"
         if [ "$WIN" = 1 ]; then
-            cmd //c mklink /J "$(cygpath -w "$1/toolchains/llvm/prebuilt/$2")" "$(cygpath -w "$GERCEK")" >/dev/null
+            # MSYS2_ARG_CONV_EXCL: yoksa MSYS `/J`yi `J:\` yoluna cevirir ve mklink
+            # "Parameter format not correct" der — junction olusmaz, (c') BOSUNA gecer (CI
+            # kosum 48984635034'te oldu; (c) yakaladi).
+            MSYS2_ARG_CONV_EXCL='*' cmd /c mklink /J "$(cygpath -w "$1/toolchains/llvm/prebuilt/$2")" "$(cygpath -w "$GERCEK")" >/dev/null \
+                || dus "(c) junction olusmadi: $1/toolchains/llvm/prebuilt/$2"
         else
             ln -s "$GERCEK" "$1/toolchains/llvm/prebuilt/$2"
         fi
