@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <string>
 #include <vector>
@@ -548,16 +549,14 @@ int run_install_script_fallback() {
 // Kit ikiliyle AYNI surumden olmali — runtime arsivi derleyicinin urettigi
 // koda linklenir; Obj/dizgi duzeni surumden surume degisti (#449, #454). Bu
 // yuzden: kurulum dizininde kit varsa (android/SURUM) her guncelleme onu da
-// yeniler; yoksa yalniz `--android` ile kurulur. Windows host Android
-// hedefini derlemiyor (aot_pipeline.cpp find_android_ndk), orada kit yok.
+// yeniler; yoksa yalniz `--android` ile kurulur. Windows'ta da (A8,
+// 2026-12-12; oncesinde Windows host Android hedefini derlemiyordu).
 constexpr const char *kAndroidKit = "tulpar-android-kit.tar.gz";
 
-#ifndef _WIN32
 bool path_exists(const std::string &p) {
-    struct stat st;
-    return ::stat(p.c_str(), &st) == 0;
+    std::error_code ec;
+    return std::filesystem::exists(p, ec);
 }
-#endif
 
 // Kiti `install_dir/android`a koyar. Once kurulum dizininin ICINDE gecici bir
 // dizine acar (rename ayni dosya sisteminde kalsin — EXDEV, update_yerlestirme.sh),
@@ -569,18 +568,36 @@ bool install_android_kit(const std::string &tar_path,
                          const std::string &install_dir,
                          const std::string &beklenen,
                          std::string &err) {
-#ifdef _WIN32
-    (void)tar_path; (void)install_dir; (void)beklenen;
-    err = std::string(i18n::tr_en("Android kiti Windows'ta kurulmaz (Android hedefi Linux/macOS host ister)", "The Android kit is not installed on Windows (Android target needs a Linux/macOS host)"));
-    return false;
-#else
+    // WINDOWS (A8, 2026-12-12): eskiden burada "Android kiti Windows'ta
+    // kurulmaz" deyip donuyordu — Windows host Android hedefini derlemiyordu.
+    // Artik derliyor (aot_pipeline.cpp find_android_ndk), yani kit de kuruluyor.
+    // Dizin islemleri std::filesystem (Windows'ta rm/mkdir yok); acma tar ile:
+    // Windows 10 1803'ten beri System32\tar.exe (bsdtar) var. Yol ACIKCA
+    // System32'den: MSYS2/Git Bash PATH'inde once GNU tar gelir ve o `C:\...`
+    // arsiv adini "C makinesindeki uzak dosya" diye okur (iki noktadan oncesi
+    // makine adi; --force-local'siz).
+    namespace fs = std::filesystem;
+    auto sil = [](const std::string &p) {
+        std::error_code ec;
+        fs::remove_all(p, ec);
+    };
     const std::string yeni = path_join(install_dir, ".tulpar-android-yeni");
     const std::string eski = path_join(install_dir, ".tulpar-android-eski");
     const std::string hedef = path_join(install_dir, "android");
-    std::string cmd = "rm -rf '" + yeni + "' && mkdir -p '" + yeni + "' && tar -xzf '" +
-                      tar_path + "' -C '" + yeni + "'";
-    if (std::system(cmd.c_str()) != 0) {
+    sil(yeni);
+    std::error_code ec;
+    fs::create_directories(yeni, ec);
+#ifdef _WIN32
+    const char *sr = std::getenv("SystemRoot");
+    std::string tar = std::string(sr && *sr ? sr : "C:\\Windows") + "\\System32\\tar.exe";
+    // cmd.exe /c ilk ve son tirnagi soyar: butun komut bir kez daha sarilir.
+    std::string cmd = "\"\"" + tar + "\" -xzf \"" + tar_path + "\" -C \"" + yeni + "\"\"";
+#else
+    std::string cmd = "tar -xzf '" + tar_path + "' -C '" + yeni + "'";
+#endif
+    if (ec || std::system(cmd.c_str()) != 0) {
         err = std::string(i18n::tr_en("Android kiti acilamadi: ", "Could not extract the Android kit: ")) + tar_path;
+        sil(yeni);
         return false;
     }
     const std::string acilan = path_join(yeni, "android");
@@ -594,7 +611,7 @@ bool install_android_kit(const std::string &tar_path,
     for (const char *f : kZorunlu) {
         if (!path_exists(path_join(acilan, f))) {
             err = std::string(i18n::tr_en("Android kitinde eksik dosya: ", "Android kit is missing: ")) + f;
-            std::system(("rm -rf '" + yeni + "'").c_str());
+            sil(yeni);
             return false;
         }
     }
@@ -604,11 +621,11 @@ bool install_android_kit(const std::string &tar_path,
     if (surum != "TulparLang " + beklenen) {
         err = std::string(i18n::tr_en("Android kiti surumu uyusmuyor: '", "Android kit version mismatch: '")) +
               surum + "' != 'TulparLang " + beklenen + "'";
-        std::system(("rm -rf '" + yeni + "'").c_str());
+        sil(yeni);
         return false;
     }
     // Eskiyi kenara al, yeniyi koy, eskiyi sil. rename ayni dizinde: atomik.
-    std::system(("rm -rf '" + eski + "'").c_str());
+    sil(eski);
     if (path_exists(hedef) && ::rename(hedef.c_str(), eski.c_str()) != 0) {
         err = std::string(i18n::tr_en("Eski Android kiti kenara alinamadi: ", "Could not move the old Android kit: ")) + hedef;
         return false;
@@ -618,9 +635,9 @@ bool install_android_kit(const std::string &tar_path,
         if (path_exists(eski)) ::rename(eski.c_str(), hedef.c_str());
         return false;
     }
-    std::system(("rm -rf '" + eski + "' '" + yeni + "'").c_str());
+    sil(eski);
+    sil(yeni);
     return true;
-#endif
 }
 
 // TANILAMA: kit kurulumunu AGDAN BAGIMSIZ kosturur (tests/android_kiti.sh).
@@ -772,14 +789,9 @@ int update_cmd_main(int argc, char **argv) {
     // never equals a tag unless it IS that clean tagged commit)
     // for any semver tag (v2.2.0, v3.0.0-rc.1, etc.).
     // Android kiti: istendiyse ya da zaten kuruluysa (surumu ikiliyle birlikte
-    // yurumeli). Windows host Android hedefini derlemiyor.
-#ifdef _WIN32
-    const bool kit = false;
-    (void)android;
-#else
+    // yurumeli).
     const std::string kit_dizin = get_install_dir();
     const bool kit = android || (!kit_dizin.empty() && path_exists(path_join(path_join(kit_dizin, "android"), "SURUM")));
-#endif
     bool yalniz_kit = false;
     if (!force && latest == kVersion) {
         if (!android) {

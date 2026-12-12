@@ -2035,23 +2035,21 @@ void declare_runtime_functions(LLVMBackend *backend) {
   //                stack unwind => process aborts at first throw.
   // The C-side macro setjmp(buf) expands to either form; we explicitly target
   // the right ABI here.
-#ifdef _WIN32
-  {
+  // Karar HEDEFE gore (codegen_hedef_windows): Windows host'tan Android'e
+  // derlerken bionic'in 1 argumanli setjmp'i gerekir.
+  if (codegen_hedef_windows(backend)) {
     LLVMTypeRef setjmp_params[] = {backend->ptr_type, backend->ptr_type};
     LLVMTypeRef setjmp_type =
         LLVMFunctionType(backend->int32_type, setjmp_params, 2, 0);
     backend->func_setjmp =
         LLVMAddFunction(backend->module, "_setjmpex", setjmp_type);
-  }
-#else
-  {
+  } else {
     LLVMTypeRef setjmp_params[] = {backend->ptr_type};
     LLVMTypeRef setjmp_type =
         LLVMFunctionType(backend->int32_type, setjmp_params, 1, 0);
     backend->func_setjmp =
         LLVMAddFunction(backend->module, "setjmp", setjmp_type);
   }
-#endif
   LLVMAddAttributeAtIndex(
       backend->func_setjmp, LLVMAttributeFunctionIndex,
       LLVMCreateEnumAttribute(
@@ -2060,17 +2058,15 @@ void declare_runtime_functions(LLVMBackend *backend) {
 
   // llvm.frameaddress.p0(i32) -> ptr  -- needed to pass the current frame
   // address as setjmp's second arg on Windows x64.
-#ifdef _WIN32
-  {
+  if (codegen_hedef_windows(backend)) {
     LLVMTypeRef fa_params[] = {backend->int32_type};
     LLVMTypeRef fa_type =
         LLVMFunctionType(backend->ptr_type, fa_params, 1, 0);
     backend->func_frameaddress = LLVMAddFunction(
         backend->module, "llvm.frameaddress.p0", fa_type);
+  } else {
+    backend->func_frameaddress = nullptr;
   }
-#else
-  backend->func_frameaddress = nullptr;
-#endif
 
   // aot_clock_ms() -> VMValue (float ms)
   LLVMTypeRef clock_type = llvm_make_vmvalue_func_type(backend, nullptr, 0, 0);
@@ -2745,6 +2741,26 @@ void llvm_backend_set_target_web(int enable) {
   g_backend_target_web = enable ? 1 : 0;
 }
 
+// Android hedefi varsayilani (llvm_backend_set_target_android kurar; asagida
+// ext ABI siniflandirmasi da okur). target_web ile ayni sebepten create'ten
+// once: declare_runtime_functions VMValue ABI'sini ve setjmp imzasini
+// create ICINDE seciyor.
+static int g_ext_target_android = 0;
+
+// HOST WINDOWS != HEDEF WINDOWS (2026-12-12, A8). Codegen eskiden Win64
+// kararlarini `#if PLATFORM_WINDOWS` ile veriyordu, yani host'a gore. Bu,
+// host = hedef iken dogruydu; Windows'ta kurulu tulpar.exe `--target=android`
+// derlediginde ise AArch64/x86_64 bionic objesine Win64 sret ABI'si ve
+// `_setjmpex` cagrisi giriyordu (NDK arsivleriyle uyusmaz). Tek kural burada.
+int codegen_hedef_windows(const LLVMBackend *backend) {
+#if PLATFORM_WINDOWS
+  return backend->target_android ? 0 : 1;
+#else
+  (void)backend;
+  return 0;
+#endif
+}
+
 LLVMBackend *llvm_backend_create(const char *module_name) {
   // calloc instead of malloc: every counter / pointer field defaults to 0 /
   // NULL. Previously this struct grew via malloc and each new counter had
@@ -2776,6 +2792,7 @@ LLVMBackend *llvm_backend_create(const char *module_name) {
   // Eskiden bu atama llvm_init_types'tan SONRAYDI: web derlemesi runtime'ın
   // static_assert'lerinde patlıyordu ve wasm/dist arşivleri tazelenemiyordu.
   backend->target_web = g_backend_target_web;
+  backend->target_android = g_ext_target_android;
 
   // Initialize VM Types
   llvm_init_types(backend);
@@ -6455,7 +6472,7 @@ static LLVMValueRef ext_callback_ptr(LLVMBackend *backend, ASTNode_C *arg,
 // derleme hatasi (sessizce yanlis ABI yerine).
 // ---------------------------------------------------------------------------
 enum class ExtAbiArch { SysV64, AArch64, Win64, Desteksiz };
-static int g_ext_target_android = 0;  // llvm_backend_set_target_android
+// g_ext_target_android: llvm_backend_create'in ustunde tanimli.
 void llvm_backend_set_target_android(int enable) { g_ext_target_android = enable ? 1 : 0; }
 static ExtAbiArch ext_abi_arch(LLVMBackend *backend) {
   if (backend->target_web || g_ext_target_android) return ExtAbiArch::Desteksiz;
@@ -20581,6 +20598,14 @@ int llvm_backend_emit_object_for_triple(LLVMBackend *backend,
 //
 // Hedef makinesi zaten emit_object_with_triple icinde kuruluyordu — ama
 // optimizasyondan SONRA, yani cok gec.
+static bool host_triple_windows() {
+#if PLATFORM_WINDOWS
+  return true;
+#else
+  return false;
+#endif
+}
+
 static LLVMTargetMachineRef make_opt_machine(LLVMBackend *backend) {
   char *triple;
   if (backend->target_web) {
@@ -20590,6 +20615,17 @@ static LLVMTargetMachineRef make_opt_machine(LLVMBackend *backend) {
     LLVMInitializeWebAssemblyAsmPrinter();
     enable_web_sjlj_lowering();
     triple = LLVMCreateMessage("wasm32-unknown-emscripten");
+  } else if (backend->target_android && host_triple_windows()) {
+    // Windows host'tan Android (A8, 2026-12-12): optimizasyon Linux/macOS
+    // host'unda oldugu gibi bir ELF/SysV x86_64 triple'iyla kosar. Windows
+    // triple'i (x86_64-w64-windows-gnu) COFF veri duzeni ve Win64
+    // TargetLibraryInfo getirirdi; iki ABI'nin emit'i (aarch64/x86_64
+    // android) o IR'in uzerine binerdi. Linux/macOS host'ta bu dal kosmaz.
+    LLVMInitializeX86TargetInfo();
+    LLVMInitializeX86Target();
+    LLVMInitializeX86TargetMC();
+    LLVMInitializeX86AsmPrinter();
+    triple = LLVMCreateMessage("x86_64-unknown-linux-gnu");
   } else {
     LLVMInitializeNativeTarget();
     LLVMInitializeNativeAsmPrinter();

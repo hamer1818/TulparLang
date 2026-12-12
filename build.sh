@@ -1078,6 +1078,14 @@ if [ "$ACTION" = "suites" ]; then
                     rm -rf "$ASMOKE"
                     exit 1
                 fi
+                # Host kapisi (A8, 2026-12-12): iki ABI dogru makine icin, IR hedefin ABI'sinde
+                # (Win64 sret/_setjmpex yok), NDK arac zinciri host adiyla (sahte NDK pozitif
+                # kontrolu). Windows CI isi bunu arsivleri indirip zorunlu kipte ayrica kosar.
+                if ! bash tests/android_host_kapisi.sh ./tulpar; then
+                    echo -e "${RED}android host kapisi basarisiz!${NC}"
+                    rm -rf "$ASMOKE"
+                    exit 1
+                fi
             else
                 rm -rf "$ASMOKE"
                 exit 1

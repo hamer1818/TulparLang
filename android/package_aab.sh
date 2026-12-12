@@ -15,8 +15,13 @@
 #
 # WSL notu: package_apk.sh ile aynı — aapt2/java Windows tarafında (interop),
 # bundletool jar'ı gradle önbelleğinden bulunur, iş Windows temp'inde yürür.
+# Windows (Git Bash / MSYS2) kipi de package_apk.sh ile aynı (A8, 2026-12-12).
 # ============================================================
 set -e
+
+# --- Ana makine kipi (package_apk.sh ile aynı) -----------------------------
+KIP=unix
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) KIP=msys ;; esac
 
 STAGE="${1:?kullanim: package_aab.sh <out>_apk [<out>.aab]}"
 STAGE="${STAGE%/}"
@@ -29,12 +34,18 @@ fi
 
 # --- SDK / araç konumları (package_apk.sh ile aynı) ------------------------
 SDK="${TULPAR_ANDROID_SDK:-}"
+if [ -z "$SDK" ] && [ "$KIP" = msys ]; then
+    for c in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "${LOCALAPPDATA:+$LOCALAPPDATA/Android/Sdk}"; do
+        [ -n "$c" ] && [ -d "$(cygpath -u "$c")" ] && SDK="$c" && break
+    done
+fi
 if [ -z "$SDK" ]; then
     for c in "$HOME/Android/Sdk" /mnt/c/Users/*/AppData/Local/Android/Sdk; do
         [ -d "$c" ] && SDK="$c" && break
     done
 fi
 [ -z "$SDK" ] && { echo "HATA: Android SDK bulunamadi (TULPAR_ANDROID_SDK ayarla)."; exit 1; }
+[ "$KIP" = msys ] && SDK="$(cygpath -u "$SDK")"
 
 BT=$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1)
 [ -z "$BT" ] && { echo "HATA: build-tools yok ($SDK/build-tools)."; exit 1; }
@@ -49,6 +60,11 @@ AAPT2="$BT/aapt2$EXE"
 JAVA=""; JARSIGNER=""; KEYTOOL=""
 if command -v java >/dev/null 2>&1; then
     JAVA=java; JARSIGNER=jarsigner; KEYTOOL=keytool
+elif [ "$KIP" = msys ]; then
+    for j in "${JAVA_HOME:+$(cygpath -u "$JAVA_HOME")/bin}" \
+             "$(cygpath -u "${PROGRAMFILES:-C:/Program Files}")/Android/Android Studio/jbr/bin"; do
+        [ -n "$j" ] && [ -f "$j/java.exe" ] && JAVA="$j/java.exe" && JARSIGNER="$j/jarsigner.exe" && KEYTOOL="$j/keytool.exe" && break
+    done
 else
     for j in "/mnt/c/Program Files/Android/Android Studio/jbr/bin" \
              "/mnt/c/Program Files/Java"/*/bin; do
@@ -56,6 +72,17 @@ else
     done
 fi
 [ -z "$JAVA" ] && { echo "HATA: java bulunamadi."; exit 1; }
+
+# Python (package_apk.sh ile aynı seçim).
+PY=python3
+if [ "$KIP" = msys ]; then
+    PY=""
+    for c in "${TULPAR_PYTHON:-}" python3 python py; do
+        [ -n "$c" ] && "$c" -c 'import zipfile' >/dev/null 2>&1 && PY="$c" && break
+    done
+    [ -z "$PY" ] && { echo "HATA: python bulunamadi (zip adimlari icin gerekli; TULPAR_PYTHON ile gosterin)."; exit 1; }
+fi
+pyyol() { if [ "$KIP" = msys ] && [ -n "$1" ]; then cygpath -m "$1"; else echo "$1"; fi; }
 
 # bundletool: Google'in resmi aracı (github.com/google/bundletool/releases).
 # Arama sırası:
@@ -68,7 +95,7 @@ fi
 # kütüphane jar'ında Main-Class yok, eski 1.9.0'da manifest bile eksik.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 jar_runnable() {
-    python3 -c '
+    "$PY" -c '
 import sys, zipfile
 try:
     with zipfile.ZipFile(sys.argv[1]) as z:
@@ -76,7 +103,7 @@ try:
     sys.exit(0 if "Main-Class:" in m else 1)
 except Exception:
     sys.exit(1)
-' "$1"
+' "$(pyyol "$1")"
 }
 BT_MODE=""     # jar | cmd | cp
 BUNDLETOOL=""
@@ -104,9 +131,13 @@ echo "build-tools: $BT"
 echo "bundletool:  $(basename "$BUNDLETOOL") ($BT_MODE)"
 echo "java:        $JAVA"
 
-winpath() { if [ -n "$EXE" ]; then wslpath -w "$1"; else echo "$1"; fi; }
+winpath() {
+    if [ "$KIP" = msys ]; then cygpath -m "$1"
+    elif [ -n "$EXE" ]; then wslpath -w "$1"
+    else echo "$1"; fi
+}
 
-if [ -n "$EXE" ]; then
+if [ -n "$EXE" ] && [ "$KIP" != msys ]; then
     WINTMP=$(cmd.exe /c "echo %LOCALAPPDATA%\\Temp" 2>/dev/null | tr -d '\r')
     WORK="$(wslpath -u "$WINTMP")/tulpar_aab_$$"
 else
@@ -187,7 +218,7 @@ fi
 #   base/lib/**, base/assets/**
 echo "[2/5] bundletool modul duzeni (base/) hazirlaniyor"
 MOD="$WORK/mod"; mkdir -p "$MOD"
-python3 - "$PROTO" "$MOD" <<'PY'
+"$PY" - "$(pyyol "$PROTO")" "$(pyyol "$MOD")" <<'PY'
 import sys, zipfile
 proto, mod = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(proto) as z:
@@ -200,7 +231,7 @@ mv "$MOD/AndroidManifest.xml" "$BASE/manifest/AndroidManifest.xml"
 # native kütüphaneler + (varsa) dex + oyun asset'leri. Düzen:
 #   base/lib/<abi>/*.so, base/dex/classes.dex, base/assets/**
 # symbols/ (striplenmemiş kopyalar) GİRMEZ — Play'e ayrı yüklenir.
-python3 - "$BASE" "$STAGE" "$DEX_OUT" <<'PY'
+"$PY" - "$(pyyol "$BASE")" "$(pyyol "$STAGE")" "$(pyyol "$DEX_OUT")" <<'PY'
 import os, sys, shutil
 base, stage = sys.argv[1], sys.argv[2]
 dex_out = sys.argv[3] if len(sys.argv) > 3 else ""
@@ -239,7 +270,7 @@ PY
 # base.zip: base/ içeriğini KÖKTEN zip'le (manifest/, res/, lib/, resources.pb)
 echo "[3/5] base.zip"
 BASEZIP="$WORK/base.zip"
-python3 - "$BASE" "$BASEZIP" <<'PY'
+"$PY" - "$(pyyol "$BASE")" "$(pyyol "$BASEZIP")" <<'PY'
 import os, sys, zipfile
 base, out = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:

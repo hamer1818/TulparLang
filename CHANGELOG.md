@@ -13,6 +13,22 @@ tag still works;
 
 ## [Unreleased]
 
+### Eklendi — Android hedefi Windows host'tan (tulpar-engine A8)
+
+- Windows'ta kurulu `tulpar.exe` artık `tulpar build --target=android` derliyor: NDK araç zinciri
+  `prebuilt/windows-x86_64` (`.exe` araçlar) altında aranıyor, NDK Android Studio'nun Windows
+  varsayılanında (`%LOCALAPPDATA%\Android\Sdk\ndk\*`) da bulunuyor. NDK host etiketi tek
+  yardımcıdan (`ndk_host_tag`) geliyor.
+- Kod üretimi Win64 kararlarını (VMValue `sret`, `_setjmpex`) artık hedefe göre veriyor: Windows
+  host'tan üretilen Android objesi Linux'tan üretilenle aynı ABI'de.
+- `--apk` / `--aab` Windows'ta paketleme betiklerini Git for Windows ya da MSYS2 bash'iyle
+  çalıştırıyor (`System32\bash.exe` — WSL başlatıcısı — atlanır; `TULPAR_BASH` ile seçilebilir).
+  Bash yoksa açık hata. Betikler MSYS kipini (`cygpath`) biliyor; WSL kipi değişmedi.
+- `tulpar update --android` kiti Windows'a da kuruyor (eskiden reddediyordu).
+- Android staging adımlarındaki `mkdir -p` / `cp` kabuk çağrıları `std::filesystem`'e taşındı.
+- Kapı: `tests/android_host_kapisi.sh` (`build.sh suites` + Windows CI işinde zorunlu kipte);
+  Windows CI işi APK'yı PowerShell'den üretip `apksigner verify` ile doğruluyor.
+
 ### Kaldırıldı — eski oyun hattı: tame / arcade / scene3d, raylib, TameEngine
 
 - `import "tame"` / `"arcade"` / `"scene3d"` ve bütün `tm_*` / `tm3_*` yerleşikleri (114) kaldırıldı;

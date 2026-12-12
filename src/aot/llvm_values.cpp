@@ -192,13 +192,14 @@ LLVMValueRef llvm_convert_ret_pair_to_vmvalue(LLVMBackend *backend,
 // pointer. Bu yüzden seçim derleme-zamanı #if yerine çalışma zamanında
 // yapılır: Windows'ta hep sret; diğer host'larda backend->target_web
 // işaretliyse sret (emcc'nin derlediği runtime'la eşleşir), değilse SysV.
+//
+// Android hedefi (A8, 2026-12-12): Windows host'tan da SysV — AArch64 AAPCS
+// ve x86_64 SysV 16 baytlik VMValue'yu yazmac ciftinde dondurur, NDK'nin
+// derledigi runtime da oyle bekler. Eskiden Windows host'ta kosulsuz 1
+// donuyordu; Android objesi Win64 ABI'siyle cikardi.
 int vmvalue_abi_uses_sret(const LLVMBackend *backend) {
-#if PLATFORM_WINDOWS
-  (void)backend;
-  return 1;
-#else
-  return backend->target_web;
-#endif
+  if (backend->target_web) return 1;
+  return codegen_hedef_windows(backend);
 }
 
 // VMValue -> ABI cifti ({i64,i64}). Bellek uzerinden tip donusumu: standart

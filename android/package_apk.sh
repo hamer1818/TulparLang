@@ -16,8 +16,21 @@
 # (%LOCALAPPDATA%\Temp) yürütür; Windows araçlarına `wslpath -w` ile Windows
 # yolları verilir. Saf-Linux SDK varsa TULPAR_ANDROID_SDK ile onu göster,
 # script .exe yerine düz ikilileri arar.
+#
+# Windows notu (A8, 2026-12-12): Windows'ta kurulu tulpar.exe `--apk` ile bu
+# betiği Git Bash / MSYS2 bash'iyle çağırır (aot_pipeline.cpp
+# android_paketle). O kipte (`uname -s` MINGW/MSYS/CYGWIN) yollar `cygpath -m`
+# ile (`C:/...`) verilir; SDK $ANDROID_HOME / $ANDROID_SDK_ROOT /
+# %LOCALAPPDATA%\Android\Sdk'dan, java PATH'ten ya da $JAVA_HOME'dan,
+# python TULPAR_PYTHON / python3 / python / py'den bulunur. WSL kipi
+# değişmedi. package_aab.sh aynı bloğu taşır.
 # ============================================================
 set -e
+
+# --- Ana makine kipi: msys (Windows'ta Git Bash / MSYS2) ya da unix --------
+# (unix = düz Linux/macOS ya da WSL; WSL aşağıda aapt2.exe'den anlaşılır.)
+KIP=unix
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) KIP=msys ;; esac
 
 STAGE="${1:?kullanim: package_apk.sh <out>_apk [<out>.apk]}"
 STAGE="${STAGE%/}"
@@ -30,12 +43,19 @@ fi
 
 # --- SDK / araç konumları --------------------------------------------------
 SDK="${TULPAR_ANDROID_SDK:-}"
+if [ -z "$SDK" ] && [ "$KIP" = msys ]; then
+    for c in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "${LOCALAPPDATA:+$LOCALAPPDATA/Android/Sdk}"; do
+        [ -n "$c" ] && [ -d "$(cygpath -u "$c")" ] && SDK="$c" && break
+    done
+fi
 if [ -z "$SDK" ]; then
     for c in "$HOME/Android/Sdk" /mnt/c/Users/*/AppData/Local/Android/Sdk; do
         [ -d "$c" ] && SDK="$c" && break
     done
 fi
 [ -z "$SDK" ] && { echo "HATA: Android SDK bulunamadi (TULPAR_ANDROID_SDK ayarla)."; exit 1; }
+# msys: `C:\...` biçimli değer glob'lanabilsin diye POSIX biçime.
+[ "$KIP" = msys ] && SDK="$(cygpath -u "$SDK")"
 
 # En yüksek build-tools sürümü
 BT=$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1)
@@ -55,6 +75,11 @@ JAVA=""
 KEYTOOL=""
 if command -v java >/dev/null 2>&1; then
     JAVA=java; KEYTOOL=keytool
+elif [ "$KIP" = msys ]; then
+    for j in "${JAVA_HOME:+$(cygpath -u "$JAVA_HOME")/bin}" \
+             "$(cygpath -u "${PROGRAMFILES:-C:/Program Files}")/Android/Android Studio/jbr/bin"; do
+        [ -n "$j" ] && [ -f "$j/java.exe" ] && JAVA="$j/java.exe" && KEYTOOL="$j/keytool.exe" && break
+    done
 else
     for j in "/mnt/c/Program Files/Android/Android Studio/jbr/bin" \
              "/mnt/c/Program Files/Java"/*/bin; do
@@ -63,16 +88,34 @@ else
 fi
 [ -z "$JAVA" ] && { echo "HATA: java bulunamadi (apksigner icin gerekli)."; exit 1; }
 
+# Python (zip adımı). unix: python3 (değişmedi). msys: Windows'ta `python3`
+# çoğu zaman Store takma adıdır ve hiçbir şey çalıştırmaz — denenerek seçilir.
+PY=python3
+if [ "$KIP" = msys ]; then
+    PY=""
+    for c in "${TULPAR_PYTHON:-}" python3 python py; do
+        [ -n "$c" ] && "$c" -c 'import zipfile' >/dev/null 2>&1 && PY="$c" && break
+    done
+    [ -z "$PY" ] && { echo "HATA: python bulunamadi (zip adimi icin gerekli; TULPAR_PYTHON ile gosterin)."; exit 1; }
+fi
+
 echo "SDK:         $SDK"
 echo "build-tools: $BT"
 echo "android.jar: $(basename "$(dirname "$ANDROID_JAR")")"
 echo "java:        $JAVA"
 
-# Windows .exe'lerine yol vermek için yardımcı: interop ise wslpath -w.
-winpath() { if [ -n "$EXE" ]; then wslpath -w "$1"; else echo "$1"; fi; }
+# Windows .exe'lerine yol vermek için yardımcı: interop ise wslpath -w,
+# msys'te cygpath -m (`C:/...`: Windows araçları da msys araçları da okur).
+winpath() {
+    if [ "$KIP" = msys ]; then cygpath -m "$1"
+    elif [ -n "$EXE" ]; then wslpath -w "$1"
+    else echo "$1"; fi
+}
+# Python'a yol: msys'te yerli Windows python'u POSIX yolu okuyamaz.
+pyyol() { if [ "$KIP" = msys ] && [ -n "$1" ]; then cygpath -m "$1"; else echo "$1"; fi; }
 
-# --- Çalışma dizini: interop'ta Windows temp, değilse mktemp ---------------
-if [ -n "$EXE" ]; then
+# --- Çalışma dizini: WSL interop'ta Windows temp, değilse mktemp -----------
+if [ -n "$EXE" ] && [ "$KIP" != msys ]; then
     WINTMP=$(cmd.exe /c "echo %LOCALAPPDATA%\\Temp" 2>/dev/null | tr -d '\r')
     WORK="$(wslpath -u "$WINTMP")/tulpar_apk_$$"
 else
@@ -155,7 +198,7 @@ fi
 # KULLANILMAZ — Windows aapt2'si girdi adlarını ters bölüyle yazıp
 # AAssetManager eşleşmesini bozuyor; python zipfile ile düz '/' garanti.
 echo "[2/4] lib/<abi>/*.so + assets/ ekleniyor"
-python3 - "$BASE" "$STAGE" "$DEX_OUT" <<'PY'
+"$PY" - "$(pyyol "$BASE")" "$(pyyol "$STAGE")" "$(pyyol "$DEX_OUT")" <<'PY'
 import os, sys, zipfile
 base, stage = sys.argv[1], sys.argv[2]
 dex_out = sys.argv[3] if len(sys.argv) > 3 else ""

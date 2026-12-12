@@ -43,6 +43,7 @@
 #include <csignal>    // SIGINT
 #include <sys/wait.h> // WIFSIGNALED / WTERMSIG — POSIX; MinGW'de YOK
 #endif
+#include <cctype>   // tolower (windows_bash_bul)
 #include <chrono>
 #include <filesystem>
 #include <string>
@@ -689,6 +690,105 @@ static int g_android_aab = 0;
 void aot_set_android_apk(int enable) { g_android_apk = enable ? 1 : 0; }
 void aot_set_android_aab(int enable) { g_android_aab = enable ? 1 : 0; }
 
+// PAKETLEME BETIKLERINI CALISTIRAN BASH (A8, 2026-12-12).
+//
+// package_apk.sh / package_aab.sh bash betikleri. Linux/macOS: PATH'teki
+// `bash` (değişmedi). Windows: system() cmd.exe'dir ve PATH'teki ilk
+// `bash.exe` çoğu makinede C:\Windows\System32\bash.exe — WSL başlatıcısı:
+// betiği WSL'in içinde, Windows yollarıyla koşturur ve anlamsız bir hatayla
+// düşer (ya da WSL kurulu değilse kurulum mesajı basar). O yüzden Windows'ta
+// bash AÇIKÇA aranır: TULPAR_BASH → PATH (System32 ve WindowsApps atlanır) →
+// Git for Windows → MSYS2. Bulunamazsa AÇIK hata: staging dizini hazır,
+// paketleme yapılmadı. Sessizce düşmek yok.
+#if PLATFORM_WINDOWS
+static std::string windows_bash_bul() {
+  auto var = [](const char *n) {
+    const char *v = getenv(n);
+    return std::string(v ? v : "");
+  };
+  auto dosya = [](const std::string &p) {
+    std::error_code ec;
+    return !p.empty() && std::filesystem::is_regular_file(p, ec);
+  };
+  std::string elle = var("TULPAR_BASH");
+  if (!elle.empty()) return dosya(elle) ? elle : std::string();
+  std::string path = var("PATH");
+  size_t i = 0;
+  while (i <= path.size()) {
+    size_t j = path.find(';', i);
+    if (j == std::string::npos) j = path.size();
+    std::string dir = path.substr(i, j - i);
+    i = j + 1;
+    if (dir.empty()) continue;
+    std::string kucuk = dir;
+    for (char &c : kucuk) {
+      c = (char)tolower((unsigned char)c);
+      if (c == '/') c = '\\';
+    }
+    if (kucuk.find("\\system32") != std::string::npos ||
+        kucuk.find("\\windowsapps") != std::string::npos)
+      continue;  // WSL başlatıcısı / Store takma adı
+    std::string aday = dir + "\\bash.exe";
+    if (dosya(aday)) return aday;
+  }
+  for (const char *pf : {"ProgramW6432", "ProgramFiles"}) {
+    std::string kok = var(pf);
+    if (!kok.empty() && dosya(kok + "\\Git\\bin\\bash.exe"))
+      return kok + "\\Git\\bin\\bash.exe";
+  }
+  if (dosya("C:\\msys64\\usr\\bin\\bash.exe")) return "C:\\msys64\\usr\\bin\\bash.exe";
+  return "";
+}
+#endif
+
+static int android_system(const std::string &cmd);  // asagida, NDK yardimcilariyla
+
+// Betiği koştur; dönüş betiğin çıkış kodu, bash bulunamazsa -1 (hata basıldı).
+static int android_paketle(const std::string &script, const std::string &stage,
+                           const std::string &out) {
+#if PLATFORM_WINDOWS
+  std::string bash = windows_bash_bul();
+  if (bash.empty()) {
+    fprintf(stderr,
+            tulpar::i18n::tr_en(
+                "[AOT] Hata: APK/AAB paketleme betikleri bash ister ve Windows'ta "
+                "bash.exe bulunamadi (System32\\bash.exe WSL baslaticisidir, "
+                "kullanilmaz). Git for Windows ya da MSYS2 kurun veya TULPAR_BASH "
+                "ile bash.exe'yi gosterin%s. Staging dizini hazir: %s\n",
+                "[AOT] Error: the APK/AAB packaging scripts need bash and no "
+                "bash.exe was found on Windows (System32\\bash.exe is the WSL "
+                "launcher and is not used). Install Git for Windows or MSYS2, or "
+                "point TULPAR_BASH at bash.exe%s. The staging dir is ready: %s\n"),
+            getenv("TULPAR_BASH") ? " (TULPAR_BASH yok/missing)" : "", stage.c_str());
+    return -1;
+  }
+  // MSYS2'nin usr\bin\bash.exe'si kendi PATH'ini kurmaz: betiğin ls/sort/
+  // dirname'i ancak bash'in dizini PATH'teyse bulunur. Git'in bin\bash.exe'si
+  // bir başlatıcı (PATH'i kendi kuruyor); başa eklemek ona zarar vermez.
+  AOT_PROGRESS("[AOT] bash: %s\n", bash.c_str());
+  fflush(stdout);
+  std::string eski_path = getenv("PATH") ? getenv("PATH") : "";
+  std::string bash_dizin = bash.substr(0, bash.find_last_of("\\/"));
+  _putenv(("PATH=" + bash_dizin + ";" + eski_path).c_str());  // CRT kopyalar
+  // bash'e Windows ters bölüleri yerine `C:/...` (MSYS/Cygwin ikisini de
+  // kabul eder; betik içinde `${STAGE%_apk}` gibi işlemler düz kalır).
+  auto duz = [](std::string p) {
+    for (char &c : p)
+      if (c == '\\') c = '/';
+    return p;
+  };
+  std::string cmd = "\"" + bash + "\" \"" + duz(script) + "\" \"" + duz(stage) +
+                    "\" \"" + duz(out) + "\"";
+  int rc = android_system(cmd);
+  _putenv(("PATH=" + eski_path).c_str());
+  return rc;
+#else
+  std::string cmd = "bash \"" + script + "\" \"" + stage + "\" \"" + out + "\"";
+  int rc = system(cmd.c_str());
+  return rc == -1 ? 127 : rc;  // -1 Windows'taki "bash yok" anlamina ayrildi
+#endif
+}
+
 // Paketleme betiğini bul: TULPAR_ANDROID_TOOLS ortam değişkeni (dizin), sonra
 // tulpar'ın yanı (kurulum düzeni), sonra çalışma dizini (dev-tree). `name` =
 // "package_apk.sh" ya da "package_aab.sh".
@@ -709,9 +809,13 @@ static std::string find_android_script(const char *name) {
   return ok(std::string("./android/") + name);
 }
 
-// NDK kökü. Boş dönerse çağıran hata basar. Android hedefi şimdilik yalnız
-// Linux/macOS host'tan derleniyor (Windows host'ta VMValue codegen'i sret
-// ABI'sine kayar — NDK arşivleriyle uyumsuz olur), Windows'ta boş döner.
+// NDK kökü. Boş dönerse çağıran hata basar.
+//
+// WINDOWS HOST (A8, 2026-12-12). Eskiden burada "Windows'ta boş döner"
+// yazıyordu: codegen VMValue ABI'sini HOST'a göre seçiyordu (Windows = sret)
+// ve Windows'tan üretilen Android objesi NDK arşivleriyle uyuşmazdı. Karar
+// artık hedefe göre (llvm_backend.cpp codegen_hedef_windows) ve Windows host
+// bu yolu kullanıyor: araç zinciri `prebuilt/windows-x86_64`, araçlar `.exe`.
 //
 // ARAMA android/build_runtime_android.sh ile AYNI yerlere bakmalı. Eskiden ikisi
 // de yalnız `~/Android/android-ndk-*`'a (tek başına indirilen NDK) bakıyordu;
@@ -719,16 +823,86 @@ static std::string find_android_script(const char *name) {
 // Sonuç ölçüldü: makinede çalışır bir NDK dururken hem betik hem sürücü
 // "NDK bulunamadı" diyordu. Bir kural iki yerde yazılınca ikisi de aynı
 // eksikle yaşıyor — burada tam olarak bu oldu.
+//
+// AYNI DERS host etiketinde de: `linux-x86_64` hem ndk_usable'da hem link
+// satırında AYRI ayrı yazılıydı; ilki Windows'u bilseydi bile ikincisi
+// bilmezdi. Etiket, araç uzantısı ve araç çağrısı artık YALNIZ aşağıdaki
+// yardımcılardan geliyor. Betikteki karşılığı build_runtime_android.sh
+// HOSTTAG; o betik Windows'u bilmiyor ve bilmesi gerekmiyor: Windows'taki
+// kurulum arşivleri Linux'ta üretilmiş Android kitinden alıyor.
+static const char *ndk_host_tag() {
+#if PLATFORM_MACOS
+  return "darwin-x86_64";   // arm64 Mac'te de (NDK evrensel ikili dağıtır)
+#elif PLATFORM_WINDOWS
+  return "windows-x86_64";
+#else
+  return "linux-x86_64";
+#endif
+}
+
+static std::string ndk_toolchain_bin(const std::string &ndk) {
+  return ndk + "/toolchains/llvm/prebuilt/" + ndk_host_tag() + "/bin/";
+}
+
+// NDK aracının kabuk komutundaki adı. Linux/macOS: düz yol (eskisiyle bayt
+// bayt aynı). Windows: `.exe` + tırnak (%LOCALAPPDATA% altında boşluklu
+// kullanıcı adı olabilir); komutun tamamı android_system'de bir kez daha
+// sarılır (cmd.exe /c'nin tırnak soyma kuralı, bkz. aot_run_binary_at).
+static std::string ndk_tool(const std::string &tc, const char *name) {
+#if PLATFORM_WINDOWS
+  return "\"" + tc + name + ".exe\"";
+#else
+  return tc + name;
+#endif
+}
+
+// Hedef triple'lı C++ sürücüsü. Linux/macOS: NDK'nın `<triple>-clang++`
+// sarmalayıcısı (değişmedi). Windows'ta sarmalayıcı bir `.cmd`
+// (`clang++.exe --target=<triple> %*`); cmd'nin `%*` ve tırnak kuralına
+// takılmamak için aynı şeyi doğrudan yazıyoruz.
+static std::string ndk_clangxx(const std::string &tc, const char *triple) {
+#if PLATFORM_WINDOWS
+  return ndk_tool(tc, "clang++") + " --target=" + triple;
+#else
+  return tc + triple + "-clang++";
+#endif
+}
+
 static bool ndk_usable(const std::string &dir) {
   if (dir.empty()) return false;
-  // Araç zinciri klasörü ana bilgisayara göre adlanıyor.
-#if PLATFORM_MACOS
-  const char *host = "darwin-x86_64";
+#if PLATFORM_WINDOWS
+  // UCRT _access yalnız 0/2/4/6 kabul eder; X_OK (1) geçersiz parametre.
+  std::string ar = ndk_toolchain_bin(dir) + "llvm-ar.exe";
+  return access(ar.c_str(), 0) == 0;
 #else
-  const char *host = "linux-x86_64";
-#endif
-  std::string ar = dir + "/toolchains/llvm/prebuilt/" + host + "/bin/llvm-ar";
+  std::string ar = ndk_toolchain_bin(dir) + "llvm-ar";
   return access(ar.c_str(), X_OK) == 0;
+#endif
+}
+
+// Android yolunun kabuk komutları. Windows'ta system() cmd.exe /c'dir ve
+// komut tırnakla başlıyorsa ilk ve son tırnağı soyar: bütün komut bir çift
+// tırnak daha sarılır (aot_run_binary_at ile aynı kural). POSIX'te değişmedi.
+static int android_system(const std::string &cmd) {
+#if PLATFORM_WINDOWS
+  return system(("\"" + cmd + "\"").c_str());
+#else
+  return system(cmd.c_str());
+#endif
+}
+
+// `mkdir -p` / `cp` yerine std::filesystem: Windows'ta system() cmd.exe'dir,
+// `mkdir -p a/b` orada "-p" adlı bir dizin de açar, `cp` yoktur.
+static bool android_mkdirs(const std::string &dir) {
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  return std::filesystem::is_directory(dir, ec);
+}
+
+static bool android_copy_file(const std::string &src, const std::string &dst) {
+  std::error_code ec;
+  return std::filesystem::copy_file(
+      src, dst, std::filesystem::copy_options::overwrite_existing, ec);
 }
 
 // `base` altındaki EN YENİ alt klasör (sürüm dizinleri: 27.x, 30.x ...).
@@ -760,9 +934,6 @@ static std::string newest_subdir(const std::string &base, const char *prefix) {
 }
 
 static std::string find_android_ndk() {
-#if PLATFORM_WINDOWS
-  return "";
-#else
   if (const char *env = getenv("TULPAR_ANDROID_NDK"); env && *env) {
     if (ndk_usable(env)) return env;
   }
@@ -778,12 +949,16 @@ static std::string find_android_ndk() {
     spots.push_back({h + "/Library/Android/sdk/ndk", ""}); // Android Studio (macOS)
     spots.push_back({h + "/Android", "android-ndk-"});     // tek başına indirme
   }
+#if PLATFORM_WINDOWS
+  // Android Studio (Windows) varsayılanı: %LOCALAPPDATA%\Android\Sdk\ndk\<sürüm>.
+  if (const char *lad = getenv("LOCALAPPDATA"); lad && *lad)
+    spots.push_back({std::string(lad) + "/Android/Sdk/ndk", ""});
+#endif
   for (const auto &sp : spots) {
     std::string got = newest_subdir(sp.first, sp.second);
     if (!got.empty()) return got;
   }
   return "";
-#endif
 }
 
 // android/dist/<abi> arama yolu: dev-tree, exe yanı, TULPAR_ANDROID_LIB_DIR.
@@ -1031,8 +1206,7 @@ static void write_android_resources(const std::string &stage,
   std::string color = valid_hex_color(cfg.splash_color) ? cfg.splash_color
                                                         : std::string("#10121A");
   std::string vdir = stage + "/res/values";
-  std::string mk = "mkdir -p \"" + vdir + "\"";
-  if (system(mk.c_str()) != 0) return;
+  if (!android_mkdirs(vdir)) return;
 
   // colors.xml — splash + adaptive-icon arka planı aynı renk.
   {
@@ -1064,8 +1238,7 @@ static void write_android_resources(const std::string &stage,
   // özniteliği tanımıyor, ana values/ onu taşımamalı.
   if (cfg.cutout != "default") {
     std::string v28 = stage + "/res/values-v28";
-    std::string mk28 = "mkdir -p \"" + v28 + "\"";
-    if (system(mk28.c_str()) == 0) {
+    if (android_mkdirs(v28)) {
       std::string p = v28 + "/styles.xml";
       if (FILE *f = fopen(p.c_str(), "wb")) {
         fprintf(f,
@@ -1085,12 +1258,10 @@ static void write_android_resources(const std::string &stage,
   // splash rengi. PNG'yi foreground adı (ic_fg) ile de kopyala — ic_launcher
   // API26+'da bu XML'e çözülür, foreground kendine referans veremez.
   if (cfg.has_icon) {
-    std::string cp = "cp \"" + stage + "/res/mipmap/ic_launcher.png\" \"" +
-                     stage + "/res/mipmap/ic_fg.png\" 2>/dev/null";
-    (void)!system(cp.c_str());
+    (void)android_copy_file(stage + "/res/mipmap/ic_launcher.png",
+                            stage + "/res/mipmap/ic_fg.png");
     std::string adir = stage + "/res/mipmap-anydpi-v26";
-    std::string mk2 = "mkdir -p \"" + adir + "\"";
-    if (system(mk2.c_str()) == 0) {
+    if (android_mkdirs(adir)) {
       std::string p = adir + "/ic_launcher.xml";
       if (FILE *f = fopen(p.c_str(), "wb")) {
         fprintf(f,
@@ -1128,15 +1299,30 @@ static void stage_android_assets(const std::string &stage,
   // APK'da assets/assets/top.png. Mutlak yol verilirse taban adı kullanılır
   // (göreceli referans ancak öyle eşleşebilir).
   std::string mount = dir;
+#if PLATFORM_WINDOWS
+  for (char &c : mount)
+    if (c == '\\') c = '/';
+#endif
   while (!mount.empty() && mount.back() == '/') mount.pop_back();
-  if (!mount.empty() && mount[0] == '/') {
+  // Mutlak yol: POSIX'te `/...`, Windows'ta ayrıca `C:/...` (sürücü harfi).
+  if (!mount.empty() && (mount[0] == '/' || (mount.size() > 1 && mount[1] == ':'))) {
     size_t slash = mount.find_last_of('/');
-    mount = mount.substr(slash + 1);
+    mount = slash == std::string::npos ? mount.substr(2) : mount.substr(slash + 1);
   }
-  std::string cmd = "mkdir -p \"" + stage + "/assets/" + mount +
-                    "\" && cp -a \"" + dir + "/.\" \"" + stage + "/assets/" +
-                    mount + "/\"";
-  if (system(cmd.c_str()) != 0) {
+  // `cp -a dir/. hedef/` yerine std::filesystem (Windows'ta cp yok). Bir fark:
+  // sembolik bağ hedefinin İÇERİĞİ kopyalanır — package_apk.sh zaten bağı
+  // izleyip içeriği zip'e yazıyordu, APK aynı.
+  std::string hedef = stage + "/assets/" + mount;
+  std::error_code ec;
+  bool kopyalandi = android_mkdirs(hedef);
+  if (kopyalandi) {
+    std::filesystem::copy(dir, hedef,
+                          std::filesystem::copy_options::recursive |
+                              std::filesystem::copy_options::overwrite_existing,
+                          ec);
+    kopyalandi = !ec;
+  }
+  if (!kopyalandi) {
     fprintf(stderr,
             tulpar::i18n::tr_en(
                 "[AOT] [android] assets kopyalanamadi: %s\n",
@@ -1346,8 +1532,7 @@ static AndroidAppConfig load_android_app_config_toml(const std::string &stage,
               m.android_icon.c_str());
     } else {
       std::string dir = stage + "/res/mipmap";
-      std::string mk = "mkdir -p \"" + dir + "\"";
-      if (system(mk.c_str()) != 0) { /* fopen asagida zaten hata verir */ }
+      (void)android_mkdirs(dir);  // basarisizsa fopen asagida hata verir
       std::string dst_path = dir + "/ic_launcher.png";
       FILE *dst = fopen(dst_path.c_str(), "wb");
       if (dst) {
@@ -1839,7 +2024,7 @@ AOTResult aot_compile_with_filename_debug(const char *source,
                                      "android/build_runtime_android.sh");
     }
     std::string ndk = find_android_ndk();
-    std::string tc = ndk + "/toolchains/llvm/prebuilt/linux-x86_64/bin/";
+    std::string tc = ndk_toolchain_bin(ndk);
     if (ndk.empty()) {
       fprintf(stderr, "%s\n",
               tulpar::i18n::tr_en(
@@ -1857,13 +2042,11 @@ AOTResult aot_compile_with_filename_debug(const char *source,
     }
     struct AbiSpec {
       const char *abi;
-      const char *clangxx;
       const char *triple;
     };
     const AbiSpec abis[] = {
-        {"arm64-v8a", "aarch64-linux-android34-clang++",
-         "aarch64-linux-android34"},
-        {"x86_64", "x86_64-linux-android34-clang++", "x86_64-linux-android34"},
+        {"arm64-v8a", "aarch64-linux-android34"},
+        {"x86_64", "x86_64-linux-android34"},
     };
     std::string stage = std::string(output_name) + "_apk";
     std::string extra = aot_extra_link_flags();
@@ -1877,10 +2060,7 @@ AOTResult aot_compile_with_filename_debug(const char *source,
     const uint64_t ir_ozet_once = llvm_backend_module_fingerprint(backend);
     for (const AbiSpec &a : abis) {
       std::string libdir = stage + "/lib/" + a.abi;
-      {
-        std::string mk = "mkdir -p \"" + libdir + "\"";
-        if (system(mk.c_str()) != 0) { /* emit asamasi zaten hata verir */ }
-      }
+      (void)android_mkdirs(libdir);  // basarisizsa emit asamasi hata verir
       std::string obj = stage + "/" + a.abi + ".o";
       AOT_PROGRESS("[AOT] Emitting %s object: %s\n", a.abi, obj.c_str());
       if (llvm_backend_emit_object_for_triple(backend, obj.c_str(),
@@ -1896,7 +2076,7 @@ AOTResult aot_compile_with_filename_debug(const char *source,
       //   çekilmezse Android loader aktiviteyi başlatamaz.
       // -Wl,-z,max-page-size=16384: Android 15+ 16KB sayfa imajları
       //   (emülatör dahil) 16K hizali .so ister.
-      std::string cmd = tc + a.clangxx + " -shared -static-libstdc++" +
+      std::string cmd = ndk_clangxx(tc, a.triple) + " -shared -static-libstdc++" +
                         " -u ANativeActivity_onCreate" +
                         // --no-undefined: eksik sembolü dlopen anında değil
                         // LİNK anında yakala (async stub'ları eksikse burada
@@ -1918,7 +2098,7 @@ AOTResult aot_compile_with_filename_debug(const char *source,
       int rc;
       {
         AOTPhaseTimer t("link-android");
-        rc = system(cmd.c_str());
+        rc = android_system(cmd);
       }
       if (rc != 0) {
         fprintf(stderr,
@@ -1963,11 +2143,8 @@ AOTResult aot_compile_with_filename_debug(const char *source,
           AOT_PROGRESS("[AOT] %s: strip ATLANDI (TULPAR_ANDROID_NO_STRIP), %.1f MB\n", a.abi,
                        before / 1048576.0);
         } else {
-          std::string mk = "mkdir -p \"" + symdir + "\"";
-          if (system(mk.c_str()) != 0) { /* kopyalama asagida zaten hata verir */ }
-          std::string keep = "cp \"" + so + "\" \"" + symdir + "/libtulpargame.so\"";
-          int krc = system(keep.c_str());
-          if (krc != 0) {
+          (void)android_mkdirs(symdir);  // basarisizsa kopya asagida duser
+          if (!android_copy_file(so, symdir + "/libtulpargame.so")) {
             // Sembolleri saklayamiyorsak STRIPLEMEYIZ: teshis yetenegini
             // sessizce kaybetmektense buyuk .so ile devam etmek yeglenir.
             fprintf(stderr, "%s\n",
@@ -1975,8 +2152,8 @@ AOTResult aot_compile_with_filename_debug(const char *source,
                         "[AOT] Uyari: sembol kopyasi alinamadi, strip yapilmadi (buyuk .so).",
                         "[AOT] Warning: could not save the symbol copy, so no strip (large .so)."));
           } else {
-            std::string scmd = tc + "llvm-strip --strip-unneeded \"" + so + "\" 2>&1";
-            int src2 = system(scmd.c_str());
+            std::string scmd = ndk_tool(tc, "llvm-strip") + " --strip-unneeded \"" + so + "\" 2>&1";
+            int src2 = android_system(scmd);
             long long after = file_size_bytes(so.c_str());
             if (src2 != 0 || after <= 0 || after >= before) {
               fprintf(stderr, "%s\n",
@@ -2013,6 +2190,11 @@ AOTResult aot_compile_with_filename_debug(const char *source,
     // etiket çıktı adının taban kısmı). İkon varsa staging res/'ine kopyalanır.
     const char *label = output_name;
     if (const char *slash = strrchr(output_name, '/')) label = slash + 1;
+#if PLATFORM_WINDOWS
+    // `C:\...\oyun`: ters bölü de ayraç — yoksa etiket (ve ondan türeyen paket
+    // kimliği) bütün yol olurdu.
+    if (const char *bs = strrchr(label, '\\')) label = bs + 1;
+#endif
     AndroidAppConfig app_cfg = load_android_app_config(stage, label);
     if (!app_cfg.error.empty()) {
       fprintf(stderr, "[AOT] [android] %s: %s\n",
@@ -2043,13 +2225,16 @@ AOTResult aot_compile_with_filename_debug(const char *source,
         return AOT_ERROR_LINK;
       }
       std::string aab = std::string(output_name) + ".aab";
-      std::string cmd =
-          "bash \"" + script + "\" \"" + stage + "\" \"" + aab + "\"";
       AOT_PROGRESS("[AOT] Packaging AAB: %s\n", aab.c_str());
       int rc;
       {
         AOTPhaseTimer t("package-aab");
-        rc = system(cmd.c_str());
+        rc = android_paketle(script, stage, aab);
+      }
+      if (rc == -1) {  // bash yok — sebep yukarida basildi
+        llvm_backend_destroy(backend);
+        ast_node_free(ast);
+        return AOT_ERROR_LINK;
       }
       if (rc != 0) {
         fprintf(stderr,
@@ -2086,13 +2271,16 @@ AOTResult aot_compile_with_filename_debug(const char *source,
         return AOT_ERROR_LINK;
       }
       std::string apk = std::string(output_name) + ".apk";
-      std::string cmd =
-          "bash \"" + script + "\" \"" + stage + "\" \"" + apk + "\"";
       AOT_PROGRESS("[AOT] Packaging APK: %s\n", apk.c_str());
       int rc;
       {
         AOTPhaseTimer t("package-apk");
-        rc = system(cmd.c_str());
+        rc = android_paketle(script, stage, apk);
+      }
+      if (rc == -1) {  // bash yok — sebep yukarida basildi
+        llvm_backend_destroy(backend);
+        ast_node_free(ast);
+        return AOT_ERROR_LINK;
       }
       if (rc != 0) {
         fprintf(stderr,

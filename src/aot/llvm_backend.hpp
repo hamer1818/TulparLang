@@ -269,6 +269,13 @@ typedef struct {
   // llvm_values.cpp) ve emit'te triple'ı wasm32'ye çevirir.
   int target_web;
 
+  // Hedef Android (aarch64/x86_64-linux-android). target_web gibi create'ten
+  // ÖNCE llvm_backend_set_target_android ile kurulur. Codegen'in "host
+  // Windows mu" diye verdiği her karar (VMValue sret ABI'si, _setjmpex,
+  // optimizasyon triple'ı) bu alana bakar: Windows host'tan Android'e
+  // derlerken hedef Windows DEĞİL, bionic/AAPCS (bkz. codegen_hedef_windows).
+  int target_android;
+
   // Plan 02 PR3 multi-file paket: when processing an import statement
   // from inside a multi-file bundled package, sibling imports (`import
   // "util"` from `tulpar_modules/foo/main.tpr`) need to find the
@@ -729,8 +736,13 @@ typedef struct {
 LLVMBackend *llvm_backend_create(const char *module_name);
 // Web hedefini create'ten ÖNCE kur (bkz. target_web alanının notu).
 void llvm_backend_set_target_web(int enable);
-// Android: ext struct deger gecisi reddedilir (tek IR'den iki ABI).
+// Android: create'ten ÖNCE kur (bkz. target_android alanının notu). Ayrıca
+// ext struct deger gecisi reddedilir (tek IR'den iki ABI).
 void llvm_backend_set_target_android(int enable);
+// Uretilen kod bir Windows hedefi icin mi (Win64 C ABI'si, _setjmpex)?
+// Host Windows VE hedef Android degil. Web'in Windows host'taki davranisi
+// degismedi (bkz. llvm_values.cpp vmvalue_abi_uses_sret).
+int codegen_hedef_windows(const LLVMBackend *backend);
 
 // Emit an object for an EXPLICIT target triple (Android cross-compile:
 // aarch64-linux-android34 / x86_64-linux-android34). Initializes both the
