@@ -977,6 +977,104 @@ jobs:
           python3 tests/ws_masked_client_smoke.py ./tulpar
         timeout-minutes: 8
 
+      # ANDROID HEDEFI WINDOWS HOST'TAN (A8, 2026-12-12). Kurulu tulpar.exe `--target=android`
+      # derleyemiyordu: NDK yolu `prebuilt/linux-x86_64`e sabitti ve codegen Win64 ABI
+      # kararlarini (VMValue sret, _setjmpex) HOST'a gore veriyordu. Arsivler Linux'ta
+      # uretilenler (dist-arsivleri isi; kullanicinin Android kiti de onlardan paketleniyor),
+      # NDK/SDK runner'in kendi kurulumu ($ANDROID_HOME). main push'ta dist isi kosmuyor ve
+      # bu is zaten PR koşumunu yeniden kullaniyor; yeniden kullanim duserse adimlar
+      # gorunur bicimde atlanir (asagidaki notice).
+      - name: Android dist arsivleri (paralel isten)
+        id: distw
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
+        timeout-minutes: 22
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash tools/ci_dist_bekle.sh
+
+      - name: Android dist arsivlerini indir
+        if: steps.distw.outputs.kaynak == 'paralel'
+        timeout-minutes: 5
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-arsivleri
+          path: .
+
+      - name: Android hedefi atlandi (main push)
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        timeout-minutes: 1
+        shell: bash
+        run: echo "::notice::Windows Android adimlari main push'ta kosmaz (dist-arsivleri isi yok); PR koşumu olcer."
+
+      # tests/android_host_kapisi.sh: iki ABI dogru makine icin + IR hedefin ABI'sinde (Win64
+      # sret/_setjmpex yok; pozitif kontrol: ayni programin YEREL Windows IR'i ikisini de
+      # TASIMALI) + NDK arac zinciri adi (pozitif kontrol: gercek arac zinciri `linux-x86_64`
+      # adiyla bagli sahte NDK REDDEDILMELI). ZORUNLU: atlama KIRMIZI.
+      - name: Android hedefi (Windows host — iki ABI, ABI, NDK adi)
+        if: steps.distw.outputs.kaynak == 'paralel'
+        timeout-minutes: 8
+        env:
+          TULPAR_ANDROID_HOST_ZORUNLU: '1'
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-} NDK'lar: $(ls "$(cygpath -u "${ANDROID_HOME:-C:/yok}")/ndk" 2>/dev/null | tr '\n' ' ')"
+          bash tests/android_host_kapisi.sh ./tulpar
+
+      # APK: kullanicinin Windows'taki akisi — tulpar.exe PowerShell'den, paketleme betigi
+      # Git for Windows bash'iyle (surucu System32\bash.exe'yi = WSL baslaticisini atlar).
+      # Olcer: APK olusur, apksigner dogrular, iki ABI + manifest icinde, paket kimligi
+      # cikti adindan. Pozitif kontrol: bash bulunamayinca (TULPAR_BASH yanlis) derleme ACIK
+      # hatayla DUSER ve APK olusmaz — sessiz dusus yok.
+      - name: Android APK (Windows host, PowerShell + Git Bash)
+        if: steps.distw.outputs.kaynak == 'paralel'
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          # Stop DEGIL: yerli komutun stderr'i (2>&1) Windows PowerShell'de hata kaydi olur ve Stop onu
+          # ilk satirda firlatir. Her denetim asagida acik `throw` (her zaman sonlandirir).
+          $env:TULPAR_AOT_VERBOSE = '1'
+          $env:TULPAR_AOT_NOCACHE = '1'
+          $t = Join-Path $env:RUNNER_TEMP 'apk_kontrol'
+          New-Item -ItemType Directory -Force -Path $t | Out-Null
+          Copy-Item examples\02_basics.tpr (Join-Path $t 'oyun.tpr')
+          $cikti = & .\tulpar.exe build --target=android --apk (Join-Path $t 'oyun.tpr') (Join-Path $t 'oyun') 2>&1 | ForEach-Object { "$_" }
+          $kod = $LASTEXITCODE
+          $cikti | Select-Object -Last 25 | ForEach-Object { Write-Host $_ }
+          if ($kod -ne 0) { throw "tulpar build --apk cikis $kod" }
+          $bash = $cikti | Select-String '^\[AOT\] bash: (.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value }
+          if (-not $bash) { throw "surucu hangi bash'i kullandigini yazmadi" }
+          if ($bash -match '(?i)\\system32\\') { throw "WSL baslaticisi secildi: $bash" }
+          Write-Host "paketleme bash'i: $bash"
+          $apk = Join-Path $t 'oyun.apk'
+          if (-not (Test-Path $apk)) { throw "APK yok: $apk" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = [System.IO.Compression.ZipFile]::OpenRead($apk)
+          $girdiler = @($z.Entries | ForEach-Object { $_.FullName }); $z.Dispose()
+          foreach ($g in 'AndroidManifest.xml', 'lib/arm64-v8a/libtulpargame.so', 'lib/x86_64/libtulpargame.so') {
+            if ($g -notin $girdiler) { throw "APK'da $g yok (girdiler: $($girdiler -join ', '))" }
+          }
+          $man = Get-Content (Join-Path $t 'oyun_apk\AndroidManifest.xml') -Raw
+          if ($man -notmatch 'package="dev\.tulparlang\.oyun"') { throw "paket kimligi cikti adindan turemedi: $([regex]::Match($man, 'package="[^"]*"').Value)" }
+          $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { $env:ANDROID_SDK_ROOT }
+          $bt = Get-ChildItem (Join-Path $sdk 'build-tools') -Directory | Sort-Object { [version]($_.Name -replace '[^0-9.].*$', '') } | Select-Object -Last 1
+          $java = if ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME 'bin\java.exe'))) { Join-Path $env:JAVA_HOME 'bin\java.exe' } else { 'java' }
+          $dogrula = & $java -jar (Join-Path $bt.FullName 'lib\apksigner.jar') verify --verbose $apk 2>&1 | ForEach-Object { "$_" }
+          $kv = $LASTEXITCODE
+          $dogrula | Select-Object -First 4 | ForEach-Object { Write-Host $_ }
+          if ($kv -ne 0) { throw "apksigner verify reddetti (cikis $kv)" }
+          Write-Host "APK: $((Get-Item $apk).Length) bayt, $($girdiler.Count) girdi, imza dogrulandi"
+          # POZITIF KONTROL: bash yoksa acik hata, APK yok, staging hazir.
+          $env:TULPAR_BASH = 'C:\yok\bash.exe'
+          $o2 = & .\tulpar.exe build --target=android --apk (Join-Path $t 'oyun.tpr') (Join-Path $t 'bashsiz') 2>&1 | ForEach-Object { "$_" }
+          $k2 = $LASTEXITCODE
+          Remove-Item Env:TULPAR_BASH
+          $o2 | Select-Object -Last 4 | ForEach-Object { Write-Host $_ }
+          if ($k2 -eq 0) { throw "bash yokken --apk BASARILI sayildi" }
+          if (-not ($o2 -match 'bash\.exe bulunamadi|no bash\.exe was found')) { throw "bash yokken acik hata mesaji yok" }
+          if (Test-Path (Join-Path $t 'bashsiz.apk')) { throw "bash yokken APK olustu" }
+          if (-not (Test-Path (Join-Path $t 'bashsiz_apk\lib\arm64-v8a\libtulpargame.so'))) { throw "bash yokken staging olusmadi" }
+          Write-Host "pozitif kontrol: bash yokken cikis $k2, acik hata, APK yok, staging hazir"
+
       - name: Paketle + DLL kapisi
         timeout-minutes: 10
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
@@ -1788,7 +1886,7 @@ jobs:
             - `libtulpar_runtime-linux-x64.a`
             - `libtulpar_runtime-macos-arm64.a` (old name `libtulpar_runtime-macos-universal.a`, same file) — carries OpenSSL inside, so `tulpar build` needs no Homebrew
 
-            **Android kit** (Linux / macOS host; `tulpar build --target=android` packaging scripts + `dist/<abi>` runtime archives for arm64-v8a and x86_64):
+            **Android kit** (Linux / macOS / Windows host — on Windows the `--apk`/`--aab` packaging runs under Git for Windows or MSYS2 bash; `tulpar build --target=android` packaging scripts + `dist/<abi>` runtime archives for arm64-v8a and x86_64):
             - `tulpar-android-kit.tar.gz` — installed next to the binary by `tulpar update --android` (later updates refresh it automatically). Its `android/SURUM` must equal `tulpar --version`; the Android build refuses a mismatched kit. The Android NDK is still required.
 
             **Integrity:**

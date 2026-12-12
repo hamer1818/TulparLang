@@ -2654,6 +2654,23 @@ sarkmasını göremez; onu zehir kipi (`TULPAR_ARENA_ZEHIR=1`) ya da çöp doldu
 ASan yalnız bölgedeki malloc kaplarında (bırakılan) yakalıyor (aynı kontrol, `fromJson`
 kabıyla: SEGV). Bellek testinin pozitif kontrolünü hangi aracın neyi gördüğüne göre seç.
 
+## 7ad. Host ≠ hedef — `#if PLATFORM_WINDOWS` codegen'de HEDEF kararı veriyordu (2026-12-12)
+Windows'ta kurulu `tulpar.exe` `--target=android` derleyemiyordu (tulpar-engine A8). Görünen
+sebep NDK yolunun `prebuilt/linux-x86_64`'e sabit olmasıydı — ama o yalnız ilk kapıydı. Asıl
+sınıf: kod üretimi Win64 kararlarını (VMValue `sret` dönüşü, try/catch'te 2 argümanlı
+`_setjmpex`) `#if PLATFORM_WINDOWS` ile, yani **derleyicinin çalıştığı makineye** göre
+veriyordu. Host = hedef iken bu doğru; çapraz derlemede AArch64/x86_64 bionic objesine Win64
+ABI'si girer. Belirti programa göre değişir (Linux'ta sabotajla ölçüldü): try'li programda link
+`_setjmpex` tanımsız diye düşer; try'siz programda sret uyuşmazlığı **linkten geçer** ve uygulama
+cihazda bozulur. Düzeltme: tek yüklem `codegen_hedef_windows(backend)` (host Windows **ve**
+hedef Android değil); optimizasyon da Windows host'ta Android için ELF/SysV triple'ıyla koşar.
+Kapı `tests/android_host_kapisi.sh`: `.so`'nun e_machine'i + IR'de Win64 izi yok; pozitif kontrol
+aynı programın *yerel* Windows IR'inde izler **var** (yoksa grep kör). İkinci ders: kapının ilk
+hali "android/dist arşivleri gerekir" mesajını görünce atlıyordu — sürücü o ipucunu **her**
+Android link hatasında basıyor, yani sabotajlı ikili "atlandı" dedi. Ön koşulu mesajdan değil
+dosyanın varlığından anla. Aynı sınıfın kardeşi: NDK host etiketi iki yerde (`ndk_usable` +
+link satırı) ayrı yazılıydı — artık yalnız `ndk_host_tag()`. [[Build System]]
+
 ## 8. Motor tuzakları — **ayrı depoda**
 
 Motorun C++ çekirdeğine ait tuzaklar (8a–8ap) 2026-09-20'de motorla birlikte

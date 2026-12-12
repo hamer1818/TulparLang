@@ -10,7 +10,12 @@ set -u
 cd "$(dirname "$0")/.."
 TULPAR="${1:-./tulpar}"
 [ -x "$TULPAR" ] || { echo "android kiti kapisi: $TULPAR yok — atlandi"; exit 0; }
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) echo "android kiti kapisi: Windows host Android hedefini derlemiyor — atlandi"; exit 0;; esac
+# Windows (MSYS2 / Git Bash, A8 2026-12-12): eskiden burada atlaniyordu — kit Windows'ta
+# kurulmuyordu. Artik kuruluyor; tulpar.exe yerli bir Windows ikilisi oldugu icin yollar ona
+# `C:/...` bicimiyle verilir (MSYS'in otomatik yol cevirisi virgulle ayrilmis ikinci yolu
+# cevirmez).
+yol() { printf '%s' "$1"; }
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) yol() { cygpath -m "$1"; } ;; esac
 
 T=$(mktemp -d "$PWD/.tulpar-android-kiti-XXXXXX") || exit 1
 trap 'rm -rf "$T"' EXIT
@@ -35,18 +40,18 @@ kit() {  # kit <ad> <surum> [atlanacak dosya]
 HEDEF="$T/kurulum"; mkdir -p "$HEDEF"
 
 kit bir v9.0.0
-"$TULPAR" update --test-android-kit="$T/bir.tar.gz,$HEDEF,v9.0.0" >/dev/null 2>&1 \
+"$TULPAR" update --test-android-kit="$(yol "$T/bir.tar.gz"),$(yol "$HEDEF"),v9.0.0" >/dev/null 2>&1 \
     && grep -qx 'TulparLang v9.0.0' "$HEDEF/android/SURUM" && [ -f "$HEDEF/android/dist/x86_64/libtulpar_runtime_android.a" ] \
     && gec "(1) tam kit kuruldu" || dus "(1) tam kit kurulmadi"
 
 kit iki v9.0.1
-"$TULPAR" update --test-android-kit="$T/iki.tar.gz,$HEDEF,v9.0.1" >/dev/null 2>&1 \
+"$TULPAR" update --test-android-kit="$(yol "$T/iki.tar.gz"),$(yol "$HEDEF"),v9.0.1" >/dev/null 2>&1 \
     && grep -qx 'TulparLang v9.0.1' "$HEDEF/android/SURUM" && grep -q '^iki ' "$HEDEF/android/package_apk.sh" \
     && [ -z "$(ls -A "$HEDEF" | grep -v '^android$')" ] \
     && gec "(1) yeni kit eskisinin yerine gecti, artik dizin kalmadi" || dus "(1) yenileme: $(ls -A "$HEDEF" | tr '\n' ' ')"
 
 kit eksik v9.0.2 dist/arm64-v8a/libtulpar_runtime_android.a
-if "$TULPAR" update --test-android-kit="$T/eksik.tar.gz,$HEDEF,v9.0.2" >"$T/eksik.out" 2>&1; then
+if "$TULPAR" update --test-android-kit="$(yol "$T/eksik.tar.gz"),$(yol "$HEDEF"),v9.0.2" >"$T/eksik.out" 2>&1; then
     dus "(2) eksik dosyali kit KURULDU"
 else
     grep -q 'libtulpar_runtime_android.a' "$T/eksik.out" && grep -qx 'TulparLang v9.0.1' "$HEDEF/android/SURUM" \
@@ -54,7 +59,7 @@ else
 fi
 
 kit baska v9.0.3
-if "$TULPAR" update --test-android-kit="$T/baska.tar.gz,$HEDEF,v9.0.4" >"$T/baska.out" 2>&1; then
+if "$TULPAR" update --test-android-kit="$(yol "$T/baska.tar.gz"),$(yol "$HEDEF"),v9.0.4" >"$T/baska.out" 2>&1; then
     dus "(2) baska surumlu kit KURULDU"
 else
     grep -q 'v9.0.3' "$T/baska.out" && grep -qx 'TulparLang v9.0.1' "$HEDEF/android/SURUM" \
