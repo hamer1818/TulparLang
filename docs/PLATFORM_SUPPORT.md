@@ -26,7 +26,7 @@ AOT link step calls `clang++`, so `clang` must be on
 |---|---|---|
 | native (host) | ✅ | Every CI job above. |
 | `web` (wasm32, Emscripten) | ✅ | Prebuilt `wasm/dist` runtime archive (`wasm/build_runtime_web.sh`); `tests/dist_archive_audit.py` checks its symbols. `async` runs on `emscripten_fiber_*` (K233). Runtime-only since 2026-11-30 (no raylib/tame). |
-| `android` (arm64-v8a + x86_64) | ✅ | Prebuilt `android/dist` archives (`android/build_runtime_android.sh`, NDK: runtime + NativeActivity shell `libtulpar_android_kabuk.a`); `build.sh suites` links a plain program for both ABIs when the archives exist. `async` runs on a hand-written context switch (K233). |
+| `android` (arm64-v8a + x86_64) | ✅ | Prebuilt `android/dist` archives (`android/build_runtime_android.sh`, built with the pinned base NDK 27.0.12077973 — users need **NDK r27 or newer**: runtime + NativeActivity shell `libtulpar_android_kabuk.a`); `build.sh suites` links a plain program for both ABIs when the archives exist. `async` runs on a hand-written context switch (K233). |
 
 ## Release assets
 

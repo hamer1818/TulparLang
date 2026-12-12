@@ -2671,6 +2671,21 @@ Android link hatasında basıyor, yani sabotajlı ikili "atlandı" dedi. Ön ko�
 dosyanın varlığından anla. Aynı sınıfın kardeşi: NDK host etiketi iki yerde (`ndk_usable` +
 link satırı) ayrı yazılıydı — artık yalnız `ndk_host_tag()`. [[Build System]]
 
+## 7ae. "En yeni araç zinciri" yayın derlemesi kullanıcının araç zincirine linklenmez (2026-12-12)
+Android runtime arşivleri (kullanıcının `tulpar update --android` kiti) CI'da
+`${ANDROID_NDK_LATEST_HOME}` ile derleniyordu. Koşucu NDK 30'a geçince v3.48.1/v3.49.0 kitleri clang
+21 ile çıktı ve NDK 30'un libc++'ında olup 27/28/29'da **olmayan** `std::__ndk1::__hash_memory`'yi
+istedi. `.so` linki `-static-libstdc++` ile **kullanıcının** NDK'sının libc++_static.a'sını
+kullandığı için NDK 27/29 kurulu Windows PC'de link düştü. Hiçbir kapı görmedi, çünkü her ölçüm
+(CI, geliştiricinin Linux makinesi) arşivi derleyen NDK'yla — en yenisiyle — linkliyordu: üretici ve
+tüketici aynı sürümdeyken uyumsuzluk tanım gereği görünmez ([[repeated-assumption-hides-itself]]
+sınıfı). Eski NDK'yla üretilen arşiv yeni NDK'larla linklenir, tersi linklenmez; o yüzden yayın
+derlemesi **desteklenen en eski** sürümle yapılır (taban NDK 27.0.12077973, motor kiti de öyle) ve
+kapı (`tests/android_ndk_taban.sh`) tabanla ölçer — sembol karşılaştırması + gerçek link, pozitif
+kontrol olarak NDK 30'la derlenmiş v3.49.0 kiti KIRMIZI olmalı. Kardeş kusur: kendi derlediği
+arşivleri `TULPAR_ANDROID_LIB_DIR` ile gösteren kullanıcı yine kurulu kiti aldı, çünkü değişken `-L`
+sırasında en sondaydı (ilk bulan kazanır) — "açık ezme" en önde olmalı. [[Build System]]
+
 ## 8. Motor tuzakları — **ayrı depoda**
 
 Motorun C++ çekirdeğine ait tuzaklar (8a–8ap) 2026-09-20'de motorla birlikte

@@ -423,6 +423,12 @@ jobs:
             echo "TULPAR_ANDROID_SDK=$sdk"
             echo "TULPAR_AAB_ZORUNLU=1"
           } >> "$GITHUB_ENV"
+          # tests/android_ndk_taban.sh (suites): arsivler kosucunun EN ESKI r27 NDK'siyla
+          # GERCEKTEN linklenmeli (kullanici tabani; arsivler 27.0 ile uretildi). Atlama KIRMIZI.
+          taban=$(ls -d "$sdk"/ndk/27.* 2>/dev/null | sort -V | head -1)
+          [ -n "$taban" ] || { echo "::error::kosucuda r27 NDK yok ($sdk/ndk: $(ls "$sdk/ndk" | tr '\n' ' '))"; exit 1; }
+          { echo "TULPAR_ANDROID_NDK_TABAN=$taban"; echo "TULPAR_ANDROID_NDK_TABAN_ZORUNLU=1"; } >> "$GITHUB_ENV"
+          echo "taban NDK (link kapisi): $taban"
           java -jar "$d/bundletool-all.jar" version
         timeout-minutes: 5
 
@@ -600,10 +606,18 @@ jobs:
           version: 5.0.0
           actions-cache-folder: emsdk-cache
 
+      # TABAN NDK SABIT (2026-12-12): arsivler eskiden ${ANDROID_NDK_LATEST_HOME} ile
+      # (kosucunun EN YENI NDK'si) uretiliyordu. v3.48.1/v3.49.0 kitleri boylece NDK 30
+      # (clang 21) ile cikti ve NDK 30'un libc++'inda olup 27/28/29'da olmayan
+      # std::__ndk1::__hash_memory'yi istedi — NDK 27/29 kurulu Windows PC'de link dustu.
+      # Eski NDK'yla uretilen arsiv yeni NDK'larla linklenir, tersi linklenmez.
+      - name: Taban NDK (sabit surum)
+        timeout-minutes: 8
+        run: bash tools/ci_ndk_taban.sh
+
       - name: Dist arsivleri (web + android)
         timeout-minutes: 15
         run: |
-          export TULPAR_ANDROID_NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           test -x "$TULPAR_ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar" || {
             echo "::error::NDK yok ($TULPAR_ANDROID_NDK) — android dist kapisi olcemez"; exit 1; }
           # vm.cpp src/embedded_libs.h'yi istiyor; build-linux'ta onu CMake
@@ -612,6 +626,23 @@ jobs:
           ./wasm/build_runtime_web.sh
           ./android/build_runtime_android.sh
           ls -la wasm/dist android/dist/*/
+
+      # KIT YAYINLANMADAN ONCE: arsivler taban NDK'nin libc++'iyla linklenebilir mi
+      # (tests/android_ndk_taban.sh (1) sembol + (1') yapay nesne). Bu iste tulpar yok,
+      # gercek link (2) build-linux/build-windows suites'inde ve Windows APK adiminda.
+      # POZITIF KONTROL (k): NDK 30 ile derlenmis v3.49.0 kitinin arsivleri AYNI
+      # denetimde KIRMIZI olmali — sabit etiket, indirilemezse adim kirmizi.
+      - name: Taban NDK kapisi (kit yayinlanmadan once)
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          k="$RUNNER_TEMP/kotu_kit"; mkdir -p "$k"
+          gh release download v3.49.0 -R "$GITHUB_REPOSITORY" -p tulpar-android-kit.tar.gz -D "$k"
+          tar -xzf "$k/tulpar-android-kit.tar.gz" -C "$k"
+          TULPAR_ANDROID_NDK_TABAN_ZORUNLU=1 TULPAR_ANDROID_NDK_TABAN="$TULPAR_ANDROID_NDK" \
+          TULPAR_ANDROID_NDK_TABAN_KOTU="$k/android/dist" \
+            bash tests/android_ndk_taban.sh --yalniz-sembol
 
       # Surumun Android kiti bu arsivlerden paketleniyor (release isi). Paketleyici
       # burada da kosar: kitin yapisi yayin etiketinde ILK KEZ kirilmasin.
@@ -1007,6 +1038,22 @@ jobs:
         shell: bash
         run: echo "::notice::Windows Android adimlari main push'ta kosmaz (dist-arsivleri isi yok); PR koşumu olcer."
 
+      # KULLANICI TABANI (2026-12-12): asagidaki Android adimlari kosucunun EN ESKI r27
+      # NDK'siyla linkler, en yenisiyle DEGIL. Surucu kendi basina en yeni NDK'yi secer
+      # (find_android_ndk) — o yuzden v3.49.0'in NDK 30'la derlenmis arsivleri burada
+      # gecti, NDK 27/29 kurulu gercek Windows PC'de linkte dustu.
+      - name: Android taban NDK (kosucunun r27'si)
+        if: steps.distw.outputs.kaynak == 'paralel'
+        timeout-minutes: 2
+        run: |
+          sdk="$(cygpath -u "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-C:/yok}}")"
+          echo "NDK'lar: $(ls "$sdk/ndk" 2>/dev/null | tr '\n' ' ')"
+          taban=$(ls -d "$sdk"/ndk/27.* 2>/dev/null | sort -V | head -1)
+          [ -n "$taban" ] || { echo "::error::kosucuda r27 NDK yok"; exit 1; }
+          taban="$(cygpath -m "$taban")"
+          { echo "TULPAR_ANDROID_NDK=$taban"; echo "TULPAR_ANDROID_NDK_TABAN=$taban"; } >> "$GITHUB_ENV"
+          echo "Android adimlarinin NDK'si: $taban"
+
       # tests/android_host_kapisi.sh: iki ABI dogru makine icin + IR hedefin ABI'sinde (Win64
       # sret/_setjmpex yok; pozitif kontrol: ayni programin YEREL Windows IR'i ikisini de
       # TASIMALI) + NDK arac zinciri adi (pozitif kontrol: gercek arac zinciri `linux-x86_64`
@@ -1017,8 +1064,15 @@ jobs:
         env:
           TULPAR_ANDROID_HOST_ZORUNLU: '1'
         run: |
-          echo "ANDROID_HOME=${ANDROID_HOME:-} NDK'lar: $(ls "$(cygpath -u "${ANDROID_HOME:-C:/yok}")/ndk" 2>/dev/null | tr '\n' ' ')"
           bash tests/android_host_kapisi.sh ./tulpar
+
+      # Arsivler taban NDK'nin libc++'iyla: sembol denetimi + Windows'ta GERCEK link.
+      - name: Android taban NDK kapisi (Windows host)
+        if: steps.distw.outputs.kaynak == 'paralel'
+        timeout-minutes: 6
+        env:
+          TULPAR_ANDROID_NDK_TABAN_ZORUNLU: '1'
+        run: bash tests/android_ndk_taban.sh android/dist ./tulpar
 
       # APK: kullanicinin Windows'taki akisi — tulpar.exe PowerShell'den, paketleme betigi
       # Git for Windows bash'iyle (surucu System32\bash.exe'yi = WSL baslaticisini atlar).
@@ -1890,7 +1944,7 @@ jobs:
             - `libtulpar_runtime-macos-arm64.a` (old name `libtulpar_runtime-macos-universal.a`, same file) — carries OpenSSL inside, so `tulpar build` needs no Homebrew
 
             **Android kit** (Linux / macOS / Windows host — on Windows the `--apk`/`--aab` packaging runs under Git for Windows or MSYS2 bash; `tulpar build --target=android` packaging scripts + `dist/<abi>` runtime archives for arm64-v8a and x86_64):
-            - `tulpar-android-kit.tar.gz` — installed next to the binary by `tulpar update --android` (later updates refresh it automatically). Its `android/SURUM` must equal `tulpar --version`; the Android build refuses a mismatched kit. The Android NDK is still required.
+            - `tulpar-android-kit.tar.gz` — installed next to the binary by `tulpar update --android` (later updates refresh it automatically). Its `android/SURUM` must equal `tulpar --version`; the Android build refuses a mismatched kit. The Android NDK is still required: **r27 or newer** (the kit is built with NDK 27.0.12077973).
 
             **Integrity:**
             - `SHA256SUMS.txt` — `sha256sum -b` manifest covering every asset above. `tulpar update` verifies its downloads against this file; you can also check manually with `sha256sum -c SHA256SUMS.txt`.

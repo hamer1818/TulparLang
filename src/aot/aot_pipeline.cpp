@@ -961,7 +961,11 @@ static std::string find_android_ndk() {
   return "";
 }
 
-// android/dist/<abi> arama yolu: dev-tree, exe yanı, TULPAR_ANDROID_LIB_DIR.
+// android/dist/<abi> arama yolu: TULPAR_ANDROID_LIB_DIR, exe yanı, çalışma dizini.
+// AÇIK EZME ÖNCE: -L sırası = ilk bulan kazanır. 2026-12-12'ye kadar değişken EN
+// SONDAYDI ve kurulu kit (exe yanı) her zaman onu gölgeliyordu — Windows'ta kendi
+// NDK 27 derlemesini bu değişkenle gösteren kullanıcı yine kurulu (NDK 30'la
+// derlenmiş, NDK 27'de linklenmeyen) arşivleri aldı. Gate: tests/android_ndk_taban.sh.
 static std::string build_android_link_search_dirs(const char *abi) {
   std::string out;
   auto add = [&](const std::string &dir) {
@@ -970,11 +974,11 @@ static std::string build_android_link_search_dirs(const char *abi) {
     out += dir;
     out += "\" ";
   };
+  if (const char *env = getenv("TULPAR_ANDROID_LIB_DIR"); env && *env)
+    add(std::string(env) + "/" + abi);
   std::string exe_dir = get_executable_dir();
   if (!exe_dir.empty()) add(exe_dir + "/android/dist/" + abi);
   add(std::string("./android/dist/") + abi);
-  if (const char *env = getenv("TULPAR_ANDROID_LIB_DIR"); env && *env)
-    add(std::string(env) + "/" + abi);
   return out;
 }
 

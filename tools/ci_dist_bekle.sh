@@ -25,10 +25,12 @@ ARALIK="${CI_DIST_ARALIK:-10}"
 
 if [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
   echo "main push: dist arsivleri yerinde uretiliyor (paralel is bu olayda kosmuyor)"
-  export TULPAR_ANDROID_NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
-  test -x "$TULPAR_ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar" || {
-    echo "::error::NDK yok ($TULPAR_ANDROID_NDK) — android dist kapisi olcemez"; exit 1; }
+  # Taban NDK (27.0) — en yenisi DEGIL: tools/ci_ndk_taban.sh, tests/android_ndk_taban.sh.
+  TULPAR_ANDROID_NDK="$(bash tools/ci_ndk_taban.sh | tail -1)" || exit 1
+  export TULPAR_ANDROID_NDK
   ./wasm/build_runtime_web.sh && ./android/build_runtime_android.sh || exit 1
+  TULPAR_ANDROID_NDK_TABAN_ZORUNLU=1 TULPAR_ANDROID_NDK_TABAN="$TULPAR_ANDROID_NDK" \
+    bash tests/android_ndk_taban.sh --yalniz-sembol || exit 1
   echo "kaynak=yerinde" >> "$OUT"; exit 0
 fi
 

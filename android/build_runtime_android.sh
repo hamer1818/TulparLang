@@ -16,7 +16,7 @@
 # Bunlar `tulpar build --target=android oyun.tpr` link adımında kullanılır
 # (bkz. src/aot/aot_pipeline.cpp android yolu). Ana CMake build'ine dokunmaz.
 #
-# NDK: TULPAR_ANDROID_NDK env'i, yoksa SDK içi (~/Android/Sdk/ndk/*,
+# NDK: TULPAR_ANDROID_NDK env'i, yoksa TABAN sürüm 27.0.12077973 (aşağıda, neden orada), yoksa SDK içi (~/Android/Sdk/ndk/*,
 #      $ANDROID_HOME/ndk/*) ve tek başına indirilen (~/Android/android-ndk-*)
 #      kurulumlar aranır — Android Studio ilkini kuruyor.
 # wasm/build_runtime_web.sh'nin birebir kardeşi. Notlar:
@@ -39,20 +39,53 @@ API=34
 # Studio ise NDK'yı SDK'nın içine, `<sdk>/ndk/<sürüm>` altına koyuyor. Sonuç:
 # makinede çalışır bir NDK dururken betik "bulunamadı" diyordu ve arşivler
 # tazelenmeden kalıyordu (ölçüldü — bu makinede tam olarak bu oldu).
+# TABAN NDK SABIT (2026-12-12). Arsiv, onu LINKLEYEN NDK'nin libc++'ina
+# baglaniyor (-static-libstdc++ = o NDK'nin libc++_static.a'si). Yeni NDK'nin
+# clang'i/basliklari eski NDK'nin libc++'inda OLMAYAN semboller ister: NDK 30
+# ile derlenen v3.49.0 kitinde 7 cozulmemis std::__ndk1::__hash_memory vardi;
+# bu sembol NDK 27.0/27.1/28.2'nin libc++_static.a'sinda yok, yalniz 30'da var.
+# Sonuc: NDK 27 kurulu Windows PC'de Warlords of Era linkte dustu. Eski NDK ile
+# uretilen arsiv yeni NDK'nin libc++'ina linklenir, tersi linklenmez — o yuzden
+# kit kullanicinin TABANI olan NDK ile derlenir (motor kiti de 27.0'la).
+# Taban surum: TULPAR_ANDROID_NDK_SURUM (varsayilan asagida); tam yol vermek
+# icin TULPAR_ANDROID_NDK. Taban yoksa en yeni NDK alinir ve UYARI basilir —
+# o arsivler yayinlanmamali (tests/android_ndk_taban.sh kizarir).
+NDK_TABAN="${TULPAR_ANDROID_NDK_SURUM:-27.0.12077973}"
+ARAMA_KOKLERI=("${ANDROID_HOME:-/nonexistent}/ndk" "${ANDROID_SDK_ROOT:-/nonexistent}/ndk"
+               "$HOME/Android/Sdk/ndk" "$HOME/Library/Android/sdk/ndk")
+if [ -n "${LOCALAPPDATA:-}" ]; then
+    ARAMA_KOKLERI+=("$( (cygpath -u "$LOCALAPPDATA" 2>/dev/null || echo "$LOCALAPPDATA") )/Android/Sdk/ndk")
+fi
 NDK="${TULPAR_ANDROID_NDK:-}"
 if [ -z "$NDK" ]; then
-    # `sort -V` sürüm sırası: düz `sort` 9.x'i 30.x'in üstüne koyardı.
-    NDK=$(ls -d "${ANDROID_HOME:-/nonexistent}"/ndk/*                        "${ANDROID_SDK_ROOT:-/nonexistent}"/ndk/*                        "$HOME"/Android/Sdk/ndk/*                        "$HOME"/Library/Android/sdk/ndk/*                        "$HOME"/Android/android-ndk-* 2>/dev/null | sort -V | tail -1)
+    for k in "${ARAMA_KOKLERI[@]}"; do
+        if [ -f "$k/$NDK_TABAN/source.properties" ]; then NDK="$k/$NDK_TABAN"; break; fi
+    done
 fi
+if [ -z "$NDK" ]; then
+    # `sort -V` sürüm sırası: düz `sort` 9.x'i 30.x'in üstüne koyardı.
+    NDK=$(for k in "${ARAMA_KOKLERI[@]}"; do ls -d "$k"/* 2>/dev/null; done
+          ls -d "$HOME"/Android/android-ndk-* 2>/dev/null) || true
+    NDK=$(printf '%s\n' "$NDK" | sed '/^$/d' | sort -V | tail -1)
+    if [ -n "$NDK" ]; then
+        echo "UYARI: taban NDK $NDK_TABAN bulunamadi; en yeni NDK kullaniliyor: $NDK" >&2
+        echo "UYARI: bu arsivler yalniz bu NDK ve yenileriyle linklenir; kit olarak YAYINLAMAYIN" >&2
+        echo "UYARI: (sdkmanager --install \"ndk;$NDK_TABAN\" ya da TULPAR_ANDROID_NDK_SURUM=...)" >&2
+    fi
+fi
+[ -n "$NDK" ] && NDK="$(cd "$NDK" 2>/dev/null && pwd || echo "$NDK")"
 
-# Ana bilgisayar etiketi: NDK araç zinciri klasörü platforma göre adlanıyor.
+# Ana bilgisayar etiketi: NDK araç zinciri klasörü platforma göre adlanıyor
+# (src/aot/aot_pipeline.cpp ndk_host_tag ile ayni tablo).
 HOSTTAG="linux-x86_64"
+EXE=""
 case "$(uname -s)" in
     Darwin*) HOSTTAG="darwin-x86_64" ;;
+    MINGW*|MSYS*|CYGWIN*) HOSTTAG="windows-x86_64"; EXE=".exe" ;;
 esac
 
 TC="$NDK/toolchains/llvm/prebuilt/$HOSTTAG/bin"
-if [ ! -x "$TC/llvm-ar" ]; then
+if [ ! -x "$TC/llvm-ar$EXE" ]; then
     echo "HATA: NDK bulunamadı."
     echo "  arandi: \$TULPAR_ANDROID_NDK, \$ANDROID_HOME/ndk/*,"
     echo "          \$ANDROID_SDK_ROOT/ndk/*, ~/Android/Sdk/ndk/*,"
@@ -61,16 +94,22 @@ if [ ! -x "$TC/llvm-ar" ]; then
     echo "  Android Studio kuruluysa: SDK Manager > SDK Tools > NDK"
     exit 1
 fi
-echo "NDK: $NDK (API $API)"
+echo "NDK: $NDK ($(sed -n "s/^Pkg.Revision = //p" "$NDK/source.properties" 2>/dev/null), taban $NDK_TABAN) (API $API)"
 
 ROOT=".."
 GLUE="$NDK/sources/android/native_app_glue"
 
 build_abi() {
     local abi="$1" triple="$2"
-    local CC="$TC/${triple}${API}-clang"
-    local CXX="$TC/${triple}${API}-clang++"
-    local AR="$TC/llvm-ar"
+    local -a CC=("$TC/${triple}${API}-clang")
+    local -a CXX=("$TC/${triple}${API}-clang++")
+    local AR="$TC/llvm-ar$EXE"
+    if [ -n "$EXE" ]; then
+        # Windows NDK'sinde <triple><api>-clang birer .cmd sarmalayici (bash
+        # calistiramaz); ayni seyi dogrudan clang.exe --target ile yap.
+        CC=("$TC/clang.exe" "--target=${triple}${API}")
+        CXX=("$TC/clang++.exe" "--target=${triple}${API}")
+    fi
     local OUT="dist/$abi"
     local OBJ="$OUT/obj"
     # YALNIZ KENDI CIKTILARINI SIL. Eskiden `rm -rf "$OUT"` vardi ve bu, ayni
@@ -114,12 +153,12 @@ build_abi() {
     for f in "${RUNTIME_CPP[@]}"; do
         local o="$OBJ/$(basename "${f%.*}").o"
         echo "  CXX $(basename "$f")"
-        "$CXX" $CXXFLAGS -c "$f" -o "$o"
+        "${CXX[@]}" $CXXFLAGS -c "$f" -o "$o"
     done
     echo "  CC  cJSON.c"
-    "$CC" $CFLAGS -c "$ROOT/runtime/cJSON.c" -o "$OBJ/cJSON.o"
+    "${CC[@]}" $CFLAGS -c "$ROOT/runtime/cJSON.c" -o "$OBJ/cJSON.o"
     echo "  CC  sqlite3.c"
-    "$CC" -O2 -fPIC -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=1 \
+    "${CC[@]}" -O2 -fPIC -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=1 \
         -Wno-unused-but-set-variable \
         -c "$ROOT/lib/sqlite3/sqlite3.c" -o "$OBJ/sqlite3.o"
 
@@ -133,9 +172,9 @@ build_abi() {
     # Nesneler obj/kabuk/ altinda: yukaridaki "$OBJ"/*.o yalniz ust duzeyi alir.
     echo "[2/3] NativeActivity kabugu derleniyor..."
     echo "  CC  android_native_app_glue.c"
-    "$CC" -O2 -fPIC -I"$GLUE" -c "$GLUE/android_native_app_glue.c" -o "$OBJ/kabuk/android_native_app_glue.o"
+    "${CC[@]}" -O2 -fPIC -I"$GLUE" -c "$GLUE/android_native_app_glue.c" -o "$OBJ/kabuk/android_native_app_glue.o"
     echo "  CC  android_kabuk.c"
-    "$CC" -O2 -fPIC -I"$GLUE" -c "$ROOT/runtime/android_kabuk.c" -o "$OBJ/kabuk/android_kabuk.o"
+    "${CC[@]}" -O2 -fPIC -I"$GLUE" -c "$ROOT/runtime/android_kabuk.c" -o "$OBJ/kabuk/android_kabuk.o"
     "$AR" rcs "$OUT/libtulpar_android_kabuk.a" "$OBJ"/kabuk/*.o
     echo "  -> $OUT/libtulpar_android_kabuk.a"
 }
