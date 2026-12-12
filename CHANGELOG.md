@@ -13,6 +13,23 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — Android kiti NDK 27/28/29'da linklenmiyordu
+
+- v3.48.1 ve v3.49.0'ın Android kiti (`tulpar update --android`) CI koşucusunun en yeni NDK'sıyla
+  (30.0, clang 21) derlenmişti ve yalnız NDK 30'un libc++'ında bulunan
+  `std::__ndk1::__hash_memory`'yi istiyordu: NDK 27 ya da 29 kurulu makinede (gerçek bir Windows PC,
+  Warlords of Era) `--target=android` linkte `undefined symbol` ile düşüyordu. Arşivler artık
+  **sabit taban NDK 27.0.12077973** (clang 18.0.1) ile üretiliyor; **en az NDK r27 gerekir**,
+  daha yeni her NDK (28, 29, 30) çalışır (eski NDK'yla üretilen arşiv yenilerle linklenir, tersi
+  linklenmez). Yerelde ölçüldü: NDK 27'yle üretilen arşiv 27.0 / 27.1 / 28.2 / 30.0'ın dördünde linklendi.
+- `android/build_runtime_android.sh` varsa taban sürümü seçiyor (`TULPAR_ANDROID_NDK_SURUM` ezer;
+  yoksa en yeniyi alıp görünür UYARI basar) ve MSYS2 / Git Bash'te (`windows-x86_64`) de çalışıyor.
+- `TULPAR_ANDROID_LIB_DIR` artık kurulu kitten **önce** aranıyor; eskiden en sondaydı ve kurulu kit
+  onu her zaman gölgeliyordu — kendi derlediği arşivleri gösteren kullanıcı yine kurulu olanları alıyordu.
+- Kapı: `tests/android_ndk_taban.sh` — arşivlerin libc++ sembolleri taban NDK'da var mı + gerçek link;
+  pozitif kontroller: yapay `__hash_memory` nesnesi ve v3.49.0 kiti KIRMIZI olmalı. CI'da kit
+  yayınlanmadan önce (dist işi) ve Linux/Windows işlerinde koşucunun r27 NDK'sıyla zorunlu.
+
 ### Eklendi — Android hedefi Windows host'tan (tulpar-engine A8)
 
 - Windows'ta kurulu `tulpar.exe` artık `tulpar build --target=android` derliyor: NDK araç zinciri

@@ -1086,6 +1086,14 @@ if [ "$ACTION" = "suites" ]; then
                     rm -rf "$ASMOKE"
                     exit 1
                 fi
+                # Taban NDK kapisi (2026-12-12): android/dist arsivleri taban NDK'nin (27.0)
+                # libc++'iyla linklenir mi — sembol denetimi + gercek link. Taban NDK yoksa
+                # gorunur atlar; CI TULPAR_ANDROID_NDK_TABAN ile kosucunun r27'sini verir.
+                if ! bash tests/android_ndk_taban.sh android/dist ./tulpar; then
+                    echo -e "${RED}android ndk taban kapisi basarisiz!${NC}"
+                    rm -rf "$ASMOKE"
+                    exit 1
+                fi
             else
                 rm -rf "$ASMOKE"
                 exit 1
