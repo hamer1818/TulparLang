@@ -1074,6 +1074,9 @@ jobs:
           if (Test-Path (Join-Path $t 'bashsiz.apk')) { throw "bash yokken APK olustu" }
           if (-not (Test-Path (Join-Path $t 'bashsiz_apk\lib\arm64-v8a\libtulpargame.so'))) { throw "bash yokken staging olusmadi" }
           Write-Host "pozitif kontrol: bash yokken cikis $k2, acik hata, APK yok, staging hazir"
+          # pwsh betigin cikisini SON yerli komutun $LASTEXITCODE'undan alir — o da yukaridaki BEKLENEN
+          # dusus (1). Buraya varildiysa her denetim gecti (CI kosum 48985926260: hepsi gecti, adim 1 ile kizardi).
+          exit 0
 
       - name: Paketle + DLL kapisi
         timeout-minutes: 10
