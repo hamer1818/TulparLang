@@ -741,6 +741,8 @@ static std::string windows_bash_bul() {
 }
 #endif
 
+static int android_system(const std::string &cmd);  // asagida, NDK yardimcilariyla
+
 // Betiği koştur; dönüş betiğin çıkış kodu, bash bulunamazsa -1 (hata basıldı).
 static int android_paketle(const std::string &script, const std::string &stage,
                            const std::string &out) {
