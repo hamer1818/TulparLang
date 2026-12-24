@@ -593,6 +593,28 @@ if(TULPAR_TLS_IN_RUNTIME)
         VERBATIM)
 endif()
 
+# WINDOWS: SUREC UTF-8 KONUSSUN (Tuzaklar 7af). activeCodePage manifesti (Windows 10 1903+) olmadan argv, getenv ve A-API'ler
+# sistemin ANSI sayfasindan gelir, std::filesystem ve setlocale(".UTF8") sonrasi fopen ise UTF-8 bekler: C:/Users/Cagri
+# (c-cedilla, yumusak g) altinda derleme duser. Ayni manifest iki yere girer:
+#   * tulpar.exe — dil 0x409: GCC'nin kendiliginden ekledigi varsayilan manifesti (dil 0) ezer.
+#   * libtulpar_runtime.a — dil 0: tulpar'in linkledigi HER program alir (runtime_bindings.cpp sembolune basvurur), ama
+#     programin kendi manifesti varsa ld onunkini tutar.
+if(WIN32 AND NOT MSVC)
+    enable_language(RC)
+    set(_m "${CMAKE_SOURCE_DIR}/cmake/windows/utf8.manifest")
+    file(WRITE "${CMAKE_BINARY_DIR}/tulpar_utf8.rc" "LANGUAGE 9, 1\n1 24 \"${_m}\"\n")
+    file(WRITE "${CMAKE_BINARY_DIR}/program_utf8.rc" "LANGUAGE 0, 0\n1 24 \"${_m}\"\n")
+    target_sources(tulpar PRIVATE "${CMAKE_BINARY_DIR}/tulpar_utf8.rc")
+    set_source_files_properties("${CMAKE_BINARY_DIR}/tulpar_utf8.rc" PROPERTIES OBJECT_DEPENDS "${_m}")
+    set(_mo "${CMAKE_BINARY_DIR}/program_utf8.o")
+    add_custom_command(OUTPUT "${_mo}"
+        COMMAND "${CMAKE_RC_COMPILER}" -O coff "${CMAKE_BINARY_DIR}/program_utf8.rc" "${_mo}"
+        COMMAND "${CMAKE_OBJCOPY}" --add-symbol "tulpar_utf8_manifest=.rsrc:0,global" "${_mo}"
+        DEPENDS "${_m}" VERBATIM)
+    target_sources(tulpar_runtime PRIVATE "${_mo}")
+    set_source_files_properties("${_mo}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+endif()
+
 # Windows-specific settings for runtime (apply to both MSVC and MinGW)
 if(WIN32)
     target_compile_definitions(tulpar_runtime PRIVATE PLATFORM_WINDOWS)
