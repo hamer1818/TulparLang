@@ -10,6 +10,7 @@
 #include "../ext/extensions.hpp"   // yerel eklentiler (K303): link bayraklari
 #include "aot_cache.hpp"           // derleme onbellegi (calistirma yolu)
 #include "llvm_backend.hpp"
+#include "win_ascii_yol.hpp"       // Windows: ld'ye ASCII yol
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -524,6 +525,24 @@ static const char *aot_link_driver() {
   return drv.c_str();
 #else
   return "clang++";
+#endif
+}
+
+// Link komutunu kosturur. Windows'ta ASCII disi yollar once cevrilir (win_ascii_yol.hpp).
+static int aot_link_kostur(const char *cmd) {
+#if PLATFORM_WINDOWS
+  tulpar::aot::WinAsciiYol y(cmd);
+  const int rc = y.bitir(system(y.komut()));
+  if (rc != 0 && y.basarisiz())
+    fprintf(stderr, "%s\n",
+            tulpar::i18n::tr_en(
+                "[AOT] Yol ASCII disi karakter iceriyor ve baglayici icin gecici baglanti acilamadi (ag dizini ya da "
+                "%ProgramData% yazilamiyor). Projeyi C:\\Tulpar gibi bir dizine tasiyin.",
+                "[AOT] The path has non-ASCII characters and no temporary link could be made for the linker (network "
+                "directory, or %ProgramData% is not writable). Move the project to a directory such as C:\\Tulpar."));
+  return rc;
+#else
+  return system(cmd);
 #endif
 }
 
@@ -2414,7 +2433,7 @@ AOTResult aot_compile_with_filename_debug(const char *source,
 #endif
   {
     AOTPhaseTimer t("link");
-    link_result = system(link_cmd);
+    link_result = aot_link_kostur(link_cmd);
   }
   // Bolumlu uretimin nesneleri linkten sonra siliniyor — `x.o` DAHIL: o
   // yalniz ilk bolum, tek basina linklenemez; yaniltici bir artik birakmak
@@ -2555,7 +2574,7 @@ static AOTResult aot_compile_silent(const char *source,
     return AOT_ERROR_LINK;
   }
 #endif
-  int link_result = system(link_cmd);
+  int link_result = aot_link_kostur(link_cmd);
   if (link_result != 0 && ext_used) ext_link_failure_hint(link_log.c_str());
   if (ext_used) remove(link_log.c_str());
 

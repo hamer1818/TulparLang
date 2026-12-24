@@ -2696,6 +2696,10 @@ ayarı: manifest `tulpar.exe`'de (dil 0x409, GCC'nin dil 0 varsayılanını ezer
 `runtime_bindings.cpp` sembolüne başvurur, programın kendi manifesti varsa ld onunkini tutar; bfd ve lld ile ölçüldü).
 **Sıra önemli:** GNU ld 2.41, dil 0 manifestten **sonra** başka dilde bir manifest görürse SIGSEGV ile çöküyor (önce görürse doğru
 birleştiriyor). O yüzden Windows'ta `-ltulpar_runtime`, `TULPAR_AOT_LINK_FLAGS`'ten sonra gelir.
+**İkinci süreç: `ld.exe`.** Manifestle bile gerçek Windows'ta (CI, 1252) link düştü: `ld: cannot open output file …\�agri Isik\…\ikili g.exe`.
+MSYS2'nin `ld`'si komut satırını ANSI alıyor (`ğ`→`g`), `tulpar.exe`'nin kod sayfası alt sürece geçmiyor. Çözüm
+`src/aot/win_ascii_yol.hpp`: ASCII dışı yollar bağlama süresince `%ProgramData%\tulpar-<pid>-<an>\` altındaki junction'lara çevrilir.
+Wine junction desteklemiyor (hata 50), yani bunu yalnız gerçek Windows ölçer.
 **Kapı daha ilk Linux koşusunda ikinci bir hata buldu:** bağlama satırında nesne ve çıktı yolu tırnaksızdı, yani önbelleği boşluklu
 yolda olan kullanıcı hiçbir programı derleyemiyordu. **Kural:** kapının geçici dizini `Çağrı Işık` gibi olsun — ASCII, boşluksuz
 bir `mktemp` yolu iki hata sınıfını birden gizler. `tests/turkce_yol.sh`. [[Build System]]
