@@ -10,6 +10,7 @@
 #include "../ext/extensions.hpp"   // yerel eklentiler (K303): link bayraklari
 #include "aot_cache.hpp"           // derleme onbellegi (calistirma yolu)
 #include "llvm_backend.hpp"
+#include "win_ascii_yol.hpp"       // Windows: ld'ye ASCII yol
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -185,9 +186,14 @@ struct AOTPhaseTimer {
   #define AOT_LINK_LIB_FLAGS \
       "-Wl,--export-all-symbols " \
       "-Wl,--stack,8388608 " \
-      "-static -static-libgcc -static-libstdc++ " \
-      "-ltulpar_runtime" AOT_TLS_LINK_FLAGS \
-      " -lws2_32 -lwsock32"
+      "-static -static-libgcc -static-libstdc++"
+  // Kitapliklar kullanici bayraklarindan (TULPAR_AOT_LINK_FLAGS) SONRA:
+  // libtulpar_runtime.a varsayilan bir UTF-8 manifesti tasir; programin kendi
+  // manifesti ondan sonra gelirse GNU ld COKUYOR (binutils 2.41, SIGSEGV —
+  // Tuzaklar 7af), once gelirse kullanicininki kazanir. Secenekler onde
+  // kaliyor ki kullanici `-Wl,--stack` gibi birini yine ezebilsin.
+  #define AOT_LINK_SON_KITAPLIKLAR \
+      " -ltulpar_runtime" AOT_TLS_LINK_FLAGS " -lws2_32 -lwsock32"
   #define AOT_LINK_PIE_FLAG ""
   #define AOT_EXE_SUFFIX ".exe"
   #define AOT_TMP_RUN_BASE ".tulpar_run"
@@ -444,6 +450,10 @@ static std::string build_link_search_dirs() {
   return out;
 }
 
+#ifndef AOT_LINK_SON_KITAPLIKLAR
+#define AOT_LINK_SON_KITAPLIKLAR ""  // yalniz Windows'ta ayri
+#endif
+
 // Link driver for native targets. `clang++` by default; `TULPAR_CC`
 // overrides it (e.g. `g++`, a versioned `clang++-18`, a cross or wrapper
 // driver like `ccache clang++`). Until 2026-09-27 the name was hard-coded in
@@ -515,6 +525,24 @@ static const char *aot_link_driver() {
   return drv.c_str();
 #else
   return "clang++";
+#endif
+}
+
+// Link komutunu kosturur. Windows'ta ASCII disi yollar once cevrilir (win_ascii_yol.hpp).
+static int aot_link_kostur(const char *cmd) {
+#if PLATFORM_WINDOWS
+  tulpar::aot::WinAsciiYol y(cmd);
+  const int rc = y.bitir(system(y.komut()));
+  if (rc != 0 && y.basarisiz())
+    fprintf(stderr, "%s\n",
+            tulpar::i18n::tr_en(
+                "[AOT] Yol ASCII disi karakter iceriyor ve baglayici icin gecici baglanti acilamadi (ag dizini ya da "
+                "%ProgramData% yazilamiyor). Projeyi C:\\Tulpar gibi bir dizine tasiyin.",
+                "[AOT] The path has non-ASCII characters and no temporary link could be made for the linker (network "
+                "directory, or %ProgramData% is not writable). Move the project to a directory such as C:\\Tulpar."));
+  return rc;
+#else
+  return system(cmd);
 #endif
 }
 
@@ -2377,7 +2405,7 @@ AOTResult aot_compile_with_filename_debug(const char *source,
     // stack overflow)") — 128KB güvenli.
     snprintf(
         link_cmd, sizeof(link_cmd),
-        "em++ %s -o %s.js -O2 -sASYNCIFY "
+        "em++ \"%s\" -o \"%s.js\" -O2 -sASYNCIFY "
         "-sASYNCIFY_STACK_SIZE=131072 "
         "-sALLOW_MEMORY_GROWTH -sSTACK_SIZE=2097152 "
         "%s%s -ltulpar_runtime_web%s%s 2>&1",
@@ -2386,12 +2414,12 @@ AOTResult aot_compile_with_filename_debug(const char *source,
   } else {
   snprintf(
       link_cmd, sizeof(link_cmd),
-      "%s %s%s -o %s%s %s %s%s%s%s 2>&1",
+      "%s %s%s -o \"%s%s\" %s %s%s%s%s 2>&1",
       aot_link_driver(), debug_flag,
       llvm_backend_link_nesneleri(backend, obj_filename), exe_filename, AOT_EXE_SUFFIX,
       AOT_LINK_PIE_FLAG, search_dirs.c_str(),
       ext_flags.c_str(), " " AOT_LINK_LIB_FLAGS,
-      extra_flags.c_str());
+      (extra_flags + AOT_LINK_SON_KITAPLIKLAR).c_str());
   }
 
   int link_result;
@@ -2405,7 +2433,7 @@ AOTResult aot_compile_with_filename_debug(const char *source,
 #endif
   {
     AOTPhaseTimer t("link");
-    link_result = system(link_cmd);
+    link_result = aot_link_kostur(link_cmd);
   }
   // Bolumlu uretimin nesneleri linkten sonra siliniyor — `x.o` DAHIL: o
   // yalniz ilk bolum, tek basina linklenemez; yaniltici bir artik birakmak
@@ -2530,12 +2558,12 @@ static AOTResult aot_compile_silent(const char *source,
   char link_cmd[8192];
   snprintf(
       link_cmd, sizeof(link_cmd),
-      "%s %s -o %s%s %s %s%s%s%s%s",
+      "%s %s -o \"%s%s\" %s %s%s%s%s%s",
       aot_link_driver(), llvm_backend_link_nesneleri(backend, obj_filename),
       exe_filename, AOT_EXE_SUFFIX,
       AOT_LINK_PIE_FLAG, silent_search_dirs.c_str(),
       silent_ext_flags.c_str(), " " AOT_LINK_LIB_FLAGS,
-      silent_extra_flags.c_str(), redirect.c_str());
+      (silent_extra_flags + AOT_LINK_SON_KITAPLIKLAR).c_str(), redirect.c_str());
 
 #if PLATFORM_WINDOWS && defined(__MINGW32__)
   if (!aot_windows_crt_uyumlu(aot_link_driver())) {
@@ -2546,7 +2574,7 @@ static AOTResult aot_compile_silent(const char *source,
     return AOT_ERROR_LINK;
   }
 #endif
-  int link_result = system(link_cmd);
+  int link_result = aot_link_kostur(link_cmd);
   if (link_result != 0 && ext_used) ext_link_failure_hint(link_log.c_str());
   if (ext_used) remove(link_log.c_str());
 

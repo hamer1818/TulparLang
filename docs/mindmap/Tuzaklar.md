@@ -2686,6 +2686,24 @@ kontrol olarak NDK 30'la derlenmiş v3.49.0 kiti KIRMIZI olmalı. Kardeş kusur:
 arşivleri `TULPAR_ANDROID_LIB_DIR` ile gösteren kullanıcı yine kurulu kiti aldı, çünkü değişken `-L`
 sırasında en sondaydı (ilk bulan kazanır) — "açık ezme" en önde olmalı. [[Build System]]
 
+## 7af. Tek süreçte iki kodlama: ANSI `argv`/`getenv`, UTF-8 `filesystem` (2026-12-24)
+tulpar-engine editörü F5'te `TULPAR_EXT_PATH=C:\Çağrı\…` verince `tulpar.exe` düşüyordu. libstdc++'ın Windows
+`std::filesystem`'i dar dizgiyi UTF-8 sayar, `setlocale(LC_ALL, ".UTF8")` UCRT'nin `fopen`'ını da UTF-8'e çevirir; ama `argv`,
+`getenv` ve `GetModuleFileNameA` süreç başlarken **ANSI** sayfasından gelir. ASCII yolda ikisi aynı bayttır, o yüzden hiçbir test
+görmedi. Wine'da ölçüldü (v3.49.1): 1254'te `Cannot convert character sequence`, 1252'de `extension not found: C:/�agri/…`; aynı
+ikiliye UTF-8 `activeCodePage` manifesti eklenince ikisi de bağlama adımına vardı. Düzeltme çağrı çağrı çeviri değil süreç
+ayarı: manifest `tulpar.exe`'de (dil 0x409, GCC'nin dil 0 varsayılanını ezer) ve `libtulpar_runtime.a` içinde (dil 0 —
+`runtime_bindings.cpp` sembolüne başvurur, programın kendi manifesti varsa ld onunkini tutar; bfd ve lld ile ölçüldü).
+**Sıra önemli:** GNU ld 2.41, dil 0 manifestten **sonra** başka dilde bir manifest görürse SIGSEGV ile çöküyor (önce görürse doğru
+birleştiriyor). O yüzden Windows'ta `-ltulpar_runtime`, `TULPAR_AOT_LINK_FLAGS`'ten sonra gelir.
+**İkinci süreç: `ld.exe`.** Manifestle bile gerçek Windows'ta (CI, 1252) link düştü: `ld: cannot open output file …\�agri Isik\…\ikili g.exe`.
+MSYS2'nin `ld`'si komut satırını ANSI alıyor (`ğ`→`g`), `tulpar.exe`'nin kod sayfası alt sürece geçmiyor. Çözüm
+`src/aot/win_ascii_yol.hpp`: ASCII dışı yollar bağlama süresince `%ProgramData%\tulpar-<pid>-<an>\` altındaki junction'lara çevrilir.
+Wine junction desteklemiyor (hata 50), yani bunu yalnız gerçek Windows ölçer.
+**Kapı daha ilk Linux koşusunda ikinci bir hata buldu:** bağlama satırında nesne ve çıktı yolu tırnaksızdı, yani önbelleği boşluklu
+yolda olan kullanıcı hiçbir programı derleyemiyordu. **Kural:** kapının geçici dizini `Çağrı Işık` gibi olsun — ASCII, boşluksuz
+bir `mktemp` yolu iki hata sınıfını birden gizler. `tests/turkce_yol.sh`. [[Build System]]
+
 ## 8. Motor tuzakları — **ayrı depoda**
 
 Motorun C++ çekirdeğine ait tuzaklar (8a–8ap) 2026-09-20'de motorla birlikte

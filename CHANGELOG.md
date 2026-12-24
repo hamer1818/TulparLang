@@ -13,6 +13,19 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — Türkçe karakterli ya da boşluklu kullanıcı adı
+
+- **Windows:** `C:\Users\Çağrı` altında `tulpar` derleyemiyordu (`extension not found`, `Cannot convert character
+  sequence`). `argv` ve `getenv` sistemin ANSI kod sayfasından geliyor, derleyicinin geri kalanı UTF-8 bekliyordu.
+  `tulpar.exe` artık `activeCodePage=UTF-8` manifesti taşıyor (Windows 10 1903 ve sonrası).
+- **Windows, bağlayıcı:** MSYS2'nin `ld`'si Türkçe karakterli yolu açamıyordu; `tulpar` bağlama süresince ona
+  `%ProgramData%` altında geçici, ASCII adlı bir dizin bağlantısı verir ve sonra siler.
+- **Windows, üretilen programlar:** aynı manifest `libtulpar_runtime.a` ile her programa giriyor; `args()` ve `env()`
+  Türkçe karakterleri artık doğru UTF-8 olarak veriyor. Kendi manifestini bağlayan programda onunki geçerli kalır.
+- **Bütün platformlar:** önbellek ya da çıktı yolunda boşluk varsa (`Ad Soyad`) hiçbir program bağlanamıyordu; bağlama
+  satırındaki nesne ve çıktı yolları artık tırnaklı.
+- Kapı: `tests/turkce_yol.sh` (kurulum, önbellek, proje, eklenti ve çıktı `Çağrı Işık` altında), üç platformda.
+
 ### Düzeltildi — Android kiti NDK 27/28/29'da linklenmiyordu
 
 - v3.48.1 ve v3.49.0'ın Android kiti (`tulpar update --android`) CI koşucusunun en yeni NDK'sıyla

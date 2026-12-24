@@ -20526,8 +20526,11 @@ int llvm_backend_emit_object(LLVMBackend *backend, const char *filename) {
 const char *llvm_backend_link_nesneleri(LLVMBackend *backend,
                                          const char *obj_filename) {
   auto *v = static_cast<std::vector<std::string> *>(backend->nesneler);
-  if (!v || v->empty()) return obj_filename;
   static std::string satir;
+  if (!v || v->empty()) {  // tirnak: `Ad Soyad` kullanicisinin onbellek yolunda bosluk var
+    satir = std::string("\"") + obj_filename + "\"";
+    return satir.c_str();
+  }
   satir.clear();
   for (size_t i = 0; i < v->size(); i++) {
     if (i) satir += ' ';

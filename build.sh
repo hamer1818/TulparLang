@@ -805,6 +805,9 @@ if [ "$ACTION" = "suites" ]; then
     if [ -x tests/yerel_eklenti.sh ]; then
         kapi_kuyruk "yerel eklenti kapisi basarisiz!" bash tests/yerel_eklenti.sh ./tulpar
     fi
+    # TURKCE KARAKTERLI YOL (2026-12-24): kurulum + onbellek + proje + eklenti
+    # `Çağrı Işık` altinda. `-x` korumasi YOK: sessizce atlanmasin.
+    kapi_kuyruk "Turkce karakterli yol kapisi basarisiz!" bash tests/turkce_yol.sh ./tulpar
     # `tulpar bindgen` (2026-11-26): fikstur basligindan bildirim bayt bayt,
     # uretilen bildirimle gercek cagrilar; varsa gercek zlib ve SDL3.
     if [ -x tests/bindgen.sh ]; then

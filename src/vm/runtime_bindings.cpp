@@ -6406,6 +6406,14 @@ VMValue aot_csv_emit(VMValue rowsVal) {
 static int aot_g_argc = 0;
 static char **aot_g_argv = nullptr;
 
+#if defined(TULPAR_RUNTIME_ONLY) && defined(__MINGW32__)
+// UTF-8 manifesti (cmake/windows/utf8.manifest) arsivde ayri bir nesnede; bu
+// basvuru onu her programa cektirir. Olmazsa argv ve env() sistemin ANSI
+// sayfasindan gelir, Tulpar dizgileri ise UTF-8 (Tuzaklar 7af).
+extern "C" const char tulpar_utf8_manifest[];
+extern "C" const void *const volatile tulpar_utf8_manifest_kok = tulpar_utf8_manifest;
+#endif
+
 extern "C" void aot_set_args(int argc, char **argv) {
   aot_g_argc = argc;
   aot_g_argv = argv;
