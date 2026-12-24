@@ -136,6 +136,7 @@ void arc_free_object(Obj *obj) {
   }
   
   if (!obj->arena_allocated) {
+    free(object->index);
     free(object);
 #ifdef TULPAR_DEBUG
     arc_free_count++;

@@ -735,6 +735,170 @@ static inline void region_track(Obj *o) {
   g_region_set.insert(o);
 }
 
+// ----------------------------------------------------------------------------
+// Nesne (sozluk) hash indeksi
+// ----------------------------------------------------------------------------
+// `keys`/`values` EKLEME SIRASINDA kalir (json ciktisi, keys(), values() buna
+// bagli); indeks yalniz "anahtar kacinci sirada" sorusunu O(1) yapar. Onceden
+// her okuma/yazma butun anahtarlari strcmp ile geziyordu: n anahtarli sozluk
+// kurmak O(n^2) idi (olculdu: 20k anahtar 925 ms).
+//
+// - `covered`: indekse girmis kayit sayisi. Dogrudan `keys[count++]` yapan
+//   yollar (HTTP, DB satiri...) indeksi guncellemek ZORUNDA DEGIL; arama
+//   [covered, count) kuyrugunu dogrusal tarar, sonuc yine dogrudur.
+// - Yinelenen anahtarda ILK kayit kazanir (dogrusal aramanin eski davranisi).
+// - Yuva = (hash32 << 32) | (sira + 1); 0 = bos.
+struct ObjIndex {
+  uint32_t cap;      // 2'nin kuvveti
+  int32_t covered;
+};
+static inline uint64_t *obj_index_slots(ObjIndex *ix) {
+  return reinterpret_cast<uint64_t *>(ix + 1);
+}
+static const int OBJ_INDEX_MIN = 8;   // bundan kucukse dogrusal tarama daha hizli
+
+struct ObjHashSeed {
+  uint64_t k0, k1;
+  ObjHashSeed() {
+    try {
+      std::random_device rd;
+      k0 = ((uint64_t)rd() << 32) | rd();
+      k1 = ((uint64_t)rd() << 32) | rd();
+    } catch (...) {
+      k0 = (uint64_t)time(nullptr) * 0x9E3779B97F4A7C15ULL;
+      k1 = (uint64_t)(uintptr_t)this ^ 0xD6E8FEB86659FD93ULL;
+    }
+  }
+};
+
+// SipHash-1-3, surec basina rastgele tohumla. Basit bir hash (FNV vb.) DEGIL,
+// cunku anahtarlar ag'dan gelebiliyor (JSON govdesi): tohumsuz hash'te
+// saldirgan cakisan anahtarlar secip tek istekle O(n^2) is yaptirabilir.
+static uint32_t obj_key_hash(const char *s, size_t len) {
+  static const ObjHashSeed seed;
+  uint64_t v0 = seed.k0 ^ 0x736f6d6570736575ULL;
+  uint64_t v1 = seed.k1 ^ 0x646f72616e646f6dULL;
+  uint64_t v2 = seed.k0 ^ 0x6c7967656e657261ULL;
+  uint64_t v3 = seed.k1 ^ 0x7465646279746573ULL;
+  auto rotl = [](uint64_t x, int b) { return (x << b) | (x >> (64 - b)); };
+  auto round = [&]() {
+    v0 += v1; v1 = rotl(v1, 13); v1 ^= v0; v0 = rotl(v0, 32);
+    v2 += v3; v3 = rotl(v3, 16); v3 ^= v2;
+    v0 += v3; v3 = rotl(v3, 21); v3 ^= v0;
+    v2 += v1; v1 = rotl(v1, 17); v1 ^= v2; v2 = rotl(v2, 32);
+  };
+  size_t i = 0;
+  for (; i + 8 <= len; i += 8) {
+    uint64_t m;
+    memcpy(&m, s + i, 8);
+    v3 ^= m; round(); v0 ^= m;
+  }
+  uint64_t b = 0;
+  if (len > i) memcpy(&b, s + i, len - i);
+  b ^= (uint64_t)len << 56;   // en ust bayt kuyrukta hep bos (kuyruk <= 7)
+  v3 ^= b; round(); v0 ^= b;
+  v2 ^= 0xff;
+  round(); round(); round();
+  uint64_t h = v0 ^ v1 ^ v2 ^ v3;
+  return (uint32_t)(h ^ (h >> 32));
+}
+
+// SAF OKUMA: hicbir alana yazmaz (vm_object_get'in guvenlik sozlesmesi).
+static int obj_find(const ObjObject *obj, const char *key) {
+  int start = 0;
+  if (ObjIndex *ix = obj->index) {
+    const uint64_t *slots = obj_index_slots(ix);
+    uint32_t mask = ix->cap - 1;
+    uint32_t h = obj_key_hash(key, strlen(key));
+    for (uint32_t p = h & mask; slots[p]; p = (p + 1) & mask) {
+      if ((uint32_t)(slots[p] >> 32) != h) continue;
+      int e = (int)(uint32_t)slots[p] - 1;
+      if (strcmp(obj->keys[e]->chars, key) == 0) return e;
+    }
+    start = ix->covered;
+  }
+  for (int i = start; i < obj->count; i++)
+    if (obj->keys[i] && strcmp(obj->keys[i]->chars, key) == 0) return i;
+  return -1;
+}
+
+// Indeksi `count`a yetistirir. YALNIZ yazma/kurma yollarindan cagrilir.
+static void obj_index_sync(ObjObject *obj) {
+  ObjIndex *ix = obj->index;
+  if (!ix && obj->count <= OBJ_INDEX_MIN) return;
+  if (!ix || (size_t)obj->count * 2 > ix->cap) {
+    size_t cap = 32;
+    while (cap < (size_t)obj->count * 4) cap *= 2;
+    size_t bytes = sizeof(ObjIndex) + cap * sizeof(uint64_t);
+    ObjIndex *nx = (ObjIndex *)(obj->obj.arena_allocated
+                                    ? aot_arena_alloc(bytes) : malloc(bytes));
+    if (!nx) {
+      // Bellek yok: eski indeks varsa gecerli kalir (kuyruk dogrusal taranir).
+      return;
+    }
+    memset(nx, 0, bytes);
+    nx->cap = (uint32_t)cap;
+    if (ix) {
+      // Hash'ler yuvada duruyor; dizgileri yeniden okumadan tasi.
+      const uint64_t *os = obj_index_slots(ix);
+      uint64_t *ns = obj_index_slots(nx);
+      for (uint32_t i = 0; i < ix->cap; i++) {
+        if (!os[i]) continue;
+        uint32_t p = (uint32_t)(os[i] >> 32) & (nx->cap - 1);
+        while (ns[p]) p = (p + 1) & (nx->cap - 1);
+        ns[p] = os[i];
+      }
+      nx->covered = ix->covered;
+    }
+    obj->index = nx;
+    if (ix && !obj->obj.arena_allocated) free(ix);
+    ix = nx;
+  }
+  uint64_t *slots = obj_index_slots(ix);
+  uint32_t mask = ix->cap - 1;
+  for (int e = ix->covered; e < obj->count; e++) {
+    if (!obj->keys[e]) continue;
+    const char *k = obj->keys[e]->chars;
+    uint32_t h = obj_key_hash(k, strlen(k));
+    uint32_t p = h & mask;
+    bool dup = false;
+    for (; slots[p]; p = (p + 1) & mask) {
+      if ((uint32_t)(slots[p] >> 32) == h &&
+          strcmp(obj->keys[(int)(uint32_t)slots[p] - 1]->chars, k) == 0) {
+        dup = true;   // ilk kayit kazanir
+        break;
+      }
+    }
+    if (!dup) slots[p] = ((uint64_t)h << 32) | (uint32_t)(e + 1);
+  }
+  ix->covered = obj->count;
+}
+
+// Tek karakterlik dizgiler icin degismez, surec boyu yasayan tablo. `s[i]` ve
+// `chr()` her cagrida arena'dan yeni dizgi aliyordu (olculdu: 15M karakterlik
+// tarama 950 MB). Paylasmak guvenli: ObjString::chars yerinde yazilmiyor
+// (aot_intern_string'in dayandigi ayni degismezlik).
+static ObjString *single_char_string(unsigned char c) {
+  struct Table {
+    ObjString str[256];
+    char bytes[256][2];
+    Table() {
+      memset(this, 0, sizeof(*this));
+      for (int i = 0; i < 256; i++) {
+        bytes[i][0] = (char)i;
+        str[i].obj.type = OBJ_STRING;
+        str[i].obj.arena_allocated = 0;      // kalici: bariyer kopyalamaz
+        str[i].obj.ref_count = 1 << 28;      // olumsuz
+        str[i].length = 1;
+        str[i].capacity = 2;
+        str[i].chars = bytes[i];
+      }
+    }
+  };
+  static Table table;
+  return &table.str[c];
+}
+
 // A value is "transient" if it lives only until the next arena_restore: arena
 // memory, or a malloc container tracked in the current region. Persistent
 // objects (top-level globals, aot_persist/string_pin copies) are neither.
@@ -752,6 +916,7 @@ static inline void region_free_one(Obj *o) {
     ObjObject *x = (ObjObject *)o;
     free(x->keys);
     free(x->values);
+    free(x->index);
   } else if (o->type == OBJ_ARRAY) {
     free(((ObjArray *)o)->items_);
     free(((ObjArray *)o)->idata);
@@ -1158,6 +1323,7 @@ VMValue aot_persist(VMValue v) {
     dst->obj.next = nullptr;
     dst->obj.ref_count = 1;
     dst->obj.is_moved = 0;
+    dst->index = nullptr;
     int n = src->count;
     dst->count = n;
     dst->capacity = n;
@@ -1169,6 +1335,7 @@ VMValue aot_persist(VMValue v) {
             src->keys[i] ? aot_persist_string_obj(src->keys[i]) : nullptr;
         dst->values[i] = aot_persist(src->values[i]);
       }
+      obj_index_sync(dst);
     } else {
       dst->keys = nullptr;
       dst->values = nullptr;
@@ -1906,6 +2073,15 @@ void vm_object_set(VM *vm, ObjObject *obj, char *key, VMValue value) {
   // deep-copied so it survives the per-request arena_restore.
   value = wb_persist_escape((Obj *)obj, value);
 
+  // ONCE ara: var olan anahtarin degerini guncellemek yeni anahtar dizgisi
+  // GEREKTIRMEZ. Eskiden dizgi aramadan once ayriliyor ve kalici nesnede bir de
+  // kopyalaniyordu — `global["sayac"] = i` her yazmada kalici bellek siziyordu.
+  int found = obj_find(obj, key);
+  if (found >= 0) {
+    obj->values[found] = value;
+    return;
+  }
+
   // Create string object for key
   int len = strlen(key);
   ObjString *keyObj =
@@ -1921,14 +2097,6 @@ void vm_object_set(VM *vm, ObjObject *obj, char *key, VMValue value) {
   // the hot path (transient response objects) stays free.
   if (!obj_is_transient((Obj *)obj) && obj_is_transient((Obj *)keyObj)) {
     keyObj = aot_persist_string_obj(keyObj);
-  }
-
-  // Check if key exists
-  for (int i = 0; i < obj->count; i++) {
-    if (strcmp(obj->keys[i]->chars, key) == 0) {
-      obj->values[i] = value;
-      return;
-    }
   }
 
   // Resize if needed
@@ -1955,13 +2123,14 @@ void vm_object_set(VM *vm, ObjObject *obj, char *key, VMValue value) {
   obj->keys[obj->count] = keyObj;
   obj->values[obj->count] = value;
   obj->count++;
+  obj_index_sync(obj);
 }
 
 // ⚠ GUVENLIK SOZLESMESI (FINDINGS T7 / P15, 2026-09-10): BU SAF BIR OKUMA
 // YOLUDUR. Paylasilan bir `json`, thread'ler arasinda ESZAMANLI OKUNUYOR ve
 // bunun guvenli olmasinin TEK sebebi burada hicbir yazma olmamasi —
-// `ObjObject`te tembel/onbellek alani yok, ilk erisimde kurulan bir hash
-// indeksi yok, memoizasyon yok.
+// `ObjObject`in hash indeksi (`index`) burada KURULMAZ, yalniz okunur; onu
+// yazma yollari kurar (obj_index_sync). Ilk okumada tembel kurmak yasak.
 //
 // Dizilerin karsit ornegi ogretici: `arr_items()` -> `arr_debox()` bir OKUMA
 // yolundan tetiklenip dizi basligina YAZIYOR, ve tam bu yuzden orasi kilit
@@ -1975,12 +2144,8 @@ VMValue vm_object_get(ObjObject *obj, char *key) {
   if (!obj || !key)
     return VM_INT(0);
 
-  for (int i = 0; i < obj->count; i++) {
-    if (strcmp(obj->keys[i]->chars, key) == 0) {
-      return obj->values[i];
-    }
-  }
-  return VM_INT(0); // Undefined property
+  int i = obj_find(obj, key);
+  return i >= 0 ? obj->values[i] : VM_INT(0); // Undefined property
 }
 
 // Forward declarations
@@ -2025,7 +2190,7 @@ VMValue vm_get_element(VMValue target, VMValue index) {
       int idx = (int)AS_INT(index);
       if (idx < 0 || idx >= str->length)
         return VM_OBJ(aot_allocate_string("", 0));
-      return VM_OBJ(aot_allocate_string(&str->chars[idx], 1));
+      return VM_OBJ((Obj *)single_char_string((unsigned char)str->chars[idx]));
     }
   }
   aot_runtime_error(tulpar::i18n::tr_en(
@@ -2852,6 +3017,7 @@ ObjObject *vm_allocate_object_aot_wrapper(void *vm) {
   obj->capacity = 0;
   obj->keys = nullptr;
   obj->values = nullptr;
+  obj->index = nullptr;
   region_track((Obj *)obj); // request-local literal → freed at arena_restore
   return obj;
 }
@@ -2919,6 +3085,7 @@ void vm_object_set_aot_wrapper(void *vm, ObjObject *obj, char *key,
   obj->keys[obj->count] = aot_allocate_string(key, strlen(key));
   obj->values[obj->count] = value;
   obj->count++;
+  obj_index_sync(obj);
 }
 
 void vm_object_set_aot_ptr_wrapper(void *vm, ObjObject *obj, char *key,
@@ -3543,6 +3710,7 @@ VMValue aot_object_clone(VMValue val) {
   dst->obj.next = nullptr;
   dst->obj.ref_count = 1;
   dst->obj.is_moved = 0;
+  dst->index = nullptr;
   int n = src->count;
   dst->count = n;
   dst->capacity = n;
@@ -4438,10 +4606,7 @@ VMValue aot_chr(VMValue c_val) {
   if (!IS_INT(c_val)) return VM_OBJ((Obj *)aot_allocate_string("", 0));
   int64_t c = AS_INT(c_val);
   if (c < 0 || c > 255) return VM_OBJ((Obj *)aot_allocate_string("", 0));
-  char buf[2];
-  buf[0] = (char)(unsigned char)c;
-  buf[1] = 0;
-  return VM_OBJ((Obj *)aot_allocate_string(buf, 1));
+  return VM_OBJ((Obj *)single_char_string((unsigned char)c));
 }
 
 VMValue aot_chr_ptr(VMValue *a) {
@@ -5619,6 +5784,7 @@ ObjObject *aot_http_make_obj(int initial_capacity) {
   o->obj.next = nullptr;
   o->capacity = initial_capacity > 0 ? initial_capacity : 4;
   o->count = 0;
+  o->index = nullptr;
   o->keys = (ObjString **)aot_arena_alloc(sizeof(ObjString *) * o->capacity);
   o->values = (VMValue *)aot_arena_alloc(sizeof(VMValue) * o->capacity);
   return o;
@@ -7830,6 +7996,9 @@ VMValue aot_string_contains(VMValue haystack, VMValue needle) {
       if (vm_values_equal(arr_items(arr)[i], needle)) return VM_BOOL(1);
     return VM_BOOL(0);
   }
+  // Nesnede "bu anahtar var mi". Onceden sessizce hep false donuyordu.
+  if (IS_OBJECT(haystack) && IS_STRING(needle))
+    return VM_BOOL(obj_find(AS_OBJECT(haystack), AS_STRING(needle)->chars) >= 0);
   if (!IS_STRING(haystack) || !IS_STRING(needle))
     return VM_BOOL(0);
   ObjString *h = AS_STRING(haystack);
@@ -7961,10 +8130,8 @@ VMValue aot_json_get(VMValue obj_val, VMValue key_val, VMValue def_val) {
   const char *k = AS_STRING(key_val)->chars;
   // `vm_object_get` eksik anahtarda VM_INT(0) donuyor ve bu GERCEK bir 0'dan
   // ayirt edilemiyor — bu yuzden varligi burada acikca sinamak zorundayiz.
-  for (int i = 0; i < o->count; i++)
-    if (strcmp(o->keys[i]->chars, k) == 0)
-      return o->values[i];
-  return def_val;
+  int i = obj_find(o, k);
+  return i >= 0 ? o->values[i] : def_val;
 }
 
 extern "C" VMValue aot_at_ptr(VMValue *a, VMValue *i, VMValue *d) {
@@ -8404,6 +8571,7 @@ static VMValue parse_json_object(const char **p, const char *end) {
   obj->obj.next = nullptr;
   obj->capacity = 8;
   obj->count = 0;
+  obj->index = nullptr;
   obj->keys =
       (ObjString **)aot_arena_alloc(sizeof(ObjString *) * obj->capacity);
   obj->values = (VMValue *)aot_arena_alloc(sizeof(VMValue) * obj->capacity);
@@ -8936,6 +9104,7 @@ VMValue aot_db_query(VMValue dbVal, VMValue sqlVal) {
     row->obj.next = nullptr;
     row->capacity = col_count;
     row->count = 0;
+    row->index = nullptr;
     row->keys = (ObjString **)aot_arena_alloc(sizeof(ObjString *) * col_count);
     row->values = (VMValue *)aot_arena_alloc(sizeof(VMValue) * col_count);
 
@@ -9107,6 +9276,7 @@ VMValue aot_db_query_params(VMValue dbVal, VMValue sqlVal, VMValue paramsVal) {
     row->obj.next = nullptr;
     row->capacity = col_count;
     row->count = 0;
+    row->index = nullptr;
     row->keys = (ObjString **)aot_arena_alloc(sizeof(ObjString *) * col_count);
     row->values = (VMValue *)aot_arena_alloc(sizeof(VMValue) * col_count);
     for (int i = 0; i < col_count; i++) {

@@ -3885,6 +3885,12 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
         result.boxed = LLVMBuildLoad2(backend->builder, backend->vm_value_type,
                                       val_ptr, node->name);
         result.value = result.boxed;
+      } else {
+        // Yerel/global degil: ya fonksiyon adi (deger olarak) ya da
+        // TANIMSIZ. Karari kutulu yol veriyor — o hata raporluyor. Burada
+        // bos sonuc donmek `5 + yok` ifadesini sessizce 0 yapiyordu.
+        result.boxed = codegen_expression(backend, node);
+        result.value = result.boxed;
       }
     }
     return result;
@@ -3936,11 +3942,18 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
       // Check if it's a native function (returns i64 directly)
       if (ret_type == backend->int_type) {
         // Build arguments - convert to i64
-        int arg_count = node->argument_count;
+        // Eksik argumanlar 0 ile doldurulur (kutulu ABI ile AYNI sozlesme,
+        // tests/defaultargs.test.tpr). Doldurmadan cagri imzadan az arguman
+        // tasiyordu ve callee yazmactaki COPU okuyordu.
+        int given = node->argument_count;
+        int declared = (int)LLVMCountParams(func);
+        int arg_count = given > declared ? given : declared;
         LLVMValueRef *args = nullptr;
         if (arg_count > 0) {
           args = static_cast<LLVMValueRef*>(malloc(sizeof(LLVMValueRef) * arg_count));
-          for (int i = 0; i < arg_count; i++) {
+          for (int i = given; i < arg_count; i++)
+            args[i] = LLVMConstInt(backend->int_type, 0, 0);
+          for (int i = 0; i < given; i++) {
             TypedValue arg = codegen_typed_expr(backend, node->arguments[i]);
             // Native ABI parametreleri i64; float arguman DONUSTURULEREK
             // geciyor (eskiden double'in bit deseni gidiyordu).
@@ -5590,11 +5603,16 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
 
     {
       char msg[256];
-      snprintf(msg, sizeof(msg), "'%s' değişkeni tanımlanmamış", node->name);
+      snprintf(msg, sizeof(msg),
+               tulpar::i18n::tr_en("'%s' değişkeni tanımlanmamış",
+                                   "variable '%s' is not defined"),
+               node->name);
       report_codegen_error_with_suggestion(
           backend, node->line, "hata", msg, node->name,
-          "değişken adını yanlış yazmış olabilirsiniz veya henüz "
-          "tanımlamadınız");
+          tulpar::i18n::tr_en(
+              "değişken adını yanlış yazmış olabilirsiniz veya henüz "
+              "tanımlamadınız",
+              "the name may be misspelled, or not declared yet"));
     }
     // `had_error` is now set, so the driver aborts after codegen. Return a
     // safe placeholder VMValue rather than nullptr so consumers that don't
@@ -7966,11 +7984,16 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
         LLVMTypeRef ret_type = LLVMGetReturnType(user_func_type);
         if (ret_type == backend->int_type) {
           // --- NATIVE ABI: i64 func(i64, i64, ...) ---
-          int arg_count = node->argument_count;
+          // Eksik argumanlar 0 (bkz. codegen_typed_expr'deki ikizi).
+          int given = node->argument_count;
+          int declared = (int)LLVMCountParams(func);
+          int arg_count = given > declared ? given : declared;
           LLVMValueRef *args = nullptr;
           if (arg_count > 0) {
             args = static_cast<LLVMValueRef*>(malloc(sizeof(LLVMValueRef) * arg_count));
-            for (int i = 0; i < arg_count; i++) {
+            for (int i = given; i < arg_count; i++)
+              args[i] = LLVMConstInt(backend->int_type, 0, 0);
+            for (int i = 0; i < given; i++) {
               LLVMValueRef val =
                   codegen_expression(backend, node->arguments[i]);
               // VMValue -> i64. Duz ExtractValue FLOAT argumanda double'in
@@ -10621,8 +10644,10 @@ static int native_codegen_supports_stmt(ASTNode_C *stmt) {
     // boxed function path whenever we see a subscript-assign so the
     // function gets the regular VMValue ABI, where the lhs has the
     // right shape. Plain `x = expr` keeps working.
-    if (stmt->name) return 1;
-    if (stmt->left && stmt->left->type == AST_ARRAY_ACCESS) return 0;
+    //
+    // Hedef ONCE sinanir: `name` karmasik hedefte null degil BOS DIZGI ("")
+    // geliyor, yani once ona bakmak her `m[k] = v`yi native yola sokuyordu.
+    if (stmt->left && stmt->left->type != AST_IDENTIFIER) return 0;
     return 1;
   case AST_VARIABLE_DECL:
     if (expr_has_subscript(stmt->right)) return 0;
@@ -10722,7 +10747,7 @@ static LLVMValueRef native_loop_int_value(LLVMBackend *backend, TypedValue v,
                                           int have_default) {
   if (v.type == INFERRED_INT || v.type == INFERRED_BOOL) return v.value;
   if (v.boxed)
-    return LLVMBuildExtractValue(backend->builder, v.boxed, 2, "loop_int");
+    return typed_to_int_payload(backend, v);
   return have_default ? LLVMConstInt(backend->int_type, 0, 0) : nullptr;
 }
 
@@ -10749,7 +10774,59 @@ static LLVMValueRef native_loop_int_value(LLVMBackend *backend, TypedValue v,
 // sarti gevsettiginde dusecek — ve hata "thread_create bozuk" diye
 // raporlanacak, kimse donus tipini dusunmeyecek. Gevsetiyorsan once
 // `tw_` sarmalayicisina void dali ekle.
+//
+// Govdedeki her duz atamanin hedefi native bir i64 yuvasi mi? Hedef ya
+// parametre/yerel ya da native int global olmali. Aksi halde (json/float
+// global) native uretici `get_local_native`den null alip atamayi SESSIZCE
+// dusuruyordu: `float g; func f(int i): int { g = i; return 0; }` g'yi hic
+// yazmiyordu.
+static bool native_name_declared(ASTNode_C *n, const char *name) {
+  if (!n) return false;
+  if (n->type == AST_VARIABLE_DECL) return n->name && !strcmp(n->name, name);
+  if (n->type == AST_FOR)
+    return native_name_declared(n->init, name) ||
+           native_name_declared(n->body, name);
+  if (n->type == AST_WHILE) return native_name_declared(n->body, name);
+  if (n->type == AST_BLOCK && n->statements)
+    for (int i = 0; i < n->statement_count; i++)
+      if (native_name_declared(n->statements[i], name)) return true;
+  return false;
+}
+
+static bool native_assign_targets_ok(LLVMBackend *backend, ASTNode_C *fn,
+                                     ASTNode_C *n) {
+  if (!n) return true;
+  if (n->type == AST_ASSIGNMENT) {
+    const char *t = n->left ? n->left->name : n->name;
+    if (!t) return false;
+    for (int i = 0; i < fn->param_count; i++)
+      if (fn->parameters[i]->name && !strcmp(fn->parameters[i]->name, t))
+        return true;
+    if (native_name_declared(fn->body, t)) return true;
+    return get_local_type(backend, t) == INFERRED_INT &&
+           get_local_native(backend, t) != nullptr;
+  }
+  if (n->type == AST_FOR)
+    return native_assign_targets_ok(backend, fn, n->increment) &&
+           native_assign_targets_ok(backend, fn, n->body);
+  if (n->type == AST_WHILE) return native_assign_targets_ok(backend, fn, n->body);
+  if (n->type == AST_BLOCK && n->statements)
+    for (int i = 0; i < n->statement_count; i++)
+      if (!native_assign_targets_ok(backend, fn, n->statements[i])) return false;
+  return true;
+}
+
 static bool native_abi_eligible(LLVMBackend *backend, ASTNode_C *node) {
+  // Imza bir kez yaratildiysa karar ONDAN okunur. Asagidaki global sinavi o an
+  // kayitli global'lere bakiyor ve ic ice import'lar iki gecis arasinda yeni
+  // global kaydedebiliyor; yeniden hesaplamak govdeyi imzadan ayirabilirdi.
+  if (node && node->name) {
+    for (int i = 0; i < backend->function_count; i++)
+      if (backend->functions[i].name && backend->functions[i].type &&
+          strcmp(backend->functions[i].name, node->name) == 0)
+        return LLVMGetReturnType(backend->functions[i].type) ==
+               backend->int_type;
+  }
   if (!node || node->type != AST_FUNCTION_DECL || !node->name) return false;
   // async fonksiyonlar ZORUNLU olarak kutulu `t_<ad>` ABI'sini kullanir:
   // coroutine motoru (runtime/tulpar_async.cpp call_user_fn) onlari tam o
@@ -10770,7 +10847,8 @@ static bool native_abi_eligible(LLVMBackend *backend, ASTNode_C *node) {
   // alt kumesini uretebiliyor. Govde bunun disina cikiyorsa (json/dizgi yerel
   // degiskeni, tek basina cagri, throw, ...) kutulu VMValue yoluna dusulur —
   // yoksa o deyimler SESSIZCE dusurulur ya da yanlis derlenir.
-  return native_codegen_supports_body(node->body) != 0;
+  return native_codegen_supports_body(node->body) != 0 &&
+         native_assign_targets_ok(backend, node, node->body);
 }
 
 // ===========================================================================
@@ -11123,10 +11201,9 @@ void codegen_native_func_def(LLVMBackend *backend, ASTNode_C *node) {
         if (ret.type == INFERRED_INT || ret.type == INFERRED_BOOL) {
           LLVMBuildRet(backend->builder, ret.value);
         } else {
-          // Extract int from boxed value
-          LLVMValueRef boxed = box_typed_value(backend, ret);
-          LLVMValueRef int_val =
-              LLVMBuildExtractValue(backend->builder, boxed, 2, "ret_int");
+          // Ham ExtractValue DEGIL: kutuda float varsa double'in bit deseni
+          // donuyordu (`float g = 2.5; func f(): int { return g; }`).
+          LLVMValueRef int_val = typed_to_int_payload(backend, ret);
           LLVMBuildRet(backend->builder, int_val);
         }
       } else if (stmt->type == AST_IF) {
@@ -11164,9 +11241,7 @@ void codegen_native_func_def(LLVMBackend *backend, ASTNode_C *node) {
             if (ret.type == INFERRED_INT || ret.type == INFERRED_BOOL) {
               LLVMBuildRet(backend->builder, ret.value);
             } else {
-              LLVMValueRef boxed = box_typed_value(backend, ret);
-              LLVMValueRef int_val =
-                  LLVMBuildExtractValue(backend->builder, boxed, 2, "ret_int");
+              LLVMValueRef int_val = typed_to_int_payload(backend, ret);
               LLVMBuildRet(backend->builder, int_val);
             }
           } else if (stmt->then_branch->type == AST_BLOCK &&
@@ -11179,9 +11254,7 @@ void codegen_native_func_def(LLVMBackend *backend, ASTNode_C *node) {
                 if (ret.type == INFERRED_INT || ret.type == INFERRED_BOOL) {
                   LLVMBuildRet(backend->builder, ret.value);
                 } else {
-                  LLVMValueRef boxed = box_typed_value(backend, ret);
-                  LLVMValueRef int_val = LLVMBuildExtractValue(
-                      backend->builder, boxed, 2, "ret_int");
+                  LLVMValueRef int_val = typed_to_int_payload(backend, ret);
                   LLVMBuildRet(backend->builder, int_val);
                 }
                 break;
@@ -11211,8 +11284,7 @@ void codegen_native_func_def(LLVMBackend *backend, ASTNode_C *node) {
           if (init.type == INFERRED_INT || init.type == INFERRED_BOOL) {
             LLVMBuildStore(backend->builder, init.value, alloca);
           } else if (init.boxed) {
-            LLVMValueRef int_val = LLVMBuildExtractValue(
-                backend->builder, init.boxed, 2, "init_int");
+            LLVMValueRef int_val = typed_to_int_payload(backend, init);
             LLVMBuildStore(backend->builder, int_val, alloca);
           } else {
             LLVMBuildStore(backend->builder,
@@ -11235,8 +11307,7 @@ void codegen_native_func_def(LLVMBackend *backend, ASTNode_C *node) {
           if (val.type == INFERRED_INT || val.type == INFERRED_BOOL) {
             LLVMBuildStore(backend->builder, val.value, var_ptr);
           } else if (val.boxed) {
-            LLVMValueRef int_val = LLVMBuildExtractValue(
-                backend->builder, val.boxed, 2, "assign_int");
+            LLVMValueRef int_val = typed_to_int_payload(backend, val);
             LLVMBuildStore(backend->builder, int_val, var_ptr);
           }
         }
@@ -11318,12 +11389,10 @@ void codegen_native_func_def(LLVMBackend *backend, ASTNode_C *node) {
                 backend->builder, backend->int_type, stmt->init->name);
             if (stmt->init->right) {
               TypedValue init = codegen_typed_expr(backend, stmt->init->right);
-              if (init.type == INFERRED_INT) {
-                LLVMBuildStore(backend->builder, init.value, alloca);
-              } else {
-                LLVMBuildStore(backend->builder,
-                               LLVMConstInt(backend->int_type, 0, 0), alloca);
-              }
+              // Statik int degilse (`for (int i = mod(n, 5); ...)`) sessizce 0
+              // yazma: kutuyu ac.
+              LLVMBuildStore(backend->builder,
+                             typed_to_int_payload(backend, init), alloca);
             } else {
               LLVMBuildStore(backend->builder,
                              LLVMConstInt(backend->int_type, 0, 0), alloca);
@@ -11499,9 +11568,9 @@ void codegen_native_func_def(LLVMBackend *backend, ASTNode_C *node) {
             if (var_ptr) {
               TypedValue val =
                   codegen_typed_expr(backend, stmt->increment->right);
-              if (val.type == INFERRED_INT || val.type == INFERRED_BOOL) {
-                LLVMBuildStore(backend->builder, val.value, var_ptr);
-              }
+              // Kutulu sonuc da yazilir; yoksa sayac hic ilerlemez.
+              LLVMBuildStore(backend->builder,
+                             typed_to_int_payload(backend, val), var_ptr);
             }
           }
         }

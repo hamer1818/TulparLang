@@ -271,6 +271,11 @@ typedef struct {
   int capacity;
   ObjString **keys;
   VMValue *values;
+  // Anahtar -> sira hash indeksi; NULL = yok (kucuk nesne), dogrusal aranir.
+  // YALNIZ yazma yollari kurar/buyutur (runtime_bindings.cpp, obj_index_sync);
+  // okuma yolu ona hic yazmaz. Yeni bir ObjObject ayiran her yer bunu NULL
+  // yapmak ZORUNDA: arena bellegi sifirlanmis gelmiyor.
+  struct ObjIndex *index;
 } ObjObject;
 
 // Promise Object — the value an async function produces and `await` consumes.

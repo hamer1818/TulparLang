@@ -35,6 +35,29 @@ Bu turda beş kırıcı değişiklik indi. Projenin SemVer politikası gereği
   *"her zaman doğru"* uyarısı alıyor (eski "boolean ya da integer olmalı"
   cümlesi yanlıştı — o şekiller izinli ve tanımlı).
 
+### Performance — sözlükler (`json` nesneleri) hash indeksli
+
+- **Anahtar arama O(n) → O(1).** Her okuma/yazma bütün anahtarları `strcmp`
+  ile geziyordu. 8'den fazla anahtarı olan nesne artık hash indeksi taşıyor;
+  ekleme sırası ve json çıktısı aynı. Ölçüldü (LLVM 18, önce → sonra):
+  20k anahtar 1965 → 13 ms, 200k kelime sayma 3898 → 35 ms.
+- **Var olan anahtara yazmak bellek sızdırmıyor.** `global["sayac"] = i` her
+  yazmada kalıcı bir anahtar kopyası bırakıyordu (5M yazma: 690 MB → taban).
+- **`s[i]` ve `chr()` artık ayırma yapmıyor** (tek karakterlik dizgiler ortak).
+
+### Fixed — sessiz yanlış sonuçlar
+
+- `int a = 5 + yok;` hata vermeden `0` üretiyordu; tanımsız ad artık ifade
+  içinde de **derleme hatası**. Yazım hatası içeren ve "çalışan" kod artık
+  derlenmez.
+- Tümü-`int` fonksiyona eksik argüman vermek çöp okutuyordu; belgelenen
+  sözleşmeye uyup `0` ile dolduruluyor.
+- Tümü-`int` fonksiyonda: `g["k"] = i` derleyiciyi çökertiyordu; global
+  `json`/`float`'a atama hiç yapılmıyordu; `float` global okumak double'ın bit
+  desenini veriyordu; statik int olmayan `for` başlangıcı 0 sayılıyor, artımı
+  ise düşüyordu.
+- `contains(nesne, "anahtar")` hep `false` dönüyordu; artık anahtarı arıyor.
+
 ### Yeni — natif Windows geri geldi (yerel; CI'a henüz dönülmedi)
 
 3.13.0'da bırakılan natif Windows hedefi **çalışır durumda geri geldi**. O

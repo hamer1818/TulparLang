@@ -1,0 +1,161 @@
+// Nesne (sozluk) hash indeksi, tek karakterlik dizgi tablosu ve ayni turda
+// duzeltilen sessiz yanlis sonuclar. Kucuk nesneler (<= 8 anahtar) dogrusal
+// taranir, buyukler indekslenir: esik iki yandan da sinaniyor.
+
+import "test";
+
+json g = {"sayac": 0};
+int[] garr = [1, 2, 3];
+int gint = 0;
+json gj = {"a": 1};
+float gf = 1.5;
+
+func buyuk_sozluk() {
+    json m = {};
+    for (int i = 0; i < 5000; i++) { m["k" + toString(i)] = i; }
+    int hata = 0;
+    for (int i = 0; i < 5000; i++) { if (m["k" + toString(i)] != i) { hata = hata + 1; } }
+    assert_eq_int(hata, 0);
+    assert_eq_int(len(m), 5000);
+    // guncelleme yeni kayit eklemez
+    for (int i = 0; i < 5000; i++) { m["k" + toString(i)] = i * 2; }
+    assert_eq_int(len(m), 5000);
+    assert_eq_int(m["k4999"], 9998);
+    assert_eq_int(json_get(m, "yok", -7), -7);
+    assert_eq_int(json_get(m, "k10", -7), 20);
+}
+
+func esik_ve_sira() {
+    for (int n = 6; n < 40; n++) {
+        json m = {};
+        for (int i = 0; i < n; i++) { m["a" + toString(i)] = i; }
+        var ks = keys(m);
+        assert_eq_int(len(ks), n);
+        for (int i = 0; i < n; i++) {
+            assert_eq_str(ks[i], "a" + toString(i));
+            assert_eq_int(m["a" + toString(i)], i);
+        }
+    }
+}
+
+func buyuk_literal() {
+    json m = {"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6, "g": 7, "h": 8,
+              "i": 9, "j": 10, "k": 11, "": 12, "uzun_bir_anahtar_adi": 13};
+    assert_eq_int(m["a"], 1);
+    assert_eq_int(m["k"], 11);
+    assert_eq_int(m[""], 12);
+    assert_eq_int(m["uzun_bir_anahtar_adi"], 13);
+    m["yeni"] = 14;
+    m["a"] = 100;
+    assert_eq_int(m["yeni"], 14);
+    assert_eq_int(m["a"], 100);
+    assert_eq_int(len(m), 14);
+}
+
+func json_gidis_donus() {
+    json m = {};
+    for (int i = 0; i < 300; i++) { m["k" + toString(i)] = {"v": i}; }
+    str s = toJson(m);
+    json b = fromJson(s);
+    assert_eq_int(len(b), 300);
+    assert_eq_int(b["k299"]["v"], 299);
+    b["k299"] = 5;
+    b["ek"] = 6;
+    assert_eq_int(b["k299"], 5);
+    assert_eq_int(b["ek"], 6);
+    assert_eq_int(len(b), 301);
+}
+
+func yinelenen_anahtar_ilki_kazanir() {
+    json kucuk = fromJson("{\"a\":1,\"a\":2}");
+    json buyuk = fromJson("{\"a\":1,\"b\":0,\"c\":0,\"d\":0,\"e\":0,\"f\":0,\"g\":0,\"h\":0,\"i\":0,\"j\":0,\"a\":2}");
+    assert_eq_int(kucuk["a"], buyuk["a"]);
+}
+
+func kalici_nesne_arena_geri_alma() {
+    int cp = arena_save();
+    for (int i = 0; i < 100; i++) { g["p" + toString(i)] = "deger" + toString(i); }
+    arena_restore(cp);
+    // arena'yi kirlet: kalici nesnenin indeksi ona isaret etmemeli
+    str kir = "";
+    for (int i = 0; i < 2000; i++) { kir = "XXXXXXXXXXXXXXXX" + toString(i); }
+    assert_eq_str(g["p0"], "deger0");
+    assert_eq_str(g["p99"], "deger99");
+    g["p50"] = "yeni";
+    assert_eq_str(g["p50"], "yeni");
+}
+
+func contains_nesnede_anahtar() {
+    json m = {"a": 0};
+    assert(contains(m, "a"), "var olan anahtar");
+    assert(!contains(m, "b"), "olmayan anahtar");
+    assert(contains("abc", "b"), "alt dizgi degismedi");
+}
+
+func tek_karakter() {
+    str s = "abca";
+    assert_eq_str(s[0], "a");
+    assert_eq_str(s[0] + s[1] + s[2] + s[3], "abca");
+    assert(s[0] == s[3], "ayni karakter esit");
+    assert_eq_int(len(s[2]), 1);
+    assert_eq_str(s[9], "");
+    assert_eq_str(chr(65) + chr(66), "AB");
+    assert_eq_int(ord(chr(200), 0), 200);
+}
+
+// --- eksik arguman: native (tumu-int) ABI da kutulu yol gibi 0 doldurur ---
+func fark(int a, int b): int { return a - b; }
+func eksik_arguman_native() {
+    assert_eq_int(fark(10), 10);
+    assert_eq_int(fark(), 0);
+    int x = 1 + fark(10);
+    assert_eq_int(x, 11);
+}
+
+// --- tumu-int fonksiyondan global kapsayiciya yazma (derleyici cokuyordu) ---
+func yaz_nesne(int i): int { g["sayac"] = i; return 0; }
+func yaz_dizi(int i): int { garr[0] = i; return 0; }
+func yaz_int(int i): int { gint = i; return 0; }
+func yaz_json(int i): int { gj = i; return 0; }
+func yaz_float(int i): int { gf = i; return 0; }
+func native_govdeden_global_yazma() {
+    yaz_nesne(5); yaz_dizi(6); yaz_int(7); yaz_json(8); yaz_float(9);
+    assert_eq_int(g["sayac"], 5);
+    assert_eq_int(garr[0], 6);
+    assert_eq_int(gint, 7);
+    assert_eq_int(gj, 8);
+    assert_eq_int(toInt(gf), 9);
+}
+
+// --- tumu-int govdede float global okuma (double'in bit deseni donuyordu) ---
+float gfo = 2.5;
+func fo_don(int i): int { return gfo; }
+func fo_bildir(int i): int { int x = gfo; return x; }
+func fo_ata(int i): int { int x = 0; x = gfo; return x; }
+func fo_kosul(int i): int { if (i > 0) { return gfo; } return 0; }
+func fo_dongu(int i): int { int s = 0; while (i > 0) { s = gfo; i = i - 1; } return s; }
+func fo_for(int n): int { int s = 0; for (int i = mod(n, 5); i < 4; i = i + 1) { s = s + i; } return s; }
+func fo_artim(int n): int { int s = 0; for (int i = 0; i < 3; i = toInt(i + 1)) { s = s + n; } return s; }
+func native_govdede_float_global() {
+    assert_eq_int(fo_artim(5), 15);
+    assert_eq_int(fo_for(8), 3);   // i = 3 ile baslar; 0 ile baslasaydi 6
+    assert_eq_int(fo_don(1), 2);
+    assert_eq_int(fo_bildir(1), 2);
+    assert_eq_int(fo_ata(1), 2);
+    assert_eq_int(fo_kosul(1), 2);
+    assert_eq_int(fo_dongu(3), 2);
+}
+
+print("=== nesne indeksi ===");
+test("5000 anahtarli sozluk", "buyuk_sozluk");
+test("esik ve ekleme sirasi", "esik_ve_sira");
+test("buyuk literal", "buyuk_literal");
+test("json gidis-donus", "json_gidis_donus");
+test("yinelenen anahtar: ilki", "yinelenen_anahtar_ilki_kazanir");
+test("kalici nesne + arena geri alma", "kalici_nesne_arena_geri_alma");
+test("contains(nesne, anahtar)", "contains_nesnede_anahtar");
+test("tek karakterlik dizgiler", "tek_karakter");
+test("eksik arguman (native ABI)", "eksik_arguman_native");
+test("native govdeden global yazma", "native_govdeden_global_yazma");
+test("native govdede float global okuma", "native_govdede_float_global");
+test_summary();

@@ -2930,3 +2930,32 @@ CRLF olarak çıkarıldı (1054 vs 994 bayt) ve `scene_file_editor_sahne_is_cano
 düştü — yani 9m'de açtığımız yara aynı gün submodule sınırından geri girdi.
 Motor deposuna kendi `.gitattributes`'ı yazılarak kapatıldı. Kural ekleyince de
 **çalışma kopyası kendiliğinden düzelmez**: dosyayı silip yeniden çıkarmak gerekir.
+
+### 9o. Native (tümü-int) yolda "tanımadığım şeyi atla" beş ayrı sessiz hata üretti
+
+`codegen_native_func_def` elle yazılmış bir alt küme. Aynı kalıptan çıkanlar
+(2026-12-24, hepsi `tests/object_index.test.tpr`'de):
+
+* `m["k"] = i` derleyiciyi **çökertiyordu**: uygunluk kapısı önce `stmt->name`e
+  bakıyordu, oysa karmaşık hedefte `name` null değil **boş dizge** (`dup_cstr("")`).
+* global `json`/`float`'a atama **düşüyordu**: `get_local_native` null dönünce
+  üretici sessizce geçiyordu. Artık `native_assign_targets_ok` kapıda eliyor.
+* `float` global okumak **bit deseni** veriyordu: ham `ExtractValue(…, 2)`.
+  Kutulu değerden int almanın tek doğru yolu `typed_to_int_payload`.
+* `for` başlangıcı/artımı `INFERRED_INT` değilse 0 yazılıyor / hiç yazılmıyordu.
+* eksik argüman doldurulmuyordu (kutulu yol dolduruyordu): iki ABI ayrışmıştı.
+
+**Kural:** native üreticide `if (tip == INFERRED_INT) {...}` yazıyorsan `else`
+kolu ya değeri dönüştürür ya da kapı o şekli baştan reddeder. Boş `else` =
+sessiz yanlış sonuç.
+
+### 9p. `codegen_typed_expr` boş sonuç dönerse tanımsız ad 0 olur
+
+Tipli yol tanımsız tanımlayıcıda `{null, UNKNOWN, null}` dönüyor, kutulama da
+bunu 0 yapıyordu: `5 + yok` → `0`, çıkış 0; `print(yok)` ise doğru hata
+veriyordu. Bilinmeyen ad kararı TEK yerde (`codegen_expression`) verilmeli.
+
+### 9r. Yeni `ObjObject` ayıran her yer `index = nullptr` yazmak zorunda
+
+Arena belleği sıfırlanmış gelmiyor; atlanırsa okuma yolu çöp işaretçiyi izler.
+Denetim: `grep -rn "sizeof(ObjObject)" src runtime` (bugün 8 yer).

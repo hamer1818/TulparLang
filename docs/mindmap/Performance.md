@@ -985,3 +985,29 @@ Bu işten önce "kutulamanın çağrı maliyeti 2,4 kat" diye tahmin etmiştim
 ABI payı ~1,5 kat; kalan fark **kutulu aritmetiğin etiket dağıtımı**. Onu
 kapatacak şey ABI değil, tip özelleştirmesi (`n`in int olduğunu bilmek).
 
+
+## Sözlükler hash indeksli + sıradaki iğneler (2026-12-24)
+
+Adil küme sözlüğü, struct dizisini ve fonksiyon içi hesabı **hiç ölçmüyordu**;
+en büyük açıklar oradaydı. Bu makine LLVM 18, 4 çekirdek; önce/sonra aralıklı:
+
+| çekirdek | önce | sonra |
+|---|--:|--:|
+| 20k dizgi anahtarı ekle + 60k oku | 1965 ms | **13 ms** |
+| 200k kelime böl + say | 3898 ms | **35 ms** |
+| global anahtara 5M yazma | 306 ms / 690 MB | **49 ms** / taban |
+| `s[i]` taraması, 1M | 39 ms / 66 MB | **13 ms** / taban |
+
+fib, sieve, strcat, arrayiter, intloop değişmedi (gürültü içinde).
+
+**Tasarım** (`obj_find` / `obj_index_sync`, `runtime_bindings.cpp`): sıra
+`keys`/`values`te kalıyor, indeks yalnız arama için. Okuma yolu indeksi ASLA
+kurmaz (eşzamanlı okuma sözleşmesi). `keys[count++]` yapan yollar indeksi
+güncellemek zorunda değil: `covered` sonrası kuyruk doğrusal taranır. Hash
+tohumlu SipHash-1-3, çünkü anahtarlar ağdan gelen JSON'dan olabilir.
+
+**Ölçülen, henüz YAPILMAYAN (C'ye göre kat):** struct dizisi 100×+, matmul 18×,
+nbody 14×, fonksiyon içi int hesabı 3-4×. En büyük kaldıraç `float[]` DEĞİL:
+fonksiyon içindeki `int`/`float` yereller etiketli 16 baytlık yuvada. Aynı
+collatz üst düzeyde 138 ms, fonksiyonda 634 ms. matmul'da depolamanın payı
+~340 ms, kutulu aritmetiğinki ~1465 ms (C taklitleriyle ayrıştırıldı).
