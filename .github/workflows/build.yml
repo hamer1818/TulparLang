@@ -764,6 +764,10 @@ jobs:
           # EKLENMEDI: hepsi platformdan bagimsiz kaynak denetimi ve Linux
           # isinde zaten kosuyor; buraya python getirmek dist arsiv
           # denetimini de tetikler ve bu isin olcmesi gereken sey degil.
+          # `perl` ACIKCA (2026-12-24): async_arena.sh / sarkan_isaretci.sh
+          # zaman siniri icin kullaniyor. Eskiden `git`in bagimliligi olarak
+          # kendiliginden geliyordu; MSYS2 git 2.56.1-2 onu birakti ve kapi
+          # "perl: command not found" ile dustu.
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-clang
@@ -777,6 +781,7 @@ jobs:
             mingw-w64-ucrt-x86_64-openssl
             diffutils
             git
+            perl
 
       # ccache yolu is alanina gore: `~` msys2 ile pwsh arasinda FARKLI
       # cozuluyor ve onbellek gidis-donusu tutmuyordu.
