@@ -1,0 +1,65 @@
+// Icteki bildirim kapsam bitince UNUTULUR; distaki ad kendi tipine doner.
+// Kodgen boyle davraniyordu, denetleyici ise sembol tablosunda icteki tipi
+// birakiyordu: `golge_blok` "expected str, got int", `golge_for` "expected int,
+// got str" diye reddediliyordu.
+json gz = "metin";
+str ad = "ad";
+
+func golge_blok(int s): str {
+    if (s > 0) { int gz = 1; gz++; }
+    var r = gz;
+    return r;
+}
+func golge_for() {
+    for (int gz = 0; gz < 2; gz++) { }
+    gz = "yeni";
+}
+func golge_ic_ice(int s): str {
+    if (s > 0) {
+        int ad = 1;
+        while (ad < 3) { float ad = 2.5; ad = 3.5; break; }
+        ad = ad + 1;
+    }
+    return ad;
+}
+func golge_for_in(): str {
+    for (ad in [1, 2]) { int gz = 3; gz++; }
+    return ad;
+}
+func golge_catch(): str {
+    try { int ad = 1; throw "hata"; } catch (e) { int ad = 2; ad++; }
+    return ad;
+}
+// Parametre de fonksiyonun kapsamindadir: sonraki fonksiyon global'i gorur.
+func golge_parametre(int ad): int { return ad + 1; }
+func parametreden_sonra(): str { return ad; }
+
+// Enum ve future izleri de tiple birlikte geri gelir.
+enum Renk { KIRMIZI, YESIL }
+Renk renk = Renk.KIRMIZI;
+func golge_enum(int s): int {
+    if (s > 0) { Renk n = Renk.YESIL; }
+    int n = 1;
+    n = 2;
+    if (s > 0) { int renk = 5; renk = 6; }
+    renk = Renk.YESIL;
+    return n;
+}
+async func uc(): int { return 3; }
+async func golge_future(): int {
+    int p = 1;
+    if (p > 0) { var p = uc(); int q = await p; print(q); }
+    return p + 1;
+}
+
+if (golge_blok(1) != "metin") { exit(1); }
+golge_for();
+if (gz != "yeni") { exit(1); }
+if (golge_ic_ice(1) != "ad") { exit(1); }
+if (golge_for_in() != "ad") { exit(1); }
+if (golge_catch() != "ad") { exit(1); }
+if (golge_parametre(1) != 2) { exit(1); }
+if (parametreden_sonra() != "ad") { exit(1); }
+if (golge_enum(1) != 2) { exit(1); }
+if (await golge_future() != 2) { exit(1); }
+print("tamam");

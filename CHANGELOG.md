@@ -13,6 +13,13 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — tip denetleyicisi blok kapsamını izliyor
+
+- İçteki bildirim (`if (s > 0) { int gz = 1; }`, `for (int gz = 0; ...)`, fonksiyon parametresi) kapsam bitince dıştaki
+  aynı adlı değişkenin tipini ezmiş kalıyordu: doğru program "expected str, got int" uyarısı alıyor, `--strict` ile
+  derlenmiyordu. Aynı sızıntı, kapsamdan sonraki gerçek tip hatalarını da gizleyebiliyordu; onlar artık raporlanır.
+  Üretilen kod değişmedi.
+
 ### Düzeltildi — Türkçe karakterli ya da boşluklu kullanıcı adı
 
 - **Windows:** `C:\Users\Çağrı` altında `tulpar` derleyemiyordu (`extension not found`, `Cannot convert character
