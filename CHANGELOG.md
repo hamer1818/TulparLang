@@ -21,6 +21,13 @@ tag still works;
   Newton karekökü 195 → 33, nbody 82 → 53.
 - `s[i]` ve `chr()` her çağrıda yeni dizgi ayırmıyor (1 milyon karakter gezme 26 → 12 ms).
 
+### Hız — struct dizileri
+
+- `f(ps[i], ps[j])` struct elemanını nesneye kutulamadan geçiriyor: 200 bin eleman × 20 tur 2248 → 18 ms (C: 14).
+- `ps[i].x += e`, `ps[i].k++` ham işlem (32 → 12 ms); `for (p in ps)` 26 → 11 ms; `float dx = a.x - b.x` gibi
+  yereller artık ham `double`.
+- `var ps = []` / `json ps = []` içindeki struct'lar hâlâ nesne; hız için dizinin tipini yazın: `P[] ps = [];`.
+
 ### Değişti — davranış
 
 - **`float` bildirilen değişken gerçekten `float`:** `float x = 7; x / 2` artık `3.5` (eskiden `3`). Aynı kural

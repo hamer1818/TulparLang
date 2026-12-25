@@ -242,6 +242,25 @@ func t_ic_ice() {
     assert(c[63] == -252.0, "matris son");
 }
 
+// Ic blokta bildirilen ad, blok disinda ayni adli GLOBAL'i gosterir. Ad
+// tabanli cozumleme ikisini karistiriyordu: `if (s) { int gz = 1; } print(gz)`
+// global dizgiyi int okuyup calisma hatasi veriyordu.
+json gz = "metin";
+float gh = 2.5;
+int gt = 7;
+func golge_blok(int s): str { if (s > 0) { int gz = 1; gz++; } var r = gz; return r; }
+func golge_for(): float { for (int gh = 0; gh < 2; gh++) { } return gh / 2 + gh; }
+func golge_yaz(): int { for (int gz = 0; gz < 2; gz++) { } gz = "yeni"; return gt / 2; }
+func golge_tip(int s): float { float r = 0.0; if (s > 0) { float gt = 3; r = gt / 2; gt = 5; r = r + gt / 2; } return r + gt / 2; }
+func run_blok_golgesi() {
+    assert_eq_str(golge_blok(1), "metin");
+    assert_eq_str(golge_blok(0), "metin");
+    assert(golge_for() == 3.75, "global float");
+    assert(golge_yaz() == 3, "global int");
+    assert_eq_str(gz, "yeni");
+    assert(golge_tip(1) == 7.0, "blok float'i float, global int'i int");
+}
+
 test("float yuva", "t_float_yuva");
 test("int yuva", "t_int_yuva");
 test("genel parametre", "t_genel_parametre");
@@ -257,4 +276,5 @@ test("takma ad", "t_takma_ad");
 test("hatalar", "t_hatalar");
 test("native abi", "t_native_abi");
 test("ic ice dongu", "t_ic_ice");
+test("ic blok yereli global'i kalici golgelemez", "run_blok_golgesi");
 test_summary();

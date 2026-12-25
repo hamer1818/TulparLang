@@ -32,6 +32,14 @@ struct NumEnv {
   virtual NumType ident(const char *name) const = 0;
   // Bildirilen tip (dizi elemanlari icin); bilinmiyorsa TYPE_UNKNOWN.
   virtual DataType declared(const char *name) const = 0;
+  // Ad KUTUSUZ bir struct (`P p`, arr=false) ya da struct dizisi (`P[] d`,
+  // arr=true) ise struct'in adi; degilse nullptr.
+  virtual const char *struct_of(const char *name, bool arr) const = 0;
+  // Struct alaninin bildirilen tipi; yalniz tumu int/bool/float alanli
+  // (kutusuz duran) struct'lar icin, degilse TYPE_UNKNOWN.
+  virtual DataType field_type(const char *sname, const char *field) const = 0;
+  // Bu ad DISARIDA (global / cevreleyen fonksiyonun yakalanan yereli) var mi?
+  virtual bool known(const char *name) const = 0;
   // Kullanici fonksiyonu: varsa true ve *out dolar. Yerlesikler false.
   virtual bool user_call(const char *name, NumType *out) const = 0;
 };
@@ -40,6 +48,14 @@ struct NumEnv {
 struct FnNumInfo {
   std::unordered_map<std::string, NumType> slot;   // NUM_INT / NUM_FLOAT / NONE
   std::unordered_map<std::string, DataType> decl;  // cakisma -> TYPE_UNKNOWN
+  // Struct / struct dizisi adlari. Struct OLMAYAN yerel de burada (sname bos):
+  // ayni adli global'i golgeliyor.
+  struct StructDecl { std::string sname; bool arr; };
+  std::unordered_map<std::string, StructDecl> sdecl;
+  // IKI ANLAMLI adlar: ic blokta bildirilmis, blok disinda ayni adli dis
+  // degiskeni gosteren adlar (`if (..) { int z = 1; } print(z);`). `decl`
+  // bunlarda UNKNOWN; codegen kapsamdaki gercek degiskene bakar.
+  std::unordered_set<std::string> ambig;
   // Cozumlemenin GORDUGU bildirim dugumleri. Codegen yalniz bunlara yuva acar:
   // sonradan uretilen (for-in acilimi) ya da baska bir programa ait (import
   // edilen modulun ust duzeyi main icinde uretiliyor) dugum kutulu kalir.
@@ -48,6 +64,9 @@ struct FnNumInfo {
 };
 
 NumType num_expr_type(ASTNode_C *n, const NumEnv &env);
+
+// Bildirimin (VAR_DECL ya da parametre) struct adi: `P p` / `P[] d`.
+FnNumInfo::StructDecl num_struct_decl(ASTNode_C *decl);
 
 // for-in'in dongu degiskeni her zaman kutulu sayilir (acilim codegen aninda,
 // kapsam bilgisiyle yapiliyor). `native_params`: int/float parametreler sayi

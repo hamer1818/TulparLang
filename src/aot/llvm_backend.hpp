@@ -42,6 +42,9 @@ typedef struct {
   // yerelin bildirildigi kontrol noktasi derinligi (i32 alloca). NULL: bariyer
   // yok (skaler, yakalanan ya da fonksiyon nokta acmiyor).
   LLVMValueRef derin_yuva;
+  // Kaynaktaki bildirim tipi (DataType + 1; 0 = bilinmiyor). Ayni ad ic
+  // blokta ve disarida farkli tipteyse hangisinin gecerli oldugunu bu soyler.
+  int decl_type_p1;
 } LocalVar;
 
 typedef struct FuncStackNode {

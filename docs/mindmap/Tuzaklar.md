@@ -2717,6 +2717,20 @@ Onun yazamadığı gövde `native_abi_eligible`da reddedilir (`native_stores_ok`
 karar saklanır çünkü imza ile gövde ayrı geçişlerde üretiliyor.
 Kapı: `tests/native_sayilar.test.tpr` "native abi".
 
+## 7ah. Ad ≠ değişken: ad tabanlı çözümleme blok kapsamını görmez (2026-12-25)
+
+`llvm_num_types.cpp` fonksiyon başına ad → tip tutuyor. `if (s) { int z = 1; }
+print(z);` içinde iki ayrı `z` var; çözümleme ikisini de iç blokun `int`i
+sayınca global dizgi int diye okunup çalışma hatası verdi. Süitler, 84 rastgele
+program ve 66 örnek yeşildi: hiçbirinde blok yereli, farklı tipte bir globalle
+aynı adı taşımıyordu.
+
+**Kural:** ad başına bilgi tutan her çözümleme "bu ad fonksiyonun HER YERİNDE
+aynı değişken mi?" sorusunu cevaplar (`local_everywhere`); değilse ve dışarıdaki
+tip farklıysa bilinmiyor sayar. Kapsamın kendisi yalnız codegen'de
+(`LocalVar::decl_type_p1`). Kapılar: `tests/native_sayilar.test.tpr` "ic blok",
+`tests/struct_dizi_hiz_yolu.test.tpr` "golgeleme".
+
 ## 8. Motor tuzakları — **ayrı depoda**
 
 Motorun C++ çekirdeğine ait tuzaklar (8a–8ap) 2026-09-20'de motorla birlikte

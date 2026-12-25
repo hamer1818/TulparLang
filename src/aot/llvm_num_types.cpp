@@ -90,6 +90,25 @@ NumType num_expr_type(ASTNode_C *n, const NumEnv &env) {
     return join(num_expr_type(n->then_branch, env),
                 num_expr_type(n->else_branch, env));
   case AST_ARRAY_ACCESS: {
+    // Kutusuz struct alani: `p.x` / `d[i].x`.
+    if (n->index && n->index->type == AST_STRING_LITERAL &&
+        n->index->value.string_value) {
+      ASTNode_C *l = n->left;
+      const char *sn = nullptr;
+      if (l && l->type == AST_IDENTIFIER && l->name)
+        sn = env.struct_of(l->name, false);
+      else if (l && l->type == AST_ARRAY_ACCESS && l->left &&
+               l->left->type == AST_IDENTIFIER && l->left->name && l->index &&
+               l->index->type != AST_STRING_LITERAL)
+        sn = env.struct_of(l->left->name, true);
+      if (!sn) return NUM_NONE;
+      switch (env.field_type(sn, n->index->value.string_value)) {
+      case TYPE_INT:   return NUM_INT;
+      case TYPE_FLOAT: return NUM_FLOAT;
+      case TYPE_BOOL:  return NUM_BOOL;
+      default:         return NUM_NONE;
+      }
+    }
     // Yalniz BILDIRILEN eleman tipi. `float[]` elemani float sayiliyor
     // (icinde int varsa donusturuluyor), `int[]` elemani DYN: icine float
     // konmus olabilir ve aritmetigi bugunku gibi kalmali.
@@ -197,6 +216,37 @@ static bool accepts(NumType slot, NumType v) {
   return false;
 }
 
+static bool mentions(ASTNode_C *n, const char *name) {
+  bool hit = false;
+  auto visit = [&](ASTNode_C *x) -> bool {
+    if (x->name && strcmp(x->name, name) == 0) hit = true;
+    return !hit;
+  };
+  walk_all(n, visit);
+  return hit;
+}
+
+// `name` bu fonksiyonda HER YERDE kendi yerelini mi gosteriyor? Parametre ya da
+// govdenin en dis duzeyinde, ilk kullanimdan once bildirilmisse evet. Ic
+// blokta bildirilmisse blok disindaki kullanim DIS degiskendir.
+static bool local_everywhere(ASTNode_C *fn, const char *name) {
+  if (fn->type == AST_PROGRAM) return false;
+  for (int i = 0; i < fn->param_count; i++)
+    if (fn->parameters && fn->parameters[i] && fn->parameters[i]->name &&
+        strcmp(fn->parameters[i]->name, name) == 0)
+      return true;
+  ASTNode_C *b = fn->body;
+  if (!b || b->type != AST_BLOCK) return false;
+  for (int i = 0; i < b->statement_count; i++) {
+    ASTNode_C *s = b->statements[i];
+    if (!s) continue;
+    if (s->type == AST_VARIABLE_DECL && s->name && strcmp(s->name, name) == 0)
+      return !s->right || !mentions(s->right, name);
+    if (mentions(s, name)) return false;
+  }
+  return false;
+}
+
 struct LocalEnv : NumEnv {
   const FnNumInfo &info;
   const NumEnv &outer;
@@ -212,7 +262,31 @@ struct LocalEnv : NumEnv {
   bool user_call(const char *name, NumType *out) const override {
     return outer.user_call(name, out);
   }
+  const char *struct_of(const char *name, bool arr) const override {
+    auto it = info.sdecl.find(name);
+    if (it == info.sdecl.end()) return outer.struct_of(name, arr);
+    return it->second.arr == arr && !it->second.sname.empty()
+               ? it->second.sname.c_str() : nullptr;
+  }
+  DataType field_type(const char *sname, const char *field) const override {
+    return outer.field_type(sname, field);
+  }
+  bool known(const char *name) const override {
+    return info.has_name(name) || outer.known(name);
+  }
 };
+
+FnNumInfo::StructDecl num_struct_decl(ASTNode_C *d) {
+  if (d->data_type == TYPE_ARRAY && d->elem_custom_type)
+    return {d->elem_custom_type, true};
+  if (d->data_type == TYPE_CUSTOM) {
+    const char *sn = d->return_custom_type;
+    if (!sn && d->field_custom_types && d->field_count > 0)
+      sn = d->field_custom_types[0];
+    if (sn) return {sn, false};
+  }
+  return {"", false};
+}
 
 void num_analyze_function(ASTNode_C *fn, bool native_params,
                           const NumEnv &outer,
@@ -221,9 +295,21 @@ void num_analyze_function(ASTNode_C *fn, bool native_params,
   // Bildirilen tipi degismeyen `var` (tipsiz) degiskenler: tipi yazmalardan
   // cikarilir ve TAM int ya da TAM float olmak zorunda.
   std::unordered_set<std::string> inferred;
-  auto declare = [&](const char *name, DataType dt, bool is_param) {
+  std::unordered_set<std::string> plain_decl; // VAR_DECL / parametre adlari
+  auto declare = [&](ASTNode_C *decl, bool is_param) {
+    const char *name = decl->name;
+    const DataType dt = decl->data_type;
     if (!name) return;
+    plain_decl.insert(name);
     std::string s = name;
+    {
+      FnNumInfo::StructDecl sd = num_struct_decl(decl);
+      if (is_captured && is_captured(fn, name, ctx)) sd.sname.clear();
+      auto ins = out->sdecl.emplace(s, sd);
+      if (!ins.second && (ins.first->second.sname != sd.sname ||
+                          ins.first->second.arr != sd.arr))
+        ins.first->second.sname.clear();
+    }
     auto it = out->decl.find(s);
     if (it != out->decl.end() && it->second != dt) {
       it->second = TYPE_UNKNOWN; // ayni ad, iki farkli tip
@@ -250,7 +336,7 @@ void num_analyze_function(ASTNode_C *fn, bool native_params,
   if (fn->type != AST_PROGRAM)
     for (int i = 0; i < fn->param_count; i++)
       if (fn->parameters && fn->parameters[i])
-        declare(fn->parameters[i]->name, fn->parameters[i]->data_type, true);
+        declare(fn->parameters[i], true);
 
   // Programin ust duzey bildirimleri GLOBAL yuvada durur; tiplerini bu
   // cozumleme degil `outer` (gercek yuva) bilir.
@@ -263,14 +349,18 @@ void num_analyze_function(ASTNode_C *fn, bool native_params,
 
   std::vector<ASTNode_C *> stores;
   std::vector<const char *> boxed_names;
+  std::vector<ASTNode_C *> for_ins;
   auto visit = [&](ASTNode_C *n) -> bool {
     if (n != fn && (n->type == AST_FUNCTION_DECL || n->type == AST_LAMBDA ||
                     n->type == AST_TYPE_DECL))
       return false;
-    if (n->type == AST_FOR_IN && n->name) boxed_names.push_back(n->name);
+    if (n->type == AST_FOR_IN && n->name) {
+      boxed_names.push_back(n->name);
+      for_ins.push_back(n);
+    }
     if (n->type == AST_VARIABLE_DECL) {
       out->seen.insert(n);
-      declare(n->name, n->data_type, false);
+      declare(n, false);
       if (n->name && !top.count(n)) nested.insert(n->name);
     }
     if (n->type == AST_TRY_CATCH) {
@@ -288,13 +378,52 @@ void num_analyze_function(ASTNode_C *fn, bool native_params,
   for (const char *c : boxed_names) {
     out->decl[c] = TYPE_UNKNOWN;
     out->slot[c] = NUM_NONE;
+    out->sdecl[c] = {"", false};
     inferred.erase(c);
+  }
+  // `for (p in ps)`, `ps` struct dizisi: `p` kutusuz struct yereli (acilim
+  // oyle bildiriyor). Ayni ad bu fonksiyonda baska bir sey icin de
+  // kullaniliyorsa (bildirim, catch, baska eleman tipi) bilinmiyor kalir.
+  std::unordered_map<std::string, int> uses;
+  for (const char *c : boxed_names) uses[c]++;
+  for (ASTNode_C *f : for_ins) {
+    if (uses[f->name] != 1 || !f->iterable || f->iterable->type != AST_IDENTIFIER ||
+        !f->iterable->name || plain_decl.count(f->name) ||
+        (is_captured && is_captured(fn, f->name, ctx)))
+      continue;
+    const char *sn = LocalEnv(*out, outer).struct_of(f->iterable->name, true);
+    if (sn) out->sdecl[f->name] = {sn, false};
+  }
+
+  // Ic blokta bildirilen ad disarida da varsa blok disindaki kullanimlar DIS
+  // degiskeni gosterir; ad tabanli bu cozumleme ikisini ayiramaz. Tipleri ayni
+  // degilse ad bilinmiyor sayilir (2026-12-25: `if (s) { int z = 1; }
+  // print(z);` global `json z`yi int okuyordu).
+  std::unordered_set<std::string> top_names;
+  for (ASTNode_C *d : top)
+    if (d->name) top_names.insert(d->name);
+  std::vector<std::string> names;
+  for (auto &kv : out->decl) names.push_back(kv.first);
+  for (const std::string &s : names) {
+    const char *nm = s.c_str();
+    if (top_names.count(s) || !outer.known(nm) || local_everywhere(fn, nm))
+      continue;
+    out->ambig.insert(s);
+    if (out->decl[s] != outer.declared(nm)) out->decl[s] = TYPE_UNKNOWN;
+    if (inferred.erase(s) || out->slot[s] != outer.ident(nm))
+      out->slot[s] = NUM_NONE;
+    auto sd = out->sdecl.find(s);
+    if (sd != out->sdecl.end() && !sd->second.sname.empty()) {
+      const char *o = outer.struct_of(nm, sd->second.arr);
+      if (!o || sd->second.sname != o) sd->second.sname.clear();
+    }
   }
 
   for (ASTNode_C *d : top) {
     if (!d->name) continue;
     if (!nested.count(d->name)) {
       out->slot.erase(d->name); // yalniz global: soru `outer`a gider
+      out->sdecl.erase(d->name);
     } else if (out->slot[d->name] != outer.ident(d->name)) {
       out->slot[d->name] = NUM_NONE; // ayni ad iki yuvada, tipler ayri
       inferred.erase(d->name);
@@ -359,10 +488,14 @@ bool num_global_stores_numeric(ASTNode_C *program, const char *name,
     num_analyze_function(fn, true, outer, nullptr, nullptr, &info);
     // Fonksiyonun kendi yereli / parametresi global'i golgeler. Ust duzeyde
     // ayni adli ikinci bir bildirim de (blok icinde) buraya dahil: tutucu.
-    if (fn->type != AST_PROGRAM && info.has_name(name)) return;
+    // Ic blokta bildirilen ad ise blok disinda global'in KENDISIDIR: yazmalar
+    // taranir, yalniz yerelin bildirimi sayilmaz.
+    const bool shadowed = fn->type != AST_PROGRAM && info.has_name(name);
+    if (shadowed && local_everywhere(fn, name)) return;
     LocalEnv env(info, outer);
     auto visit = [&](ASTNode_C *n) -> bool {
       if (n != fn && n->type == AST_FUNCTION_DECL) return false;
+      if (shadowed && n->type == AST_VARIABLE_DECL) return true;
       const char *w = store_target(n);
       if (w && strcmp(w, name) == 0 &&
           !accepts(NUM_FLOAT, stored_type(n, NUM_FLOAT, env)))
