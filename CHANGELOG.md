@@ -42,6 +42,13 @@ tag still works;
 - `: int` dönen fonksiyona eksik argüman verilince çöp sayı okunuyordu; eksikler artık `0`.
 - `: int` dönen fonksiyondan `float` bir globale yazılan değer kayboluyordu.
 
+### Düzeltildi — tip denetleyicisi blok kapsamını izliyor
+
+- İçteki bildirim (`if (s > 0) { int gz = 1; }`, `for (int gz = 0; ...)`, fonksiyon parametresi) kapsam bitince dıştaki
+  aynı adlı değişkenin tipini ezmiş kalıyordu: doğru program "expected str, got int" uyarısı alıyor, `--strict` ile
+  derlenmiyordu. Aynı sızıntı, kapsamdan sonraki gerçek tip hatalarını da gizleyebiliyordu; onlar artık raporlanır.
+  Üretilen kod değişmedi.
+
 ### Düzeltildi — `catch` değişkeni çevreleyen kapsama sızıyordu
 
 - `catch (e)` değişkeni try/catch bittikten sonra da (ve `finally` içinde) dıştaki aynı adlı yerel, parametre ya da
