@@ -13,6 +13,15 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — `for (a in a)` hiç dönmüyordu
+
+- Döngü değişkeni yinelenen diziyle aynı adı taşıyınca döngü tanısız sıfır tur atıyordu (struct dizisinde
+  `index target is not a struct array`). Dizi ifadesi artık döngü değişkeninin kapsamı dışında değerlendiriliyor; yerel,
+  parametre, global, struct dizisi, iç içe döngü ve lambda içinde. Döngü bitince ad yine dizidir.
+- Bir kapanışın yakaladığı for-in değişkeni, fonksiyondaki aynı adlı dış değişkeni 0'a çeviriyordu
+  (`var a = [5, 6]; for (a in [7, 8]) { push(fs, () => a); }` sonrası `len(a)` 0). Düzeldi.
+- Kapı: `tests/forin_ayni_ad.test.tpr`; kural `docs/SPEC.md` §4.1'de.
+
 ### Düzeltildi — Türkçe karakterli ya da boşluklu kullanıcı adı
 
 - **Windows:** `C:\Users\Çağrı` altında `tulpar` derleyemiyordu (`extension not found`, `Cannot convert character

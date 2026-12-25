@@ -314,6 +314,10 @@ static void collect_free_variables(ASTNode_C *node,
                                    std::unordered_set<std::string> declared_inner, 
                                    std::unordered_set<std::string> &free_vars) {
   if (!node) return;
+  // Iterable dongu degiskeninin kapsami DISINDA: lambdadaki `for (a in a)`
+  // distaki a'yi okur, yani a yakalanmali. Bildirimden once gez.
+  if (node->type == AST_FOR_IN)
+    collect_free_variables(node->iterable, declared_inner, free_vars);
   if ((node->type == AST_VARIABLE_DECL || node->type == AST_FOR_IN) && node->name) {
     declared_inner.insert(node->name);
   }
@@ -351,7 +355,8 @@ static void collect_free_variables(ASTNode_C *node,
     collect_free_variables(node->else_branch, declared_inner, free_vars);
     collect_free_variables(node->init, declared_inner, free_vars);
     collect_free_variables(node->increment, declared_inner, free_vars);
-    collect_free_variables(node->iterable, declared_inner, free_vars);
+    if (node->type != AST_FOR_IN)  // for-in'inki yukarida gezildi
+      collect_free_variables(node->iterable, declared_inner, free_vars);
     collect_free_variables(node->return_value, declared_inner, free_vars);
     collect_free_variables(node->index, declared_inner, free_vars);
     collect_free_variables(node->receiver, declared_inner, free_vars);
@@ -690,12 +695,17 @@ static std::unordered_set<std::string> &iv_hint_names();
 // whose statements are equivalent to:
 //
 //   { json __forin_it_<line> = <iterable>;
+//     var <name>;
 //     for (int __forin_idx_<line> = 0;
 //          __forin_idx_<line> < length(__forin_it_<line>);
 //          __forin_idx_<line> = __forin_idx_<line> + 1) {
 //       <name> = __forin_it_<line>[__forin_idx_<line>];
 //       <body>
 //     } }
+//
+// Sira anlamli: gecici, dongu degiskeninden ONCE. Degisken once bildirilirse
+// `for (a in a)` icindeki iterable yeni (bos) `a`ya cozuluyor ve dongu
+// sessizce hic donmuyordu (tests/forin_ayni_ad.test.tpr).
 //
 // The original `iterable` and `body` subtrees are moved into the desugared
 // form (no deep copy), so the existing ast_node_free recursion frees them
@@ -854,7 +864,8 @@ static void lower_for_in_in_place(LLVMBackend *backend, ASTNode_C *node) {
     fi_cd->slots[for_node] = moved;
   }
 
-  // Mutate the original node into AST_BLOCK { it_decl; for_node; }. We
+  // Mutate the original node into AST_BLOCK { it_decl; loop_var_decl;
+  // for_node; } — it_decl once (bkz. fonksiyonun basindaki sira notu). We
   // null out the ownership pointers we transferred so the original node's
   // destructor doesn't double-free.
   std::free(node->name);
@@ -862,12 +873,18 @@ static void lower_for_in_in_place(LLVMBackend *backend, ASTNode_C *node) {
   node->name = nullptr;
   node->iterable = nullptr;
   node->body = nullptr;
-  node->statement_count = 3;
   node->statements =
       static_cast<ASTNode_C **>(std::calloc(3, sizeof(ASTNode_C *)));
-  node->statements[0] = loop_var_decl;
-  node->statements[1] = it_decl;
-  node->statements[2] = for_node;
+  node->statement_count = 0;
+  node->statements[node->statement_count++] = it_decl;
+  // Yakalanan degiskeni govde her turda kendisi bildiriyor. Distaki bildirim
+  // orada gereksiz ve ZARARLI: ad fonksiyonun ortaminda da yuva tutuyorsa
+  // (distaki ayni adli degisken) `var a;` o yuvaya 0 yazip onu eziyordu.
+  if (fi_var_captured)
+    ast_node_free(loop_var_decl);
+  else
+    node->statements[node->statement_count++] = loop_var_decl;
+  node->statements[node->statement_count++] = for_node;
 }
 
 // ---------------------------------------------------------------------------

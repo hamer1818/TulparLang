@@ -2704,6 +2704,17 @@ Wine junction desteklemiyor (hata 50), yani bunu yalnız gerçek Windows ölçer
 yolda olan kullanıcı hiçbir programı derleyemiyordu. **Kural:** kapının geçici dizini `Çağrı Işık` gibi olsun — ASCII, boşluksuz
 bir `mktemp` yolu iki hata sınıfını birden gizler. `tests/turkce_yol.sh`. [[Build System]]
 
+## 7ag. Şeker açılımında bildirim sırası anlamdır — `for (a in a)` hiç dönmüyordu (2026-12-25)
+`lower_for_in_in_place` döngü değişkenini (`var a;`) iterable'ı geçiciye almadan önce bildiriyordu; `a` yeni, boş değişkene
+çözülüyor, döngü tanısız sıfır tur atıyordu (struct dizisinde `index target is not a struct array`). Sırayı çevirmek tek başına
+yetmiyordu, aynı ad iki yerde daha yanlış ele alınıyordu:
+- **Yakalanan döngü değişkeni:** gövde onu her turda zaten bildiriyor. Dıştaki fazladan `var a;`, aynı adlı dış değişkenin
+  **ortam yuvasına** 0 yazıyordu — iterable başka bir dizi olsa bile (`for (a in [7, 8])` sonrası `len(a)` 0). Artık üretilmiyor.
+- **Lambda içindeki `for (a in a)`:** `collect_free_variables` adı iterable'dan önce bildirilmiş sayıyor, dıştaki `a` yakalanmıyordu.
+**Kural:** bir ad bağlayan her düğümde, bağlamadan önce değerlendirilen alt ifadeyi (iterable, ilk değer) adın kapsamı
+**dışında** gez — hem açılımda hem ad toplayan analizlerde. Test döngüden **sonra** diziyi de ölçsün: yalnız turlara bakan
+test, dış değişkenin ezilmesini görmez. `tests/forin_ayni_ad.test.tpr`. [[Testing]]
+
 ## 8. Motor tuzakları — **ayrı depoda**
 
 Motorun C++ çekirdeğine ait tuzaklar (8a–8ap) 2026-09-20'de motorla birlikte
