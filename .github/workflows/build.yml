@@ -1,4 +1,4 @@
-name: Linux & macOS Build (LLVM)
+name: Build (LLVM)
 
 on:
   push:
@@ -40,11 +40,16 @@ jobs:
   # checks satisfy branch protection, so the bench PR still auto-merges
   # without manual intervention.
   detect-docs-only:
+    # Is duzeyi sinir: adim sinirlarinin YAKALAYAMADIGI asilmalar icin
+    # (adimsiz bekleme, Post adimlari). Olculen en uzun basarili is
+    # suresinin birkac kati.
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     outputs:
       docs_only: ${{ steps.detect.outputs.docs_only }}
     steps:
       - uses: actions/checkout@v6
+        timeout-minutes: 5
         with:
           fetch-depth: 2
           sparse-checkout: |
@@ -52,6 +57,7 @@ jobs:
             !wasm/emsdk
           sparse-checkout-cone-mode: false
       - name: Compute docs_only flag
+        timeout-minutes: 2
         id: detect
         shell: bash
         run: |
@@ -81,12 +87,23 @@ jobs:
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # Windows'a NATIF destek 3.13.0'da bırakıldı — Windows kullanıcıları WSL
-  # üzerinden Linux yolunu kullanıyor (bkz. CHANGELOG "Windows desteği: WSL").
-  # Bu yüzden burada bir `build-windows` işi YOK; main'in branch protection
-  # ayarından da `build-windows` zorunlu check'i KALDIRILMALI, yoksa PR'lar
-  # hiç raporlanmayacak bir check'i bekler.
+  # NOT — oyun motoru (tulpar-engine) 2026-09-20'de ayri depoya tasindi; eski
+  # tame/arcade/scene3d hatti ve TameEngine editoru 2026-11-30'da bu depodan
+  # kaldirildi. Bu is akisinda oyun/grafik zincirine ait hicbir sey yok (ne
+  # raylib, ne X11/Vulkan paketleri, ne `TameEngine-*` artefaktlari).
+  #
+  # WINDOWS (2026-09-21): natif Windows isi GERI GELDI. 3.13.0'da birakilmisti
+  # ve gerekce "WSL yeter" idi; ama derleme sistemi bu arada Windows'u yeniden
+  # destekler hale geldi (CMakeLists'teki MinGW/MSYS2 kollari, `if(WIN32)`
+  # linkleme, LLVM statik bilesen secimi — hatta oradaki yorum CI'in DLL
+  # paketleme korumasindan soz ediyor) ve `build.sh` MINGW/MSYS platformunu
+  # taniyor. Yani depo Windows'u derleyebiliyordu, YALNIZCA CI onu hic
+  # olcmuyordu; yayinlanan surumlerde de Windows ikilisi yoktu.
   build-linux:
+    # Is duzeyi sinir: adim sinirlarinin YAKALAYAMADIGI asilmalar icin
+    # (adimsiz bekleme, Post adimlari). Olculen en uzun basarili is
+    # suresinin birkac kati.
+    timeout-minutes: 60
     # Branch protection on this repo lists `build-linux` / `build-macos`
     # as *required* status checks, by name. A job-level
     # `if:` that evaluates to false makes the job "skipped" — which is
@@ -106,24 +123,26 @@ jobs:
       # status check appears as green to branch protection) but every
       # subsequent step gates on the docs-only flag below.
       - name: Docs-only skip notice
+        timeout-minutes: 2
         if: needs.detect-docs-only.outputs.docs_only == 'true'
         run: echo "Docs-only change detected; build steps will be skipped (job reports success)."
 
       # Skip the vendored Emscripten SDK at clone time — it's ~400 MB
-      # and the main CMake build doesn't reference it (wasm builds run
-      # locally via wasm/build_wasm.sh, never in CI). Saves ~20-40s of
+      # and the main CMake build doesn't reference it (the web archives are
+      # built by wasm/build_runtime_web.sh in the dist job). Saves ~20-40s of
       # checkout time on every job. cone-mode must be off because we
       # want to *exclude* a path while keeping everything else.
       - uses: actions/checkout@v6
+        timeout-minutes: 5
         if: needs.detect-docs-only.outputs.docs_only != 'true'
         with:
-          # engine/ AYRI BIR DEPO (submodule). actions/checkout VARSAYILAN
-          # OLARAK submodule KLONLAMAZ; bu satir olmadan engine/ bos gelir ve
-          # CMake "engine/ submodule'u baslatilmamis" diyerek yapilandirmayi
-          # dusurur — yani CI gocun ertesi gunu tamamen kirmiziya doner.
-          # detect-docs-only isinde BILEREK yok: orasi yalniz `git diff`
-          # yapiyor, motoru klonlamak bos yere dakika harciyor.
-          submodules: recursive
+          # SURUM (2026-10-02): `tulpar --version` git etiketinden uretiliyor
+          # (cmake/TulparVersion.cmake, `git describe`). Sig klonda (varsayilan
+          # fetch-depth 1) etiket ulasilamaz ve dal derlemesi "0.0.0-dev+g<sha>"
+          # derdi. Tam gecmis + blobsuz (filter): commit/agac geliyor, dosya
+          # icerikleri yalniz checkout'un istedikleri.
+          fetch-depth: 0
+          filter: blob:none
           sparse-checkout: |
             /*
             !wasm/emsdk
@@ -134,82 +153,34 @@ jobs:
       # min of runner wall time and a few cents of compute. Try to
       # reuse the PR's published artifacts instead; if anything about
       # the lookup fails we fall through to a fresh build (no behavior
-      # change in the worst case). pull_request and tag pushes always
-      # build from source — they don't have a prior PR to reuse.
+      # change in the worst case). pull_request always builds from
+      # source; tag pushes reuse only under the strict check below.
+      # SURUM: etikette etiketin kendisi, main'e acilan PR'da BIRLESINCE CIKACAK
+      # surumun tahmini (tools/ci_surum.sh — otomatik-surum.yml ile ayni hesap,
+      # tools/sonraki_surum.sh). TULPAR_VERSION GITHUB_ENV'e yazilir; derleme,
+      # surum denetimi ve Windows kurulumcusu oradan okur. PR ikilisi boylece
+      # etikette OLDUGU GIBI yayinlanabilir (asagida yeniden kullanim).
+      - name: Surum (etiket / PR tahmini)
+        timeout-minutes: 4
+        if: needs.detect-docs-only.outputs.docs_only != 'true'
+        env:
+          PR_GOVDE: ${{ github.event.pull_request.body }}
+        run: bash tools/ci_surum.sh
+
+      # YENIDEN KULLANIM (tools/ci_yeniden_kullan.sh): main push'ta birlesen PR'in
+      # yesil koşumundan; `v*` etiketinde KATI karar (agac = PR koşumunun
+      # derledigi agac, gomulu surum = etiket — ikili calistirilip olculur, PR
+      # birlesmis, koşum yesil; tools/yeniden_kullanim_karar.sh). Biri tutmazsa
+      # sifirdan derlenir (eski yol); karar ve sebep is ozetinde. Etiket isi
+      # boylece uc platformu yeniden derleyip testleri ikinci kez kosmuyor:
+      # yayinlanan bayt = PR'da test edilen bayt (2026-10-30; once ~10-11 dk).
       - name: Try to reuse PR's build artifacts
+        timeout-minutes: 10
         id: reuse
-        if: needs.detect-docs-only.outputs.docs_only != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -e
-          # Default squash subject is "Title (#NN)" — extract NN. If
-          # the commit isn't from a squash merge (e.g. direct push, or
-          # merge-commit instead of squash), the subject lacks the ref
-          # and we fall back to building.
-          pr_num=$(git log -1 --format='%s' | grep -oE '\(#[0-9]+\)' | tr -d '(#)' || true)
-          if [ -z "$pr_num" ]; then
-            echo "No PR reference in commit subject — building from scratch."
-            echo "reused=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          head_sha=$(gh pr view "$pr_num" --json headRefOid --jq '.headRefOid' 2>/dev/null || true)
-          if [ -z "$head_sha" ]; then
-            echo "PR #$pr_num not accessible — building from scratch."
-            echo "reused=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Find a successful build on the PR's head commit. Limit 30
-          # so a long-running PR with many force-pushes still finds
-          # the right run. Returns the most recent if multiple.
-          run_id=$(gh run list --workflow='Linux & macOS Build (LLVM)' \
-                     --status=success --limit=30 \
-                     --json databaseId,headSha \
-                     --jq ".[] | select(.headSha==\"$head_sha\") | .databaseId" \
-                     | head -1)
-          if [ -z "$run_id" ]; then
-            echo "No successful build run for PR #$pr_num head $head_sha — building from scratch."
-            echo "reused=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "Reusing artifacts from PR #$pr_num build run $run_id"
-          # Stage the artifacts at the canonical paths the existing
-          # Upload steps already point at, so reuse and built paths
-          # produce structurally identical artifacts.
-          #
-          # Drop `set -e` around the restore so a transient download/cp
-          # failure falls back to a fresh build instead of failing the
-          # whole job. The job-level promise is "reuse if cheap, else
-          # rebuild" — a flaky artifact API shouldn't take main red.
-          set +e
-          mkdir -p dist _pr-artifacts
-          gh run download "$run_id" -n tulpar-linux-x64           -D _pr-artifacts
-          dl_a=$?
-          gh run download "$run_id" -n libtulpar_runtime-linux-x64 -D _pr-artifacts
-          dl_b=$?
-          # TameEngine paketi de yeniden kullanılıyor. Getirilmezse "Upload
-          # TameEngine bundle" adımı boşa düşerdi: paketleme adımı reuse
-          # yolunda ATLANIYOR, yani dosya yerelde hiç üretilmiyor.
-          gh run download "$run_id" -n TameEngine-linux-x64        -D _pr-artifacts
-          dl_c=$?
-          if [ $dl_a -ne 0 ] || [ $dl_b -ne 0 ] || [ $dl_c -ne 0 ]; then
-            echo "Artifact download failed (codes $dl_a,$dl_b,$dl_c) — falling back to fresh build."
-            echo "reused=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          cp _pr-artifacts/tulpar-linux-x64           dist/tulpar-linux-x64 2>/dev/null || \
-            cp _pr-artifacts/tulpar-linux-x64/tulpar-linux-x64 dist/tulpar-linux-x64
-          cp _pr-artifacts/libtulpar_runtime-linux-x64.a dist/libtulpar_runtime-linux-x64.a 2>/dev/null || \
-            cp _pr-artifacts/libtulpar_runtime-linux-x64/libtulpar_runtime-linux-x64.a dist/libtulpar_runtime-linux-x64.a
-          cp _pr-artifacts/TameEngine-linux-x64.tar.gz dist/TameEngine-linux-x64.tar.gz 2>/dev/null || \
-            cp _pr-artifacts/TameEngine-linux-x64/TameEngine-linux-x64.tar.gz dist/TameEngine-linux-x64.tar.gz
-          if [ ! -f dist/tulpar-linux-x64 ] || [ ! -f dist/libtulpar_runtime-linux-x64.a ] \
-             || [ ! -f dist/TameEngine-linux-x64.tar.gz ]; then
-            echo "Artifact staging failed (file missing after copy) — falling back to fresh build."
-            echo "reused=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          chmod +x dist/tulpar-linux-x64
-          ls -la dist/
-          echo "reused=true" >> "$GITHUB_OUTPUT"
+        run: bash tools/ci_yeniden_kullan.sh linux-x64
 
       # ccache stores compiler outputs keyed on preprocessed source +
       # flags. First run on a fresh branch is a cold miss (no speedup);
@@ -217,6 +188,7 @@ jobs:
       # what actually changed. The action handles cache key / restore
       # / save and exposes `ccache gcc` / `ccache g++` via PATH wrappers.
       - name: Setup ccache
+        timeout-minutes: 5
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
         uses: hendrikmuhs/ccache-action@v1.2.23
         with:
@@ -230,29 +202,28 @@ jobs:
       # configure step (~50-60s → ~5-8s). build-essential + cmake are
       # also in here but they're tiny — the win is dominated by LLVM.
       #
-      # libx11-dev (+ the libx*-dev extras) provide the core X11 headers
-      # (X11/Xlib.h, keysym.h, XKBlib.h, Xatom.h, Xresource.h, Xmd.h, …)
-      # that raylib's GLFW X11 backend — compiled into tulpar_tame — needs
-      # on Linux. The X11 *extension* headers (Xrandr/Xinerama/XInput2/
-      # Xcursor/shape) are vendored in lib/raylib/x11_compat and shadow the
-      # system copies via -I; only the core headers come from apt. This is
-      # the same set a local dev box already has, so CI now reproduces the
-      # working local build. The tame binary still dlopens X11/GL at
-      # runtime, so this is a build-time-only header dep — it does not
-      # reduce the output binary's portability.
+      # X11 başlıkları (libx11-dev + libx*-dev) yalnız tulpar_tame'deki
+      # raylib içindi; tame hattı 2026-11-30'da kaldırıldı, onlar da gitti.
       - name: Cache apt packages
+        timeout-minutes: 5
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
         uses: awalsh128/cache-apt-pkgs-action@v1.4.3
         with:
-          # libvulkan1 + mesa-vulkan-drivers: Vulkan loader + lavapipe (CPU ICD)
-          # — engine RHI testleri GPU'suz koşucuda offscreen üçgen çizip
-          # piksel okur (engine/rhi). Başlıklar vendored (engine/third_party).
-          # vulkan-validationlayers: engine RHI testleri katman etkinken 0 hata ister
-          # (API kullanimi lavapipe uzerinde dogrulanir; katman yoksa GORUNUR atlanir).
-          packages: build-essential cmake llvm-18-dev libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
-          version: 1.3
+          # Vulkan paketleri (libvulkan1 + mesa-vulkan-drivers +
+          # vulkan-validationlayers) yalnız motor RHI testleri içindi; motor
+          # 2026-09-20'de ayrı depoya (tulpar-engine) taşındı ve onlarla
+          # birlikte kaldırıldı. X11 paketleri (raylib) 2026-11-30'da tame
+          # hattıyla gitti; kalanlar yalnız derleyici ve test araçları.
+          # gdb: `tulpar debug` (DAP) gdb MI3 köprüsü; tests/dap_audit.py onu
+          # sürüyor ve bu işte ATLANMASI yasak (TULPAR_DAP_ZORUNLU, suites adımı).
+          # lld: Linux'ta varsayilan link ld.lld ile (varsa; aot_link_driver,
+          # 2026-10-06) — CI'da da varsayilan yol olculsun diye kurulu;
+          # tests/bagliyici_secimi.sh CI'da ld.lld yoksa KIRMIZI.
+          packages: build-essential cmake llvm-18-dev lld gdb
+          version: 1.4
 
       - name: Verify apt packages installed
+        timeout-minutes: 15
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
         run: |
           # The cache action installs the packages on cache miss + restore
@@ -262,29 +233,13 @@ jobs:
           # before CMake tries to find_package(LLVM).
           which llvm-config-18 cmake gcc g++
           llvm-config-18 --version
-          # raylib/tame X11 build dep — fail loudly here, not 100 lines deep
-          # in a raylib compile, if libx11-dev didn't land.
-          test -f /usr/include/X11/Xlib.h || { echo "::error::libx11-dev missing (X11/Xlib.h) — tame build will fail"; exit 1; }
-          # engine RHI testleri lavapipe ICD'sini dlopen ile bulur; yoksa
-          # test GORUNUR atlanir ama burada da erken uyaralim.
-          # ICD nerede? (ilk kosumda /usr/share/vulkan/icd.d/'de gorunmedi ama cihaz bulundu)
-          ls -la /usr/share/vulkan/icd.d/ /etc/vulkan/icd.d/ 2>/dev/null || true
-          # Ubuntu'da dosya adi lvp_icd.json (mimari eki yok) — ilk glob onu kaciriyordu.
-          ls /usr/share/vulkan/icd.d/lvp_icd*.json /etc/vulkan/icd.d/lvp_icd*.json >/dev/null 2>&1 || echo "::notice::lavapipe ICD json standart dizinlerde yok — engine_tests [bilgi] GPU satirina bak"
 
       - name: Build with LLVM
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
-        env:
-          # Mirrors the formula used by `create-release` below so the
-          # embedded version (`tulpar --version`) matches the published
-          # release tag — which is what `tulpar update --check` compares
-          # against.
-          # Tag-pushed builds embed the tag name verbatim (so
-          # `tulpar --version` shows e.g. `v2.2.0`). Branch builds
-          # (main, PRs) omit the override and get CMake's default
-          # "<project_version>-dev", which is fine for CI validation
-          # — no release is minted for them.
-          TULPAR_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+        # TULPAR_VERSION "Surum (etiket / PR tahmini)" adimindan (GITHUB_ENV):
+        # etikette etiketin kendisi, main'e acilan PR'da birlesince cikacak
+        # surum, digerlerinde bos -> `git describe` (cmake/TulparVersion.cmake).
+        # `tulpar update --check` yayin etiketiyle bunu karsilastirir.
         run: |
           mkdir -p build
           cd build
@@ -292,15 +247,56 @@ jobs:
           # through ccache without us having to fiddle with CC/CXX (and
           # without confusing autodetection that sniffs the compiler
           # binary's name).
+          # LLVM SÜRÜMÜ SABİT: apt llvm-18-dev kuruyor ama koşucu görüntüsünde
+          # llvm-17 de var ve `find_package(LLVM)` ipucu verilmeyince ONU
+          # seçiyordu — yayınlanan v3.38.x Linux ikilisinin RUNPATH'i
+          # /usr/lib/llvm-17/lib idi (ölçüldü 2026-10-02, llvm-readelf -d),
+          # yani "CI 18 ile derler" belgesi aylarca doğru değildi ve 120 MB'lık
+          # llvm-18-dev indirmesi boşa gidiyordu. LLVM_DIR kurulu 18'e kilitli;
+          # dinamik bağ kapısı RUNPATH'i /usr altında gördüğü sürece yeşil.
+          LLVM_DIR="$(llvm-config-18 --cmakedir)"
           cmake_args="-DCMAKE_BUILD_TYPE=Release
+            -DLLVM_DIR=${LLVM_DIR}
             -DCMAKE_C_COMPILER_LAUNCHER=ccache
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
           if [ -n "${TULPAR_VERSION}" ]; then
             cmake_args="${cmake_args} -DTULPAR_VERSION=${TULPAR_VERSION}"
           fi
           cmake .. ${cmake_args}
+          grep -E 'LLVM_DIR|Found LLVM' CMakeCache.txt | head -3 || true
           cmake --build . --config Release -j$(nproc)
         timeout-minutes: 10
+
+      # SURUM TUTARLILIGI: ikilinin `version` dizgisi etiket derlemesinde
+      # etiketin kendisi, digerlerinde `git describe` olmali. Eskiden
+      # CMakeLists'teki elle yazilmis `3.13.1` v3.37.x cikmisken gomuluyordu
+      # ve bunu olcen hicbir sey yoktu. Betik kendi pozitif kontrollerini
+      # (override / git'siz dizin / depo) da kosar.
+      - name: Surum etiketle tutarli mi
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: bash tools/surum_denetle.sh build/tulpar
+        timeout-minutes: 2
+
+      # Etikette yeniden kullanim icin KAYIT: bu koşumun derledigi agac ve
+      # ikiliye gomulen surum (tools/yeniden_kullanim_karar.sh bunlari etiketle
+      # karsilastirir; ikili ayrica calistirilarak olculur).
+      - name: Derleme bilgisi (etikette yeniden kullanim icin)
+        timeout-minutes: 2
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        shell: bash
+        run: |
+          mkdir -p _bilgi
+          { echo "agac=$(git rev-parse 'HEAD^{tree}')"; echo "surum=${TULPAR_VERSION:-}"
+             echo "ikili=$(build/tulpar version 2>&1 | tr -d '\r' | head -1)"; echo "olay=$GITHUB_EVENT_NAME"; } > _bilgi/derleme-bilgisi.txt
+          cat _bilgi/derleme-bilgisi.txt
+
+      - name: Upload derleme bilgisi
+        timeout-minutes: 5
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: derleme-bilgisi-linux-x64
+          path: _bilgi/derleme-bilgisi.txt
 
       # Test failures used to be masked with `continue-on-error: true`,
       # which hid a months-long Linux regression where every example
@@ -315,7 +311,10 @@ jobs:
       - name: Run tests
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
         run: |
-          cp build/tulpar tulpar
+          # Kopya HER ZAMAN yeni inode'a (önce sil): macOS'ta çalıştırılmış bir
+          # Mach-O'nun yerinde üzerine yazılması `Killed: 9` üretiyor (aşağıda
+          # macOS işindeki ölçüm); Linux'ta zararsız ama alışkanlık tek olsun.
+          rm -f tulpar && cp build/tulpar tulpar
           chmod +x tulpar
           chmod +x build.sh
           ./build.sh test
@@ -328,9 +327,10 @@ jobs:
         # 2026-09-01 — 10 min was NOT headroom any more; measured, not guessed:
         #   * the example count grew 87 -> 129 (the `examples/en/` twins were
         #     never run before 2026-08-25; adding them ~doubled the set), and
-        #   * the new `scene3d_*` / `tame3d_*` examples are far heavier per
-        #     file — each one recompiles `lib/scene3d.tpr` (~16k lines) from
-        #     scratch, since there is no precompiled-module cache.
+        #   * the then-new `scene3d_*` / `tame3d_*` examples were far heavier
+        #     per file — each one recompiled `lib/scene3d.tpr` (~16k lines).
+        #     (Both sets are gone since 2026-11-30 — the tame line was
+        #     removed — so this budget is now generous.)
         # Two consecutive runs of the SAME tree straddled the limit: 9m46s
         # (passed, 14s to spare) and >10m (timed out). A threshold that a
         # runner's speed variance can flip is a flake, not a guard.
@@ -338,9 +338,99 @@ jobs:
         # slower => ~12 min expected. 25 min is ~2x that — enough to absorb a
         # slow runner, still tight enough to catch a genuine hang.
         #
-        # The real fix is a precompiled-module cache so 30 scene3d examples
-        # stop rebuilding the same library 30 times; until then, budget honestly.
         timeout-minutes: 25
+
+      # WEB + ANDROID DIST ARŞİVLERİ (K174/K232). `wasm/dist` ve `android/dist`
+      # gitignore'lu ve CI'da HİÇ üretilmiyordu, yani `build.sh suites`
+      # içindeki dist_archive_audit.py ve Android derleme dumanı burada her
+      # zaman "arşiv yok — atlandı" diyordu. Sonuç (ölçüldü 2026-09-27):
+      # yereldeki arşivlerde codegen'in çağırdığı 6 çekirdek sembol yoktu
+      # (aot_persist_escape, aot_sarr_new, ...) — her `--target=web/android`
+      # derlemesi link'te ölüyordu ve CI yeşildi. Arşivler artık burada
+      # kaynaktan üretiliyor; iki kapı da GERÇEK ölçüm yapıyor. Maliyet
+      # yerelde ölçüldü (Ryzen 7 9800X3D): web 22 sn, android (iki ABI) ~90 sn.
+      # Emscripten sürümü yerelde vendored olanla aynı (5.0.0); NDK
+      # runner'da hazır ($ANDROID_NDK_LATEST_HOME).
+      - name: Emscripten (web dist arsivi icin)
+        timeout-minutes: 10
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 5.0.0
+          actions-cache-folder: emsdk-cache
+
+      # Arsivleri artik PARALEL `dist-arsivleri` isi uretiyor (2026-10-30: kritik
+      # yoldan ~166 s cikti); burada onun bitmesi beklenir ve arsivler indirilir.
+      # Emscripten yukaridaki adimda yine kuruluyor: suites'teki web link kapisi
+      # (tests/web_try_catch.sh) em++ ile GERCEKTEN link ediyor. Paralel is
+      # duserse bu adim kirmizi -> zorunlu check build-linux onun sonucunu tasir.
+      # main push'ta (yeniden kullanim duserse) arsivler yerinde uretilir.
+      - name: Dist arsivleri (paralel isten / main'de yerinde)
+        id: dist
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash tools/ci_dist_bekle.sh
+        timeout-minutes: 22
+
+      - name: Dist arsivlerini indir (paralel is)
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true' && steps.dist.outputs.kaynak == 'paralel'
+        timeout-minutes: 5
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-arsivleri
+          path: .
+
+      - name: Dist arsivleri yerinde mi
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        timeout-minutes: 2
+        run: |
+          for f in wasm/dist/libtulpar_runtime_web.a android/dist/arm64-v8a/libtulpar_runtime_android.a android/dist/x86_64/libtulpar_runtime_android.a android/dist/arm64-v8a/libtulpar_android_kabuk.a android/dist/x86_64/libtulpar_android_kabuk.a; do
+            [ -s "$f" ] || { echo "::error::$f yok ya da bos (kaynak: ${{ steps.dist.outputs.kaynak }})"; exit 1; }
+          done
+          ls -la wasm/dist android/dist/*/
+          # Arsivler BU koşumda uretildi: sonraki adimlarda (suites) eksik ya da
+          # bulunamayan arsiv artik "gelistiricide NDK yok" degil, KUSUR.
+          echo "TULPAR_DIST_ZORUNLU=1" >> "$GITHUB_ENV"
+
+      # BUNDLETOOL (SHA'lı) — `tests/android_aab.sh` (`build.sh suites`, Android
+      # dumanının içinde) bundletool-all jar'ı ve Android SDK'sı yoksa GÖRÜNÜR
+      # atlıyordu; CI'da ikisi de yoktu, yani `--aab` kapısı burada HİÇ ölçmüyordu
+      # (tulpar-engine planı §1.9, karar 11, 2026-10-26). Jar sabit sürüm + sabit
+      # SHA-256 ile indirilir (1.18.3; özet 2026-10-26'da GitHub sürümünden ve
+      # yereldeki kopyadan aynı ölçüldü). Pozitif kontrol: tek baytı bozulmuş
+      # kopya aynı denetimden GEÇMEMELİ. TULPAR_AAB_ZORUNLU=1: kapı bu işte atlarsa
+      # KIRMIZI (araç burada kuruldu; atlama artık kusur).
+      - name: bundletool (SHA'li) + Android SDK yolu
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: |
+          BT_SURUM=1.18.3
+          BT_OZET=a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
+          d="$RUNNER_TEMP/bundletool"; mkdir -p "$d"
+          curl -fsSL --retry 3 -o "$d/bundletool-all.jar" \
+            "https://github.com/google/bundletool/releases/download/$BT_SURUM/bundletool-all-$BT_SURUM.jar"
+          echo "$BT_OZET  $d/bundletool-all.jar" | sha256sum -c -
+          cp "$d/bundletool-all.jar" "$d/bozuk.jar"
+          printf 'X' | dd of="$d/bozuk.jar" bs=1 seek=100 conv=notrunc 2>/dev/null
+          if echo "$BT_OZET  $d/bozuk.jar" | sha256sum -c - >/dev/null 2>&1; then
+            echo "::error::bundletool ozet denetimi bozuk kopyayi GECIRDI — denetim bir sey olcmuyor"; exit 1
+          fi
+          rm -f "$d/bozuk.jar"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          ls -d "$sdk"/build-tools/* >/dev/null 2>&1 || { echo "::error::Android SDK build-tools yok ($sdk)"; exit 1; }
+          {
+            echo "TULPAR_BUNDLETOOL_ALL=$d/bundletool-all.jar"
+            echo "TULPAR_ANDROID_SDK=$sdk"
+            echo "TULPAR_AAB_ZORUNLU=1"
+          } >> "$GITHUB_ENV"
+          # tests/android_ndk_taban.sh (suites): arsivler kosucunun EN ESKI r27 NDK'siyla
+          # GERCEKTEN linklenmeli (kullanici tabani; arsivler 27.0 ile uretildi). Atlama KIRMIZI.
+          taban=$(ls -d "$sdk"/ndk/27.* 2>/dev/null | sort -V | head -1)
+          [ -n "$taban" ] || { echo "::error::kosucuda r27 NDK yok ($sdk/ndk: $(ls "$sdk/ndk" | tr '\n' ' '))"; exit 1; }
+          { echo "TULPAR_ANDROID_NDK_TABAN=$taban"; echo "TULPAR_ANDROID_NDK_TABAN_ZORUNLU=1"; } >> "$GITHUB_ENV"
+          echo "taban NDK (link kapisi): $taban"
+          java -jar "$d/bundletool-all.jar" version
+        timeout-minutes: 5
 
       # tests/*.test.tpr regression suites (gömülü `test` kitaplığı,
       # jest tarzı assert'ler). `./build.sh test` YALNIZ examples/ üzerinde
@@ -352,6 +442,10 @@ jobs:
       # hata sayar, yani bir paket sessizce "koşmuyor" duruma düşemez.
       - name: Run tests/*.test.tpr suites
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        env:
+          # DAP denetimi gdb yoksa görünür atlıyor (macOS'ta gdb yok). Linux'ta
+          # gdb kurulu olmalı; eksikse atlama KIRMIZI olsun, sessiz sarı değil.
+          TULPAR_DAP_ZORUNLU: "1"
         run: ./build.sh suites
         timeout-minutes: 15
 
@@ -380,7 +474,22 @@ jobs:
       # Compiles the helper standalone against FIPS 180-4 reference
       # vectors. Cheap (~1s) and orthogonal to the main `tulpar` binary
       # so a regression in this isolated unit fails fast.
+      # CI hiz mekanizmalarinin pozitif kontrolleri (2026-10-30): surum tahmini
+      # (ayni hesap otomatik-surum'da), etikette yeniden kullanim karari (agac /
+      # surum / koşum / ikili farkli -> sifirdan), paralel dist isinin sonucunu
+      # build-linux'un tasimasi. Sahte `gh` + gecici git depolari; ag yok.
+      - name: CI hiz mekanizmalari kapisi
+        timeout-minutes: 3
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: |
+          bash tools/sonraki_surum.sh --oz-test
+          bash tools/yeniden_kullanim_karar.sh --oz-test
+          bash tests/ci_surum.sh
+          bash tests/ci_yeniden_kullan.sh
+          bash tests/ci_dist_bekle.sh
+
       - name: SHA-256 helper test
+        timeout-minutes: 5
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
         run: |
           g++ -std=c++17 tests/sha256_smoke.cpp src/pkg/sha256.cpp \
@@ -388,19 +497,39 @@ jobs:
           ./sha256_smoke
 
       - name: Prepare artifact
+        timeout-minutes: 10
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
         run: |
           mkdir -p dist
           cp build/tulpar dist/tulpar-linux-x64
           cp build/libtulpar_runtime.a dist/libtulpar_runtime-linux-x64.a
 
+      # DİNAMİK BAĞ KAPISI — yayınlanan ikili yalnız dağıtımın temel
+      # kitaplıklarına mı bağlı (glibc, libstdc++/libgcc_s, zlib, zstd, tinfo,
+      # OpenSSL 3)? LLVM statik (68 MB); bir libLLVM*.so ya da /usr, /lib
+      # dışı bir RUNPATH gelirse KIRMIZI. v3.38.0'da ölçülen durum kilitli —
+      # liste ve gerekçe tools/dinamik_bag_denetle.sh başlığında. Önce kapının
+      # kendi pozitif kontrolü (geçici dizindeki .so'ya bağlı ikili KIRMIZI).
+      #
+      # KULLANICI İKİLİSİ de ölçülür (tests/kullanici_ikili_bag.sh): `tulpar
+      # build` ile TLS'ye dokunan bir program linklenir, koşar ve ÇIKTISININ
+      # NEEDED listesi aynı kümede kalır (libssl.so.3/libcrypto.so.3 izinli).
+      # Linux'ta bugün zaten böyleydi — kilitleniyor; macOS'ta değildi (orada).
+      - name: Dinamik bag kapisi
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: |
+          bash tools/dinamik_bag_denetle.sh --oz-sinama
+          bash tools/dinamik_bag_denetle.sh dist/tulpar-linux-x64
+          TULPAR_TLS_ZORUNLU=1 bash tests/kullanici_ikili_bag.sh dist/tulpar-linux-x64
+        timeout-minutes: 3
+
       # UÇTAN UCA AOT DUMANI. "tulpar ikilisi oluştu" ile "tulpar çalışıyor"
       # ayrı iddialar ve macOS'ta ikincisi UZUN SÜRE hiç ölçülmedi: o iş yalnız
       # derleyip artefakt yüklüyordu. Sonuç, 2026-09-02'de ölçüldü — yayınlanan
       # `tulpar-macos-universal` ile HİÇBİR program derlenemiyordu
       # (`ld: library 'ssl' not found`) ve bu aylarca fark edilmedi; ancak
-      # TameEngine paketleme adımı orada ilk kez bir `tulpar build` çağırınca
-      # ortaya çıktı. Yani bulunması tesadüftü.
+      # (artık kaldırılmış) TameEngine paketleme adımı orada ilk kez bir
+      # `tulpar build` çağırınca ortaya çıktı. Yani bulunması tesadüftü.
       #
       # Bu adım o boşluğu kapatıyor: derle → linkle → ÇALIŞTIR → çıktıyı
       # karşılaştır, artı doğrudan koşum yolu, stdlib (dosya + JSON) ve sürüm
@@ -411,38 +540,11 @@ jobs:
         run: bash tests/aot_smoke.sh dist/tulpar-linux-x64
         timeout-minutes: 5
 
-      # TameEngine (3B sahne editörü) İNDİRİLEBİLİR bir paket olarak.
-      # Editör bir Tulpar programı; derleyiciyi indiren biri onu kendisi
-      # derlemek zorundaydı, yani pratikte yayınlanmış değildi.
-      #
-      # Çıplak ikili YETMİYOR: editörün doku/ses/model gezginleri yolları
-      # ÇALIŞMA DİZİNİNE göre globluyor (`examples/assets/dokular/*.png`,
-      # `.../sesler/*.wav`, `varliklar/*.glb`) ve şablonlar aynı yolları
-      # kullanıyor — tek başına indirilen ikilide o listeler BOŞ çıkar ve
-      # şablonlar dokusuz kurulur. Betik o düzeni koruyarak paketliyor ve
-      # paketin KENDİSİNİ denetliyor (listeler dolu mu, derleme artığı
-      # sızmış mı, ikili gerçekten açılıyor mu).
-      #
-      # Her koşumda çalışıyor, yalnız etiketlerde değil: yayın yolunun tek
-      # kez ve en kötü anda sınanması bu depoda defalarca pahalıya patladı.
-      - name: Package TameEngine
-        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
-        run: |
-          cp build/tulpar tulpar && chmod +x tulpar
-          bash tools/package_tameengine.sh linux-x64 dist
-        timeout-minutes: 15
-
-      - name: Upload TameEngine bundle
-        if: needs.detect-docs-only.outputs.docs_only != 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: TameEngine-linux-x64
-          path: dist/TameEngine-linux-x64.tar.gz
-
       # Upload runs unconditionally — `dist/tulpar-linux-x64` was
       # placed there either by the reuse step (downloaded from PR run)
       # or by Prepare artifact (copied from build/).
       - name: Upload artifact
+        timeout-minutes: 10
         if: needs.detect-docs-only.outputs.docs_only != 'true'
         uses: actions/upload-artifact@v7
         with:
@@ -450,96 +552,839 @@ jobs:
           path: dist/tulpar-linux-x64
 
       - name: Upload runtime library
+        timeout-minutes: 10
         if: needs.detect-docs-only.outputs.docs_only != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: libtulpar_runtime-linux-x64
           path: dist/libtulpar_runtime-linux-x64.a
 
+  # ---------------------------------------------------------------------
+  # WINDOWS (MSYS2 UCRT64) — 2026-09-21'de geri geldi; 2026-11-22'de MINGW64'ten UCRT64'e tasindi: MSYS2 MINGW64 ortamini
+  # kaldiriyor (msys2.org/news 2026-03-15, 2026-10-24: leaf paketlerin MINGW64 derlemeleri siliniyor; Tulpar Engine'in
+  # mingw-w64-x86_64-glfw paketi 2026-11-22'de gitti). Yayinlanan tulpar.exe + libtulpar_runtime-windows-x64.a UCRT;
+  # kullanicinin AOT link surucusu de UCRT64 olmali — tulpar link oncesi denetler (aot_pipeline.cpp aot_windows_crt_uyumlu).
+  #
+  # TESTLERI DE KOSUYOR (2026-09-21, ikinci tur). Ilk yazimda "pahali" diye
+  # atlanmisti; OLCULDU ve gerekce tutmadi: derleme-yalniz Windows isi
+  # 3 dk 35 sn surdu, ayni kosumda Linux 13 dk 46 sn, macOS 7 dk 17 sn. Yani
+  # Windows en hizli ayakti ve is akisinin toplam suresini BELIRLEMIYORDU;
+  # ornekleri + suitleri eklemek onu yine en uzun isin altinda birakiyor.
+  # "Derleniyor" ile "dogru calisiyor" ayri iddialar, ikincisi de artik
+  # Windows'ta olculuyor.
+  #
+  # Python denetimleri (fmt_audit, lsp_audit, builtin_audit ...) burada
+  # KOSMUYOR: platformdan bagimsizlar ve Linux ayagi hepsini kosuyor; MSYS2'ye
+  # python cekmek paket listesini ve sureyi bosuna buyuturdu.
+  # ---------------------------------------------------------------------
+  # WEB + ANDROID DIST ARSIVLERI — build-linux'tan AYRI, paralel (2026-10-30).
+  # Neden ayri: arsivleri uretmek (emscripten + iki ABI NDK) Linux isinin kritik
+  # yolunda ~190 s idi ve derleme + ornek testlerinden BAGIMSIZ (PR #490
+  # koşumu 41030403942: emsdk 25 s, arsivler 166 s). build-linux suites'ten
+  # once bu isin bitmesini bekler (tools/ci_dist_bekle.sh) ve arsivleri indirir;
+  # bu is duserse build-linux kirmizi olur. Zorunlu check adi degismedi.
+  # main push'ta kosmaz: orada build-linux PR artefaktini yeniden kullanir;
+  # kullanamazsa arsivleri kendisi yerinde uretir.
+  dist-arsivleri:
+    timeout-minutes: 30
+    needs: detect-docs-only
+    if: needs.detect-docs-only.outputs.docs_only != 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        timeout-minutes: 5
+        with:
+          sparse-checkout: |
+            /*
+            !wasm/emsdk
+          sparse-checkout-cone-mode: false
+
+      - name: Emscripten
+        timeout-minutes: 10
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 5.0.0
+          actions-cache-folder: emsdk-cache
+
+      # TABAN NDK SABIT (2026-12-12): arsivler eskiden ${ANDROID_NDK_LATEST_HOME} ile
+      # (kosucunun EN YENI NDK'si) uretiliyordu. v3.48.1/v3.49.0 kitleri boylece NDK 30
+      # (clang 21) ile cikti ve NDK 30'un libc++'inda olup 27/28/29'da olmayan
+      # std::__ndk1::__hash_memory'yi istedi — NDK 27/29 kurulu Windows PC'de link dustu.
+      # Eski NDK'yla uretilen arsiv yeni NDK'larla linklenir, tersi linklenmez.
+      - name: Taban NDK (sabit surum)
+        timeout-minutes: 8
+        run: bash tools/ci_ndk_taban.sh
+
+      - name: Dist arsivleri (web + android)
+        timeout-minutes: 15
+        run: |
+          test -x "$TULPAR_ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar" || {
+            echo "::error::NDK yok ($TULPAR_ANDROID_NDK) — android dist kapisi olcemez"; exit 1; }
+          # vm.cpp src/embedded_libs.h'yi istiyor; build-linux'ta onu CMake
+          # yapilandirmasi uretiyor. Burada ayni betik, betik kipinde (LLVM'siz).
+          cmake -P cmake/EmbedLibraries.cmake
+          ./wasm/build_runtime_web.sh
+          ./android/build_runtime_android.sh
+          ls -la wasm/dist android/dist/*/
+
+      # KIT YAYINLANMADAN ONCE: arsivler taban NDK'nin libc++'iyla linklenebilir mi
+      # (tests/android_ndk_taban.sh (1) sembol + (1') yapay nesne). Bu iste tulpar yok,
+      # gercek link (2) build-linux/build-windows suites'inde ve Windows APK adiminda.
+      # POZITIF KONTROL (k): NDK 30 ile derlenmis v3.49.0 kitinin arsivleri AYNI
+      # denetimde KIRMIZI olmali — sabit etiket, indirilemezse adim kirmizi.
+      - name: Taban NDK kapisi (kit yayinlanmadan once)
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          k="$RUNNER_TEMP/kotu_kit"; mkdir -p "$k"
+          gh release download v3.49.0 -R "$GITHUB_REPOSITORY" -p tulpar-android-kit.tar.gz -D "$k"
+          tar -xzf "$k/tulpar-android-kit.tar.gz" -C "$k"
+          TULPAR_ANDROID_NDK_TABAN_ZORUNLU=1 TULPAR_ANDROID_NDK_TABAN="$TULPAR_ANDROID_NDK" \
+          TULPAR_ANDROID_NDK_TABAN_KOTU="$k/android/dist" \
+            bash tests/android_ndk_taban.sh --yalniz-sembol
+
+      # Surumun Android kiti bu arsivlerden paketleniyor (release isi). Paketleyici
+      # burada da kosar: kitin yapisi yayin etiketinde ILK KEZ kirilmasin.
+      - name: Android kiti deneme paketi
+        timeout-minutes: 3
+        run: |
+          bash tools/android_kiti_paketle.sh android android/dist "TulparLang deneme" /tmp/tulpar-android-kit.tar.gz
+
+      - name: Upload dist arsivleri
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-arsivleri
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            wasm/dist
+            android/dist
+            !wasm/dist/obj
+            !android/dist/*/obj
+
+  build-windows:
+    # Is duzeyi sinir: adim sinirlarinin YAKALAYAMADIGI asilmalar icin
+    # (adimsiz bekleme, Post adimlari). Olculen en uzun basarili is
+    # suresinin birkac kati.
+    timeout-minutes: 45
+    # `build-linux`'taki ayni gerekce: is KOSAR, adimlar bayraga gore atlanir.
+    needs: detect-docs-only
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Docs-only skip notice
+        timeout-minutes: 2
+        if: needs.detect-docs-only.outputs.docs_only == 'true'
+        shell: pwsh
+        run: Write-Host "Docs-only change detected; build steps will be skipped (job reports success)."
+
+      - uses: actions/checkout@v6
+        timeout-minutes: 5
+        if: needs.detect-docs-only.outputs.docs_only != 'true'
+        with:
+          # SURUM (2026-10-02): `tulpar --version` git etiketinden uretiliyor
+          # (cmake/TulparVersion.cmake, `git describe`). Sig klonda (varsayilan
+          # fetch-depth 1) etiket ulasilamaz ve dal derlemesi "0.0.0-dev+g<sha>"
+          # derdi. Tam gecmis + blobsuz (filter): commit/agac geliyor, dosya
+          # icerikleri yalniz checkout'un istedikleri.
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !wasm/emsdk
+          sparse-checkout-cone-mode: false
+
+      # Linux/macOS ile ayni surum + yeniden kullanim deseni. Windows'ta main
+      # push yeniden kullanimi HIC yoktu: her birlesmede 6-9 dk sifirdan (2026-10-30).
+      # SURUM: etikette etiketin kendisi, main'e acilan PR'da BIRLESINCE CIKACAK
+      # surumun tahmini (tools/ci_surum.sh — otomatik-surum.yml ile ayni hesap,
+      # tools/sonraki_surum.sh). TULPAR_VERSION GITHUB_ENV'e yazilir; derleme,
+      # surum denetimi ve Windows kurulumcusu oradan okur. PR ikilisi boylece
+      # etikette OLDUGU GIBI yayinlanabilir (asagida yeniden kullanim).
+      - name: Surum (etiket / PR tahmini)
+        timeout-minutes: 4
+        if: needs.detect-docs-only.outputs.docs_only != 'true'
+        shell: bash
+        env:
+          PR_GOVDE: ${{ github.event.pull_request.body }}
+        run: bash tools/ci_surum.sh
+
+      # YENIDEN KULLANIM (tools/ci_yeniden_kullan.sh): main push'ta birlesen PR'in
+      # yesil koşumundan; `v*` etiketinde KATI karar (agac = PR koşumunun
+      # derledigi agac, gomulu surum = etiket — ikili calistirilip olculur, PR
+      # birlesmis, koşum yesil; tools/yeniden_kullanim_karar.sh). Biri tutmazsa
+      # sifirdan derlenir (eski yol); karar ve sebep is ozetinde. Etiket isi
+      # boylece uc platformu yeniden derleyip testleri ikinci kez kosmuyor:
+      # yayinlanan bayt = PR'da test edilen bayt (2026-10-30; once ~10-11 dk).
+      - name: Try to reuse PR's build artifacts
+        timeout-minutes: 10
+        id: reuse
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash tools/ci_yeniden_kullan.sh windows-x64
+
+      # MSYS2 ucrt64, bir Windows runner'inda TAM bir LLVM gelistirme agacini
+      # (basliklar + LLVM*.dll.a) 30+ dakikalik bir vcpkg/kaynak derlemesi
+      # olmadan almanin tek gercekci yolu: resmi LLVM Windows kurulumu ve
+      # Chocolatey yalnizca derleyici dagitimini veriyor, linklediğimiz statik
+      # kutuphaneler (LLVMCore, LLVMSupport, ...) orada yok.
+      #
+      # Paket listesi dar tutuldu (3.13.0 oncesi isten devralindi): `toolchain`
+      # meta-paketi butun GCC ailesini cekiyor, bize yalniz gcc (g++ ile
+      # birlikte) lazim. `git` de yok — CMakeLists git'e bakmiyor.
+      #
+      # `clang` LISTEDE OLMAK ZORUNDA ve bu OLCULDU (2026-09-21): derleyiciyi
+      # gcc ile derliyoruz, ama URETILEN tulpar.exe AOT link adiminda
+      # `clang++` CAGIRIYOR (aot_pipeline.cpp, PLATFORM_WINDOWS kolu). Eski
+      # is akisi clang'i "yalniz bir surum satiri icin duruyor" diye
+      # cikarmisti — dogruydu, CUNKU O IS TEST KOSMUYORDU. Testler eklenince
+      # butun ornekler `[AOT] Error: Linking failed (code 1)` ile dustu:
+      # derleyici uretiliyor ama HICBIR PROGRAM derleyemiyordu.
+      - name: MSYS2 (UCRT64)
+        timeout-minutes: 15
+        id: msys2
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          cache: true
+          # `diffutils` (mingw- onekSIZ, cunku bash'in kullandigi MSYS
+          # tarafindaki arac): setup-msys2'nin kurulumunda `diff` YOK ve
+          # tests/fmt_audit.sh onunla calisiyor. Olculdu 2026-09-21: 147
+          # dosyanin 147'si "IDEMPOTENT DEGIL" dedi — tek bir bicimlendirici
+          # hatasi degil, sadece `diff: command not found`. Python denetimleri
+          # (fmt_audit.py, lsp_audit.py, builtin_audit.py, ...) bilerek
+          # EKLENMEDI: hepsi platformdan bagimsiz kaynak denetimi ve Linux
+          # isinde zaten kosuyor; buraya python getirmek dist arsiv
+          # denetimini de tetikler ve bu isin olcmesi gereken sey degil.
+          # `perl` ACIKCA (2026-12-24): async_arena.sh / sarkan_isaretci.sh
+          # zaman siniri icin kullaniyor. Eskiden `git`in bagimliligi olarak
+          # kendiliginden geliyordu; MSYS2 git 2.56.1-2 onu birakti ve kapi
+          # "perl: command not found" ile dustu.
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-llvm
+            mingw-w64-ucrt-x86_64-ccache
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-zstd
+            mingw-w64-ucrt-x86_64-libxml2
+            mingw-w64-ucrt-x86_64-openssl
+            diffutils
+            git
+            perl
+
+      # ccache yolu is alanina gore: `~` msys2 ile pwsh arasinda FARKLI
+      # cozuluyor ve onbellek gidis-donusu tutmuyordu.
+      - name: Restore ccache
+        timeout-minutes: 5
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ runner.os }}-msys2-ccache-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-msys2-ccache-
+
+      - name: Build with LLVM
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+        run: |
+          llvm-config --version
+          mkdir -p build-windows
+          cd build-windows
+          cmake_args="-G Ninja
+            -DCMAKE_BUILD_TYPE=Release
+            -DCMAKE_C_COMPILER=gcc
+            -DCMAKE_CXX_COMPILER=g++
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          if [ -n "${TULPAR_VERSION}" ]; then
+            cmake_args="${cmake_args} -DTULPAR_VERSION=${TULPAR_VERSION}"
+          fi
+          cmake .. ${cmake_args}
+          cmake --build . --config Release -j
+        timeout-minutes: 25
+
+      - name: ccache stats
+        timeout-minutes: 5
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+        run: ccache -s
+
+      # DUMAN: uretilen .exe GERCEKTEN calisiyor mu? Derleme basarili olup
+      # ikilinin acilmamasi (eksik DLL, yanlis alt sistem) Windows'ta en sik
+      # ariza; `--version` bunu bir saniyede olcer.
+      - name: Duman (tulpar.exe --version)
+        timeout-minutes: 2
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: ./build-windows/tulpar.exe version
+
+      - name: Surum etiketle tutarli mi
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: bash tools/surum_denetle.sh build-windows/tulpar.exe
+        timeout-minutes: 2
+
+      # Etikette yeniden kullanim icin KAYIT: bu koşumun derledigi agac ve
+      # ikiliye gomulen surum (tools/yeniden_kullanim_karar.sh bunlari etiketle
+      # karsilastirir; ikili ayrica calistirilarak olculur).
+      - name: Derleme bilgisi (etikette yeniden kullanim icin)
+        timeout-minutes: 2
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: |
+          mkdir -p _bilgi
+          { echo "agac=$(git rev-parse 'HEAD^{tree}')"; echo "surum=${TULPAR_VERSION:-}"
+             echo "ikili=$(build-windows/tulpar.exe version 2>&1 | tr -d '\r' | head -1)"; echo "olay=$GITHUB_EVENT_NAME"; } > _bilgi/derleme-bilgisi.txt
+          cat _bilgi/derleme-bilgisi.txt
+
+      - name: Upload derleme bilgisi
+        timeout-minutes: 5
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: derleme-bilgisi-windows-x64
+          path: _bilgi/derleme-bilgisi.txt
+
+      # AOT linkleyicisi `clang++` cagiriyor. Yoksa her ornek ayni anlamsiz
+      # satirla duser ("Linking failed (code 1)") ve 23 kirmizi satirin
+      # ardindaki tek sebep gorunmez olur. Burada TEK satirda soyluyoruz.
+      - name: AOT linkleyicisi yerinde mi (clang++)
+        timeout-minutes: 2
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: |
+          if ! command -v clang++ >/dev/null 2>&1; then
+            echo "::error::clang++ PATH'te yok — uretilen tulpar.exe AOT link adiminda onu cagiriyor, yani hicbir program derlenemez. MSYS2 paket listesine mingw-w64-ucrt-x86_64-clang ekleyin."
+            exit 1
+          fi
+          clang++ --version | head -1
+          # CRT: PATH'teki surucu UCRT olmali (tulpar.exe de UCRT; aot_windows_crt_uyumlu ayni soruyu sorar)
+          echo '' | clang++ -dM -E -x c -include _mingw.h - | grep -E '^#define _UCRT( |$)' || { echo "::error::PATH'teki clang++ UCRT degil"; exit 1; }
+
+      # CRT DENETIMININ POZITIF KONTROLU (2026-11-22, UCRT64 gocu): tulpar link oncesi surucunun CRT'sini sorar ve kendi CRT'siyle
+      # karsilastirir. Iki SAHTE surucu (cmd .bat): _UCRT basmayan (MINGW64/msvcrt gibi) -> CRT hatasi beklenir; _UCRT basan ama linki
+      # beceremeyen -> CRT denetimi GECER, link baska sebeple duser (CRT hatasi metni GORUNMEMELI). Ikisi birlikte denetimin hem
+      # dustugunu hem de yanlis alarm vermedigini olcer; ek paket gerekmez.
+      - name: CRT denetimi pozitif kontrolu (sahte surucu)
+        timeout-minutes: 5
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: |
+          # msys2 kabugu `bash -e` ile kosar: BEKLENEN sekilde dusen tulpar cagrisi betigi printf'ten once olduruyordu (ilk
+          # kosum: cikti bos, cikis 1). Cikis kodlari `|| k=$?` ile yakalanir.
+          set -uo pipefail
+          t="$(cygpath -u "$RUNNER_TEMP")/crt_kontrol"; mkdir -p "$t"; w="$(cygpath -w "$t")"; tul="$(cygpath -u "$GITHUB_WORKSPACE")/tulpar.exe"
+          [ -x "$tul" ] || tul="$(cygpath -u "$GITHUB_WORKSPACE")/build-windows/tulpar.exe"
+          printf '@echo #define __MINGW32__ 1\r\n@exit /b 0\r\n' > "$t/sahte_msvcrt.bat"
+          printf '@echo #define _UCRT 1\r\n@exit /b 1\r\n' > "$t/sahte_ucrt.bat"
+          cp examples/01_hello_world.tpr "$t/crt.tpr"
+          desen='Iki C calisma zamani|Two C runtimes'
+          k1=0; o1="$(cd "$t" && TULPAR_CC="$w\\sahte_msvcrt.bat" "$tul" --aot crt.tpr 2>&1)" || k1=$?
+          k2=0; o2="$(cd "$t" && TULPAR_CC="$w\\sahte_ucrt.bat" "$tul" --aot crt.tpr 2>&1)" || k2=$?
+          k3=0; o3="$(cd "$t" && TULPAR_CRT_DENETIMI=0 TULPAR_CC="$w\\sahte_msvcrt.bat" "$tul" --aot crt.tpr 2>&1)" || k3=$?
+          printf '%s\n--- (cikis %s)\n%s\n--- (cikis %s)\n%s\n--- (cikis %s)\n' "$o1" "$k1" "$o2" "$k2" "$o3" "$k3"
+          grep -qE "$desen" <<< "$o1" || { echo "::error::msvcrt sahte surucusu CRT hatasi VERMEDI — denetim olcmuyor"; exit 1; }
+          if grep -qE "$desen" <<< "$o2"; then echo "::error::UCRT sahte surucusunde CRT hatasi verildi — yanlis alarm"; exit 1; fi
+          if grep -qE "$desen" <<< "$o3"; then echo "::error::TULPAR_CRT_DENETIMI=0 denetimi kapatmadi"; exit 1; fi
+          [ "$k1" != 0 ] && [ "$k2" != 0 ] || { echo "::error::sahte surucuyle link basarili sayildi"; exit 1; }
+          echo "CRT denetimi: msvcrt surucusu reddedildi, UCRT surucusu gecti (link sahte surucude dustu), kapatma calisti"
+
+      # Paketleme + DLL KAPISI: Windows dagitimi kendi kendine yeten bir
+      # klasor olmali. Ikilinin ITHALAT TABLOSU okunuyor; sistem DLL'i ya da
+      # pakete konan DLL olmayan tek bir bagimlilik bile isi KIRMIZI yapar.
+      # (CMakeLists'teki LLVM statik/dylib secimi tam olarak bu kapiya
+      # dayaniyor: dylib'e dusen bir derleme burada yakalanir.)
+      # Test kosucusu ikiliyi depo kokunde ariyor. MSYS2'de `./tulpar`
+      # cagrisi `tulpar.exe`e cozuluyor; harness'lar da zaten `.exe` yedegi
+      # tutuyor (tests/typeinfer/run.sh).
+      - name: Ikiliyi koke koy
+        timeout-minutes: 2
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: |
+          cp build-windows/tulpar.exe tulpar.exe
+          cp build-windows/libtulpar_runtime.a libtulpar_runtime.a
+          chmod +x tulpar.exe build.sh
+
+      # Ornekler: her biri tam bir AOT derleme + link. Windows'ta AOT
+      # linkleyicisi MSYS2'nin clang++/gcc'sini kullaniyor, yani bu adim
+      # ayni zamanda "uretilen ikili KENDI BASINA program derleyebiliyor mu"
+      # sorusunu da yanitliyor — DLL kapisinin olcemedigi tek sey buydu.
+      #
+      # ZAMAN ASIMI (2026-10-02): bu adim iki kez (2026-09-29, kosum
+      # 36541971703 ve 36558977958) 46-47 dk asili kaldi. Adim 30 dk
+      # sinirliydi ve sinir ISLEMEDI: adim "in_progress" kaldi, is
+      # "The hosted runner lost communication with the server" ile dustu —
+      # runner kaynak acligindan (CPU/bellek) sunucuyla baglantiyi kaybetti
+      # ve isi sunucu ancak kalp atisi zaman asiminda bitirdi. Yani adim
+      # siniri runner'in kendisi saglamken ise yarar; o durum icin artik
+      # olculmus surelere gore sikilastirildi (son 40 basarili kosum,
+      # 2026-10-02: Ornekler ortanca 56 sn / en cok 65 sn, Suitler 178 /
+      # 200 sn), ve her isin bir is duzeyi siniri var. Runner kaybini
+      # sinirlar onleyemez; tekrarlarsa build.sh test'in paralelligi
+      # (TULPAR_TEST_JOBS, varsayilan nproc) buradan dusurulmeli.
+      #
+      # TEKRARLADI (2026-10-05, kosum 37316074588 / is 111783568321): Ornekler
+      # 10 dk sinirina ragmen 37 dk "in_progress" kaldi, normal iptal bile
+      # islemedi (force-cancel gerekti) — yine runner kaybi. Ucuncu kez oldugu
+      # icin yukaridaki not uygulandi: Ornekler Windows'ta TULPAR_TEST_JOBS=2
+      # ile kosuyor (Suitler 2026-10-05'ten beri paralel, olculerek 4 isci:
+      # build.sh KAPI_JOBS) (runner 4 vCPU; nproc=4 iken her isci bir LLVM derlemesi
+      # + link + sunucu smoke'u tasiyordu). Bedel: Ornekler ~45 sn -> ~1,5 dk
+      # beklenir; asilan bir is 10-40 dk yakiyordu.
+      # KAYNAK IZI: runner kaybinin kok nedeni olculmuyordu (#467). Iz
+      # tools/win_kaynak_izle.sh ile ayri dosyaya; asagidaki `if: always()`
+      # adimi basiyor (adim zaman asimiyla oldurulse de).
+      # SIGTERM TANISI (2026-10-06): adim bir kez 3840 ile kesildi (PR #470,
+      # is 111891244750). 3840 = 0x0F00 = "dis kabuk SIGTERM ile oldu"
+      # (cozum: tools/win_sinyal_kodu.ps1, Kaynak izi adiminda her kosumda
+      # olculuyor). Kok neden ve duzeltme build.sh `smoke_durdur`'da. Tuzak
+      # yakalanirsa kabuk artik olmuyor: bash yakalanan sinyali on plandaki
+      # build.sh bitince isler, yani testlerin GERCEK sonucu yine sayilir ve
+      # olay bir uyari satiriyla gorunur.
+      - name: Ornekler (build.sh test)
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: |
+          trap 'echo "::warning::[tani] Ornekler adiminin dis kabugu SIGTERM aldi (eski belirti: cikis 3840) — gonderen build.sh smoke durdurma yolu olabilir, bkz. smoke_durdur"' TERM
+          bash tools/win_ebeveyn_izi.sh $$
+          bash tools/win_kaynak_izle.sh kaynak_ornekler.log &
+          IZ=$!
+          rc=0
+          ./build.sh test || rc=$?
+          kill $IZ 2>/dev/null
+          exit $rc
+        timeout-minutes: 10
+        env:
+          TULPAR_TEST_JOBS: '2'
+
+      - name: Suitler (build.sh suites)
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: |
+          trap 'echo "::warning::[tani] Suitler adiminin dis kabugu SIGTERM aldi (eski belirti: cikis 3840)"' TERM
+          bash tools/win_kaynak_izle.sh kaynak_suitler.log &
+          IZ=$!
+          rc=0
+          ./build.sh suites || rc=$?
+          kill $IZ 2>/dev/null
+          exit $rc
+        timeout-minutes: 12
+
+      - name: Kaynak izi (Windows ornekler + suitler)
+        if: always() && needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        timeout-minutes: 2
+        run: |
+          for f in kaynak_ornekler.log kaynak_suitler.log; do
+            [ -f "$f" ] || continue
+            echo "=== $f: $(wc -l < "$f") ornek; en dusuk bos bellek ==="
+            sort -t= -k2 -n "$f" | awk 'NR<=3'
+            echo "--- son 15 ---"
+            tail -n 15 "$f"
+          done
+          # 3840 = SIGTERM cozumunun pozitif kontrolu (tools/win_sinyal_kodu.ps1).
+          powershell -NoProfile -NonInteractive -File tools/win_sinyal_kodu.ps1 "$(cygpath -w /usr/bin/bash.exe)"
+
+      - name: Typeinfer kapisi
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: |
+          chmod +x tests/typeinfer/run.sh
+          ./tests/typeinfer/run.sh
+        timeout-minutes: 5
+
+      # WEBSOCKET COK CERCEVE (K270). "Ayni baglantida ardisik recv MinGW'de
+      # fd kaydiriyor / ikinci cerceveyi bozuyor" bildirimi aylarca "Windows
+      # kutusu gerekir" diye acik kaldi (HANDOFF.md, STATUS.md) — Windows CI
+      # 2026-09-21'den beri var ama cok cerceve vakasi HICBIR platformda
+      # olculmuyordu. Harness Python; bu iste python3 bilerek YOK (yukaridaki
+      # MSYS2 notu: suites'teki Python denetimlerini tetiklememek icin), o
+      # yuzden YALNIZ bu adimda kuruluyor. Linux/macOS'ta ayni harness
+      # `build.sh suites` icinde kosuyor.
+      - name: WebSocket cok cerceve (MinGW recv)
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: |
+          pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-python
+          python3 tests/ws_masked_client_smoke.py ./tulpar
+        timeout-minutes: 8
+
+      # ANDROID HEDEFI WINDOWS HOST'TAN (A8, 2026-12-12). Kurulu tulpar.exe `--target=android`
+      # derleyemiyordu: NDK yolu `prebuilt/linux-x86_64`e sabitti ve codegen Win64 ABI
+      # kararlarini (VMValue sret, _setjmpex) HOST'a gore veriyordu. Arsivler Linux'ta
+      # uretilenler (dist-arsivleri isi; kullanicinin Android kiti de onlardan paketleniyor),
+      # NDK/SDK runner'in kendi kurulumu ($ANDROID_HOME). main push'ta dist isi kosmuyor ve
+      # bu is zaten PR koşumunu yeniden kullaniyor; yeniden kullanim duserse adimlar
+      # gorunur bicimde atlanir (asagidaki notice).
+      - name: Android dist arsivleri (paralel isten)
+        id: distw
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
+        timeout-minutes: 22
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash tools/ci_dist_bekle.sh
+
+      - name: Android dist arsivlerini indir
+        if: steps.distw.outputs.kaynak == 'paralel'
+        timeout-minutes: 5
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-arsivleri
+          path: .
+
+      - name: Android hedefi atlandi (main push)
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        timeout-minutes: 1
+        shell: bash
+        run: echo "::notice::Windows Android adimlari main push'ta kosmaz (dist-arsivleri isi yok); PR koşumu olcer."
+
+      # KULLANICI TABANI (2026-12-12): asagidaki Android adimlari kosucunun EN ESKI r27
+      # NDK'siyla linkler, en yenisiyle DEGIL. Surucu kendi basina en yeni NDK'yi secer
+      # (find_android_ndk) — o yuzden v3.49.0'in NDK 30'la derlenmis arsivleri burada
+      # gecti, NDK 27/29 kurulu gercek Windows PC'de linkte dustu.
+      - name: Android taban NDK (kosucunun r27'si)
+        if: steps.distw.outputs.kaynak == 'paralel'
+        timeout-minutes: 2
+        run: |
+          sdk="$(cygpath -u "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-C:/yok}}")"
+          echo "NDK'lar: $(ls "$sdk/ndk" 2>/dev/null | tr '\n' ' ')"
+          taban=$(ls -d "$sdk"/ndk/27.* 2>/dev/null | sort -V | head -1)
+          [ -n "$taban" ] || { echo "::error::kosucuda r27 NDK yok"; exit 1; }
+          taban="$(cygpath -m "$taban")"
+          { echo "TULPAR_ANDROID_NDK=$taban"; echo "TULPAR_ANDROID_NDK_TABAN=$taban"; } >> "$GITHUB_ENV"
+          echo "Android adimlarinin NDK'si: $taban"
+
+      # tests/android_host_kapisi.sh: iki ABI dogru makine icin + IR hedefin ABI'sinde (Win64
+      # sret/_setjmpex yok; pozitif kontrol: ayni programin YEREL Windows IR'i ikisini de
+      # TASIMALI) + NDK arac zinciri adi (pozitif kontrol: gercek arac zinciri `linux-x86_64`
+      # adiyla bagli sahte NDK REDDEDILMELI). ZORUNLU: atlama KIRMIZI.
+      - name: Android hedefi (Windows host — iki ABI, ABI, NDK adi)
+        if: steps.distw.outputs.kaynak == 'paralel'
+        timeout-minutes: 8
+        env:
+          TULPAR_ANDROID_HOST_ZORUNLU: '1'
+        run: |
+          bash tests/android_host_kapisi.sh ./tulpar
+
+      # Arsivler taban NDK'nin libc++'iyla: sembol denetimi + Windows'ta GERCEK link.
+      - name: Android taban NDK kapisi (Windows host)
+        if: steps.distw.outputs.kaynak == 'paralel'
+        timeout-minutes: 6
+        env:
+          TULPAR_ANDROID_NDK_TABAN_ZORUNLU: '1'
+        run: bash tests/android_ndk_taban.sh android/dist ./tulpar
+
+      # APK: kullanicinin Windows'taki akisi — tulpar.exe PowerShell'den, paketleme betigi
+      # Git for Windows bash'iyle (surucu System32\bash.exe'yi = WSL baslaticisini atlar).
+      # Olcer: APK olusur, apksigner dogrular, iki ABI + manifest icinde, paket kimligi
+      # cikti adindan. Pozitif kontrol: bash bulunamayinca (TULPAR_BASH yanlis) derleme ACIK
+      # hatayla DUSER ve APK olusmaz — sessiz dusus yok.
+      - name: Android APK (Windows host, PowerShell + Git Bash)
+        if: steps.distw.outputs.kaynak == 'paralel'
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          # Stop DEGIL: yerli komutun stderr'i (2>&1) Windows PowerShell'de hata kaydi olur ve Stop onu
+          # ilk satirda firlatir. Her denetim asagida acik `throw` (her zaman sonlandirir).
+          $env:TULPAR_AOT_VERBOSE = '1'
+          $env:TULPAR_AOT_NOCACHE = '1'
+          $t = Join-Path $env:RUNNER_TEMP 'apk_kontrol'
+          New-Item -ItemType Directory -Force -Path $t | Out-Null
+          Copy-Item examples\02_basics.tpr (Join-Path $t 'oyun.tpr')
+          $cikti = & .\tulpar.exe build --target=android --apk (Join-Path $t 'oyun.tpr') (Join-Path $t 'oyun') 2>&1 | ForEach-Object { "$_" }
+          $kod = $LASTEXITCODE
+          $cikti | Select-Object -Last 25 | ForEach-Object { Write-Host $_ }
+          if ($kod -ne 0) { throw "tulpar build --apk cikis $kod" }
+          $bash = $cikti | Select-String '^\[AOT\] bash: (.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value }
+          if (-not $bash) { throw "surucu hangi bash'i kullandigini yazmadi" }
+          if ($bash -match '(?i)\\system32\\') { throw "WSL baslaticisi secildi: $bash" }
+          Write-Host "paketleme bash'i: $bash"
+          $apk = Join-Path $t 'oyun.apk'
+          if (-not (Test-Path $apk)) { throw "APK yok: $apk" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = [System.IO.Compression.ZipFile]::OpenRead($apk)
+          $girdiler = @($z.Entries | ForEach-Object { $_.FullName }); $z.Dispose()
+          foreach ($g in 'AndroidManifest.xml', 'lib/arm64-v8a/libtulpargame.so', 'lib/x86_64/libtulpargame.so') {
+            if ($g -notin $girdiler) { throw "APK'da $g yok (girdiler: $($girdiler -join ', '))" }
+          }
+          $man = Get-Content (Join-Path $t 'oyun_apk\AndroidManifest.xml') -Raw
+          if ($man -notmatch 'package="dev\.tulparlang\.oyun"') { throw "paket kimligi cikti adindan turemedi: $([regex]::Match($man, 'package="[^"]*"').Value)" }
+          $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { $env:ANDROID_SDK_ROOT }
+          $bt = Get-ChildItem (Join-Path $sdk 'build-tools') -Directory | Sort-Object { [version]($_.Name -replace '[^0-9.].*$', '') } | Select-Object -Last 1
+          $java = if ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME 'bin\java.exe'))) { Join-Path $env:JAVA_HOME 'bin\java.exe' } else { 'java' }
+          $dogrula = & $java -jar (Join-Path $bt.FullName 'lib\apksigner.jar') verify --verbose $apk 2>&1 | ForEach-Object { "$_" }
+          $kv = $LASTEXITCODE
+          $dogrula | Select-Object -First 4 | ForEach-Object { Write-Host $_ }
+          if ($kv -ne 0) { throw "apksigner verify reddetti (cikis $kv)" }
+          Write-Host "APK: $((Get-Item $apk).Length) bayt, $($girdiler.Count) girdi, imza dogrulandi"
+          # POZITIF KONTROL: bash yoksa acik hata, APK yok, staging hazir.
+          $env:TULPAR_BASH = 'C:\yok\bash.exe'
+          $o2 = & .\tulpar.exe build --target=android --apk (Join-Path $t 'oyun.tpr') (Join-Path $t 'bashsiz') 2>&1 | ForEach-Object { "$_" }
+          $k2 = $LASTEXITCODE
+          Remove-Item Env:TULPAR_BASH
+          $o2 | Select-Object -Last 4 | ForEach-Object { Write-Host $_ }
+          if ($k2 -eq 0) { throw "bash yokken --apk BASARILI sayildi" }
+          if (-not ($o2 -match 'bash\.exe bulunamadi|no bash\.exe was found')) { throw "bash yokken acik hata mesaji yok" }
+          if (Test-Path (Join-Path $t 'bashsiz.apk')) { throw "bash yokken APK olustu" }
+          if (-not (Test-Path (Join-Path $t 'bashsiz_apk\lib\arm64-v8a\libtulpargame.so'))) { throw "bash yokken staging olusmadi" }
+          Write-Host "pozitif kontrol: bash yokken cikis $k2, acik hata, APK yok, staging hazir"
+          # pwsh betigin cikisini SON yerli komutun $LASTEXITCODE'undan alir — o da yukaridaki BEKLENEN
+          # dusus (1). Buraya varildiysa her denetim gecti (CI kosum 48985926260: hepsi gecti, adim 1 ile kizardi).
+          exit 0
+
+      - name: Paketle + DLL kapisi
+        timeout-minutes: 10
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build-windows\tulpar.exe          dist\tulpar-windows-x64.exe
+          Copy-Item build-windows\libtulpar_runtime.a dist\libtulpar_runtime-windows-x64.a
+          $mingwBin = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin"
+          # PAKETE GIRECEK DLL'LER ITHALAT TABLOSUNDAN TURETILIR (2026-11-22, UCRT64 gocu). Eskiden bes ad ELLE yaziliydi
+          # (libssl-3-x64.dll ...); UCRT64'te OpenSSL 4.1 geldi ve kapi "Pakete konacak DLL MSYS2'de yok" diye dustu — surum
+          # numarasi gomulu sabit liste her paket guncellemesinde kirilir. Kural ayni kaldi, olcusu degisti: ithalat ya Windows'un
+          # kendi DLL'i / UCRT API set'i ya da ucrt64\bin'de VAR ve pakete kopyalanir; ikisi de degilse KIRMIZI.
+          $systemDlls = @(
+            'kernel32.dll', 'kernelbase.dll', 'ntdll.dll', 'ucrtbase.dll',
+            'advapi32.dll', 'user32.dll', 'shell32.dll', 'ole32.dll',
+            'oleaut32.dll', 'ws2_32.dll', 'crypt32.dll', 'secur32.dll',
+            'gdi32.dll', 'rpcrt4.dll', 'shlwapi.dll', 'bcrypt.dll',
+            'iphlpapi.dll', 'userenv.dll', 'version.dll', 'winmm.dll',
+            'powrprof.dll', 'dbghelp.dll', 'imm32.dll'
+          )
+          $imports = & objdump.exe -p dist\tulpar-windows-x64.exe |
+                     Select-String '^\s*DLL Name:\s*(.+)$' |
+                     ForEach-Object { $_.Matches[0].Groups[1].Value.Trim().ToLower() }
+          if (-not $imports) { throw "objdump ithalat tablosunu okuyamadi — olcum yapilamadi." }
+          # UCRT: CRT ithalatlari api-ms-win-crt-*.dll "API set"leri — Windows 10+ sistemle gelir (ucrtbase.dll'e cozulur).
+          # msvcrt.dll ARTIK izinli DEGIL: ithalat tablosunda gorunmesi derlemenin MINGW64'e (msvcrt) kaydigini gosterir.
+          if (-not ($imports | Where-Object { $_ -like 'api-ms-win-crt-*.dll' -or $_ -eq 'ucrtbase.dll' })) {
+            throw "tulpar.exe UCRT'ye baglanmiyor (api-ms-win-crt-* / ucrtbase.dll ithalati yok) — UCRT64 ile mi derlendi?"
+          }
+          # BEKLENEN liste (tests/surum_varliklari.py bunu update_cmd.cpp'nin Windows listesiyle esitler). OpenSSL STATIK
+          # (CMakeLists.txt, 2026-11-22): ikili libssl/libcrypto DLL'i ITHAL ETMEMELI — ederse asagidaki esitlik duser.
+          # TAMAMEN STATIK (CMakeLists.txt -static + LLVM zlib/zstd -> .a): pakete DLL GIRMEZ. Liste bos ama BILDIRILMIS
+          # (tests/surum_varliklari.py update_cmd.cpp'nin Windows DLL listesini buna esitler: o da bos).
+          $bundledDlls = @(
+          )
+          $bundled = @()
+          $missing = @()
+          foreach ($dll in $imports) {
+            if ($dll -in $systemDlls -or $dll -like 'api-ms-win-crt-*.dll') { continue }
+            $src = Join-Path $mingwBin $dll
+            if (Test-Path $src) { Copy-Item $src "dist\$dll"; $bundled += $dll } else { $missing += $dll }
+          }
+          if ($missing) {
+            Write-Host "tulpar.exe ne sistem DLL'ine ne de ucrt64\bin'deki bir DLL'e cozulen ithalat tasiyor:" -ForegroundColor Red
+            $missing | ForEach-Object { Write-Host "  - $_" -ForegroundColor Red }
+            throw "DLL paketleme kapisi dustu."
+          }
+          # POZITIF KONTROL: ithalat okumasi gercekten calisiyor mu — her Windows ikilisi kernel32 ithal eder.
+          if (-not ($imports -contains 'kernel32.dll')) { throw "Ithalat tablosunda kernel32.dll yok — objdump/siniflama olcmuyor." }
+          # Compare-Object bos listede $null argumani diye DUSUYOR (tamamen statik ikilide iki liste de bos): elle karsilastir.
+          $fazla = @($bundled | Where-Object { $_ -notin $bundledDlls })
+          $eksik = @($bundledDlls | Where-Object { $_ -notin $bundled })
+          if ($fazla.Count -gt 0 -or $eksik.Count -gt 0) {
+            $fazla | ForEach-Object { Write-Host "  ithal edilen ama beklenmeyen: $_" -ForegroundColor Red }
+            # TESHIS: beklenmeyen DLL'den hangi fonksiyonlar ithal ediliyor ve hangi statik arsiv onlara __imp_ (dllimport) ile
+            # basvuruyor — -static'e ragmen DLL'e baglanmanin tek yolu bu.
+            $dump = @(& objdump.exe -p dist\tulpar-windows-x64.exe | ForEach-Object { "$_" })
+            foreach ($d in $fazla) {
+              $i0 = -1
+              for ($k = 0; $k -lt $dump.Count; $k++) { if ($dump[$k] -match "DLL Name:\s*$([regex]::Escape($d))") { $i0 = $k; break } }
+              if ($i0 -ge 0) {
+                Write-Host "  -- $d ithalatlari (ilk 12):"
+                $dump[($i0 + 1)..([Math]::Min($i0 + 14, $dump.Count - 1))] | Where-Object { $_.Trim() } | ForEach-Object { Write-Host "     $_" }
+              }
+            }
+            $lib = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\lib"
+            foreach ($a in @('libLLVMSupport.a', 'libLLVMCore.a', 'libstdc++.a')) {
+              $yol = Join-Path $lib $a
+              if (Test-Path $yol) {
+                $imp = & nm.exe -A $yol 2>$null | Select-String '__imp_(_Z|pthread)' | Select-Object -First 6
+                Write-Host "  -- $a icinde __imp_ basvurulari: $(@($imp).Count) (ilk 6)"; $imp | ForEach-Object { Write-Host "     $_" }
+              }
+            }
+            $eksik | ForEach-Object { Write-Host "  beklenen ama ithal edilmeyen: $_" -ForegroundColor Red }
+            throw "Ithal edilen DLL kumesi `$bundledDlls ile ayni degil — liste ve update_cmd.cpp guncellenmeli."
+          }
+          Write-Host "DLL kapisi: TAMAM ($($imports.Count) ithalat; pakete giren: $($bundled -join ', '))"
+          # GECIS KOPYALARI (2026-11-22): eski `tulpar update` istemcileri libssl-3-x64.dll / libcrypto-3-x64.dll'i ZORUNLU varlik
+          # olarak indiriyor; yayinlanmazsa guncellemeleri 404'te durur. Yeni ikili onlari YUKLEMEZ (OpenSSL statik). Zip'e GIRMEZ;
+          # yalniz gevsek surum varligi olarak (macOS'un eski adlari gibi gecis icin).
+          # Bes eski ad (bu surumden onceki update_cmd.cpp'nin Windows listesi), ucrt64\bin'deki karsiliklarindan.
+          $gecis = [ordered]@{
+            'libwinpthread-1.dll' = 'libwinpthread-1.dll'
+            'zlib1.dll'           = 'libz-1.dll'
+            'libzstd.dll'         = 'libzstd.dll'
+            'libssl-3-x64.dll'    = 'libssl-*-x64.dll'
+            'libcrypto-3-x64.dll' = 'libcrypto-*-x64.dll'
+          }
+          foreach ($ad in $gecis.Keys) {
+            $kaynak = Get-ChildItem -Path $mingwBin -Filter $gecis[$ad] | Select-Object -First 1
+            if (-not $kaynak) { $kaynak = Get-ChildItem -Path $mingwBin -Filter $ad | Select-Object -First 1 }
+            if (-not $kaynak) { throw "Gecis kopyasi icin $($gecis[$ad]) ucrt64\bin'de yok" }
+            Copy-Item $kaynak.FullName "dist\$ad"
+          }
+          $zipe = @('dist\tulpar-windows-x64.exe') + @($bundled | ForEach-Object { "dist\$_" })
+          Compress-Archive -Path $zipe -DestinationPath dist\tulpar-windows-x64.zip
+
+      # GUI KURULUMCU (Inno Setup 6) — 3.13.0'da natif Windows'la birlikte
+      # silinmisti, 2026-09-21'de geri geldi. `installer/tulpar.iss` ve marka
+      # varliklari (.ico + iki .bmp) tarihten AYNEN geri alindi; betik yalnizca
+      # ikiliye, runtime kutuphanesine, ikona ve uc MinGW DLL'ine (2026-11-22'ye kadar bes; OpenSSL artik statik) dokunuyor,
+      # yani bu isin zaten urettigi seylere.
+      #
+      # Kurulum KULLANICI BAZINDA (yonetici hakki istemez, %LOCALAPPDATA%
+      # altina kurar) — install.ps1 ile ayni davranis; Baslat menusu ve
+      # Program Ekle/Kaldir girdisi birakir.
+      #
+      # ISCC runner imajinda hazir gelir; gelmezse adim ACIKCA duser (sessizce
+      # kurulumcusuz surum yayinlamak yerine).
+      - name: GUI kurulumcu (Inno Setup)
+        timeout-minutes: 10
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Inno Setup AppVersion saf x.y.z bekler, basindaki 'v' olmadan.
+          $ver = $env:TULPAR_VERSION
+          if (-not $ver) { $ver = "0.0.0-dev" }
+          $appVersion = $ver -replace '^v',''
+          # Dosya ozelliklerinde gorunen surum AYRI: Inno oraya YALNIZ
+          # sayisal `x.y.z.b` kabul ediyor, `3.14.0-dev` konulamiyor. Bu
+          # alan .iss'te `2.1.0.0` diye SABIT yaziliydi — proje 3.14'teyken
+          # uretilen her kurulumcunun ozellikler penceresi 2.1.0.0 diyordu.
+          $viVersion = '0.0.0.0'
+          if ($appVersion -match '^(\d+)\.(\d+)\.(\d+)') {
+            $viVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
+          }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            throw "ISCC.exe bulunamadi: $iscc — runner imaji mi degisti?"
+          }
+          $mingwBin = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin"
+          & $iscc `
+            "/DAppVersion=$appVersion" `
+            "/DVersionInfo=$viVersion" `
+            "/DSourceBinary=$pwd\build-windows\tulpar.exe" `
+            "/DSourceRuntimeLib=$pwd\build-windows\libtulpar_runtime.a" `
+            "/DSourceMingwBin=$mingwBin" `
+            "installer\tulpar.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC $LASTEXITCODE ile dustu" }
+          Copy-Item installer\Output\tulpar-setup-windows-x64.exe dist\
+          $sz = [math]::Round((Get-Item dist\tulpar-setup-windows-x64.exe).Length / 1MB, 1)
+          Write-Host "Kurulumcu uretildi: tulpar-setup-windows-x64.exe ($sz MB, surum $appVersion / dosya $viVersion)"
+
+      - name: Upload artifact
+        timeout-minutes: 10
+        if: needs.detect-docs-only.outputs.docs_only != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tulpar-windows-x64
+          path: dist/tulpar-windows-x64.zip
+
+      # ZIP'IN ICINDEKILER AYRICA, TEK TEK (K226). `tulpar update` Windows'ta
+      # ve sitedeki install.ps1 `tulpar-windows-x64.exe` + DLL'leri AYRI
+      # surum varliklari olarak indiriyor; surumde yalniz zip vardi, yani
+      # ikisi de Windows'ta indirme adiminda dusuyordu ("Release ... icinde
+      # 'tulpar-windows-x64.exe' bulunamadi"). Zip tasinabilir paket olarak
+      # kaliyor; ayni dosyalar SHA256SUMS'a girip ayrica yayinlaniyor.
+      # Kapi: tests/surum_varliklari.py (update listesi <-> yayin listesi).
+      - name: Upload loose Windows files (update / install.ps1)
+        timeout-minutes: 10
+        if: needs.detect-docs-only.outputs.docs_only != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tulpar-windows-x64-dosyalar
+          path: |
+            dist/tulpar-windows-x64.exe
+            dist/*.dll
+
+      - name: Upload installer
+        timeout-minutes: 10
+        if: needs.detect-docs-only.outputs.docs_only != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tulpar-windows-installer
+          path: dist/tulpar-setup-windows-x64.exe
+
+      - name: Upload runtime library
+        timeout-minutes: 10
+        if: needs.detect-docs-only.outputs.docs_only != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: libtulpar_runtime-windows-x64
+          path: dist/libtulpar_runtime-windows-x64.a
+
   build-macos:
+    # Is duzeyi sinir: adim sinirlarinin YAKALAYAMADIGI asilmalar icin
+    # (adimsiz bekleme, Post adimlari). Olculen en uzun basarili is
+    # suresinin birkac kati.
+    timeout-minutes: 40
     # See `build-linux` for why this is unconditional + gated per-step
     # instead of skipped at the job level.
     needs: detect-docs-only
     runs-on: macos-latest
     steps:
       - name: Docs-only skip notice
+        timeout-minutes: 2
         if: needs.detect-docs-only.outputs.docs_only == 'true'
         run: echo "Docs-only change detected; build steps will be skipped (job reports success)."
 
       - uses: actions/checkout@v6
+        timeout-minutes: 5
         if: needs.detect-docs-only.outputs.docs_only != 'true'
         with:
-          # engine/ AYRI BIR DEPO (submodule). actions/checkout VARSAYILAN
-          # OLARAK submodule KLONLAMAZ; bu satir olmadan engine/ bos gelir ve
-          # CMake "engine/ submodule'u baslatilmamis" diyerek yapilandirmayi
-          # dusurur — yani CI gocun ertesi gunu tamamen kirmiziya doner.
-          # detect-docs-only isinde BILEREK yok: orasi yalniz `git diff`
-          # yapiyor, motoru klonlamak bos yere dakika harciyor.
-          submodules: recursive
+          # SURUM (2026-10-02): `tulpar --version` git etiketinden uretiliyor
+          # (cmake/TulparVersion.cmake, `git describe`). Sig klonda (varsayilan
+          # fetch-depth 1) etiket ulasilamaz ve dal derlemesi "0.0.0-dev+g<sha>"
+          # derdi. Tam gecmis + blobsuz (filter): commit/agac geliyor, dosya
+          # icerikleri yalniz checkout'un istedikleri.
+          fetch-depth: 0
+          filter: blob:none
           sparse-checkout: |
             /*
             !wasm/emsdk
           sparse-checkout-cone-mode: false
 
-      # Same reuse-on-push:main pattern as build-linux. See the Linux
-      # job's reuse step for the rationale and fallback behavior.
+      # Same version + reuse pattern as build-linux (main push and `v*` tag).
+      # SURUM: etikette etiketin kendisi, main'e acilan PR'da BIRLESINCE CIKACAK
+      # surumun tahmini (tools/ci_surum.sh — otomatik-surum.yml ile ayni hesap,
+      # tools/sonraki_surum.sh). TULPAR_VERSION GITHUB_ENV'e yazilir; derleme,
+      # surum denetimi ve Windows kurulumcusu oradan okur. PR ikilisi boylece
+      # etikette OLDUGU GIBI yayinlanabilir (asagida yeniden kullanim).
+      - name: Surum (etiket / PR tahmini)
+        timeout-minutes: 4
+        if: needs.detect-docs-only.outputs.docs_only != 'true'
+        env:
+          PR_GOVDE: ${{ github.event.pull_request.body }}
+        run: bash tools/ci_surum.sh
+
+      # YENIDEN KULLANIM (tools/ci_yeniden_kullan.sh): main push'ta birlesen PR'in
+      # yesil koşumundan; `v*` etiketinde KATI karar (agac = PR koşumunun
+      # derledigi agac, gomulu surum = etiket — ikili calistirilip olculur, PR
+      # birlesmis, koşum yesil; tools/yeniden_kullanim_karar.sh). Biri tutmazsa
+      # sifirdan derlenir (eski yol); karar ve sebep is ozetinde. Etiket isi
+      # boylece uc platformu yeniden derleyip testleri ikinci kez kosmuyor:
+      # yayinlanan bayt = PR'da test edilen bayt (2026-10-30; once ~10-11 dk).
       - name: Try to reuse PR's build artifacts
+        timeout-minutes: 10
         id: reuse
-        if: needs.detect-docs-only.outputs.docs_only != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -e
-          pr_num=$(git log -1 --format='%s' | grep -oE '\(#[0-9]+\)' | tr -d '(#)' || true)
-          if [ -z "$pr_num" ]; then
-            echo "No PR reference in commit subject — building from scratch."
-            echo "reused=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          head_sha=$(gh pr view "$pr_num" --json headRefOid --jq '.headRefOid' 2>/dev/null || true)
-          if [ -z "$head_sha" ]; then
-            echo "PR #$pr_num not accessible — building from scratch."
-            echo "reused=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          run_id=$(gh run list --workflow='Linux & macOS Build (LLVM)' \
-                     --status=success --limit=30 \
-                     --json databaseId,headSha \
-                     --jq ".[] | select(.headSha==\"$head_sha\") | .databaseId" \
-                     | head -1)
-          if [ -z "$run_id" ]; then
-            echo "No successful build run for PR #$pr_num head $head_sha — building from scratch."
-            echo "reused=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          echo "Reusing artifacts from PR #$pr_num build run $run_id"
-          # See build-linux for the rationale on dropping `set -e` here.
-          set +e
-          mkdir -p dist _pr-artifacts
-          gh run download "$run_id" -n tulpar-macos-universal           -D _pr-artifacts
-          dl_a=$?
-          gh run download "$run_id" -n libtulpar_runtime-macos-universal -D _pr-artifacts
-          dl_b=$?
-          # TameEngine paketi — build-linux'taki aynı gerekçe.
-          gh run download "$run_id" -n TameEngine-macos-universal        -D _pr-artifacts
-          dl_c=$?
-          if [ $dl_a -ne 0 ] || [ $dl_b -ne 0 ] || [ $dl_c -ne 0 ]; then
-            echo "Artifact download failed (codes $dl_a,$dl_b,$dl_c) — falling back to fresh build."
-            echo "reused=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          cp _pr-artifacts/tulpar-macos-universal           dist/tulpar-macos-universal 2>/dev/null || \
-            cp _pr-artifacts/tulpar-macos-universal/tulpar-macos-universal dist/tulpar-macos-universal
-          cp _pr-artifacts/libtulpar_runtime-macos-universal.a dist/libtulpar_runtime-macos-universal.a 2>/dev/null || \
-            cp _pr-artifacts/libtulpar_runtime-macos-universal/libtulpar_runtime-macos-universal.a dist/libtulpar_runtime-macos-universal.a
-          cp _pr-artifacts/TameEngine-macos-universal.tar.gz dist/TameEngine-macos-universal.tar.gz 2>/dev/null || \
-            cp _pr-artifacts/TameEngine-macos-universal/TameEngine-macos-universal.tar.gz dist/TameEngine-macos-universal.tar.gz
-          if [ ! -f dist/tulpar-macos-universal ] || [ ! -f dist/libtulpar_runtime-macos-universal.a ] \
-             || [ ! -f dist/TameEngine-macos-universal.tar.gz ]; then
-            echo "Artifact staging failed (file missing after copy) — falling back to fresh build."
-            echo "reused=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          chmod +x dist/tulpar-macos-universal
-          ls -la dist/
-          echo "reused=true" >> "$GITHUB_OUTPUT"
+        run: bash tools/ci_yeniden_kullan.sh macos-arm64
 
       - name: Setup ccache
+        timeout-minutes: 5
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
         uses: hendrikmuhs/ccache-action@v1.2.23
         with:
@@ -560,6 +1405,7 @@ jobs:
       # cmake is already in the GitHub Actions macos-* runner image,
       # so we only cache the LLVM tree.
       - name: Cache brew LLVM
+        timeout-minutes: 5
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
         id: brew-llvm-cache
         uses: actions/cache@v4
@@ -570,27 +1416,13 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-brew-llvm18-v1
 
       - name: Install dependencies
+        timeout-minutes: 15
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
         run: |
           brew list --versions cmake >/dev/null 2>&1 || brew install cmake
-          # MoltenVK: Vulkan loader + Metal ICD; engine RHI testleri offscreen
-          # üçgeni burada da çizer (sanal GPU). Yoksa test GORUNUR atlanir.
-          # vulkan-loader: libvulkan.1.dylib (ICD mekanizmasi); molten-vk: Metal ICD.
-          # Ilk denemede yalniz molten-vk kuruldu ve loader bulunamadi (3 ATLANDI, gorunur).
-          brew list --versions vulkan-loader >/dev/null 2>&1 || brew install vulkan-loader || echo "::warning::vulkan-loader kurulamadı"
-          brew list --versions molten-vk >/dev/null 2>&1 || brew install molten-vk || echo "::warning::molten-vk kurulamadı — engine RHI testleri ATLANDI olacak"
-          # Dogrulama katmani: MoltenVK uzerinde de API kullanimi 0 hata istenir.
-          brew list --versions vulkan-validationlayers >/dev/null 2>&1 || brew install vulkan-validationlayers || echo "::warning::vulkan-validationlayers kurulamadı — dogrulama testi ATLANDI olacak"
-          # Loader brew dizinini (/opt/homebrew/share/vulkan) ARAMAZ: ICD ve katman
-          # yollarini acikca ver — yoksa "Vulkan cihazi yok" (olculdu 2026-09-14).
-          echo "VK_ICD_FILENAMES=$(brew --prefix)/share/vulkan/icd.d/MoltenVK_icd.json" >> "$GITHUB_ENV"
-          echo "VK_DRIVER_FILES=$(brew --prefix)/share/vulkan/icd.d/MoltenVK_icd.json" >> "$GITHUB_ENV"
-          echo "VK_LAYER_PATH=$(brew --prefix)/share/vulkan/explicit_layer.d" >> "$GITHUB_ENV"
-          echo "VK_ADD_LAYER_PATH=$(brew --prefix)/share/vulkan/explicit_layer.d" >> "$GITHUB_ENV"
-          # Teshis: loader + MoltenVK + ICD json gercekten nerede? (ilk denemede
-          # loader cihaz gormedi — sebep bu listede gorunmeli)
-          ls -la "$(brew --prefix)/lib/libvulkan"* "$(brew --prefix)/lib/libMoltenVK"* "$(brew --prefix)/share/vulkan/icd.d/" 2>&1 | head -12 || true
-          cat "$(brew --prefix)/share/vulkan/icd.d/MoltenVK_icd.json" 2>/dev/null || echo "MoltenVK_icd.json YOK"
+          # MoltenVK + Vulkan loader + dogrulama katmani yalniz motor RHI
+          # testleri icindi; motor 2026-09-20'de ayri depoya tasindi ve bu
+          # kurulum onlarla birlikte kaldirildi.
           if [ "${{ steps.brew-llvm-cache.outputs.cache-hit }}" = "true" ]; then
             # Cellar restored from cache; just rewire the symlinks into
             # $(brew --prefix)/opt/llvm@18 that find_package(LLVM) looks at.
@@ -599,13 +1431,52 @@ jobs:
             brew list --versions llvm@18 >/dev/null 2>&1 || brew install llvm@18
           fi
 
+      # KUCUK OPENSSL — kaynaktan, yalniz TLS'nin kullandigi parcalarla
+      # (gerekce, olcum ve guvenlik notu tools/openssl_kucuk_derle.sh
+      # basliginda). Surum her kosumda Homebrew'un openssl@3'unden okunur;
+      # onbellek anahtari surum + betik ozeti, yani yama ya da secenek
+      # degisince yeniden derlenir (soguk 49 s, -j3).
+      # ONBELLEK KAPSAMI (2026-10-30, `gh api .../actions/caches` ile olculdu):
+      # GitHub'da PR'in kaydettigi onbellek YALNIZ o PR'a gorunur; tum PR'larin
+      # okuyabildigi tek kapsam main. Bu uc adim main push'ta (yeniden kullanim
+      # yolunda) atlandigi icin main HIC kaydetmiyordu: `openssl-kucuk-*`
+      # yalniz refs/pull/N/merge ve etiket kapsamlarinda vardi ve her PR'in ilk
+      # koşumu OpenSSL'i sifirdan derliyordu (PR #490: 101 s). Artik main push'ta
+      # da kosuyorlar: anahtar varsa yalniz bakilir (lookup-only, indirme yok),
+      # yoksa bir kez derlenip MAIN kapsaminda kaydedilir. YALNIZ main'de: etikette
+      # yeniden kullanim yolunda derleme yok, ve etiket kapsaminda kaydedilen
+      # onbellegi kimse okumuyor (v3.42.1 etiket koşumu 41035305584: macOS isi bu
+      # yuzden 112 s surdu, 80 s OpenSSL derlemesi). Homebrew openssl@3 surumu koşucu
+      # imajina gore degisiyor (2026-10-30: 3.5.9 ve 3.6.5 ikisi de goruldu);
+      # main her ikisini de ilk rastladiginda bir kez isitir.
+      - name: OpenSSL surumu (Homebrew openssl@3)
+        id: ossl
+        timeout-minutes: 2
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && (steps.reuse.outputs.reused != 'true' || github.ref == 'refs/heads/main')
+        run: |
+          V=$(brew list --versions openssl@3 | awk '{print $2}' | sed 's/_[0-9]*$//')
+          [ -n "$V" ] || { echo "::error::openssl@3 surumu okunamadi"; exit 1; }
+          echo "OpenSSL $V"
+          echo "surum=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Cache kucuk OpenSSL
+        id: ossl-cache
+        timeout-minutes: 5
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && (steps.reuse.outputs.reused != 'true' || github.ref == 'refs/heads/main')
+        uses: actions/cache@v4
+        with:
+          lookup-only: ${{ steps.reuse.outputs.reused == 'true' }}
+          path: ~/openssl-kucuk
+          key: openssl-kucuk-${{ runner.os }}-${{ runner.arch }}-${{ steps.ossl.outputs.surum }}-${{ hashFiles('tools/openssl_kucuk_derle.sh') }}
+
+      - name: Kucuk OpenSSL derle (onbellekte yoksa)
+        timeout-minutes: 10
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && (steps.reuse.outputs.reused != 'true' || github.ref == 'refs/heads/main') && steps.ossl-cache.outputs.cache-hit != 'true'
+        run: bash tools/openssl_kucuk_derle.sh "${{ steps.ossl.outputs.surum }}" "$HOME/openssl-kucuk"
+
       - name: Build with LLVM
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
-        env:
-          # Tag-pushed builds embed the tag name verbatim; branch
-          # builds omit the override and use CMake's default dev
-          # version.
-          TULPAR_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+        # TULPAR_VERSION: "Surum (etiket / PR tahmini)" adimindan (GITHUB_ENV).
         run: |
           # Use `brew --prefix` instead of hardcoding /opt/homebrew so
           # this still works if GitHub's macos-latest image switches
@@ -616,30 +1487,160 @@ jobs:
           export LLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm"
           mkdir -p build
           cd build
+          # Kucuk OpenSSL (yukarida); Homebrew'unki yalniz yedek degil —
+          # asagida CMake'in GERCEKTEN bunu sectigi denetleniyor.
+          OSSL="$HOME/openssl-kucuk"
           cmake_args="-DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=$LLVM_DIR
+            -DOPENSSL_ROOT_DIR=$OSSL
             -DCMAKE_C_COMPILER_LAUNCHER=ccache
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
           if [ -n "${TULPAR_VERSION}" ]; then
             cmake_args="${cmake_args} -DTULPAR_VERSION=${TULPAR_VERSION}"
           fi
           cmake .. ${cmake_args}
+          for v in OPENSSL_SSL_LIBRARY OPENSSL_CRYPTO_LIBRARY OPENSSL_INCLUDE_DIR; do
+            d=$(sed -n "s/^$v:[A-Z]*=//p" CMakeCache.txt)
+            echo "$v=$d"
+            case "$d" in
+              "$OSSL"/*) ;;
+              *) echo "::error::$v kucuk OpenSSL'den degil ($d) — Homebrew'unki secildi"; exit 1 ;;
+            esac
+          done
           cmake --build . --config Release -j$(sysctl -n hw.ncpu)
         timeout-minutes: 10
 
+      - name: Surum etiketle tutarli mi
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: bash tools/surum_denetle.sh build/tulpar
+        timeout-minutes: 2
+
+      # Etikette yeniden kullanim icin KAYIT: bu koşumun derledigi agac ve
+      # ikiliye gomulen surum (tools/yeniden_kullanim_karar.sh bunlari etiketle
+      # karsilastirir; ikili ayrica calistirilarak olculur).
+      - name: Derleme bilgisi (etikette yeniden kullanim icin)
+        timeout-minutes: 2
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        shell: bash
+        run: |
+          mkdir -p _bilgi
+          { echo "agac=$(git rev-parse 'HEAD^{tree}')"; echo "surum=${TULPAR_VERSION:-}"
+             echo "ikili=$(build/tulpar version 2>&1 | tr -d '\r' | head -1)"; echo "olay=$GITHUB_EVENT_NAME"; } > _bilgi/derleme-bilgisi.txt
+          cat _bilgi/derleme-bilgisi.txt
+
+      - name: Upload derleme bilgisi
+        timeout-minutes: 5
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: derleme-bilgisi-macos-arm64
+          path: _bilgi/derleme-bilgisi.txt
+
       - name: Prepare artifact
+        timeout-minutes: 10
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
         run: |
           mkdir -p dist
-          cp build/tulpar dist/tulpar-macos-universal
-          cp build/libtulpar_runtime.a dist/libtulpar_runtime-macos-universal.a
+          cp build/tulpar dist/tulpar-macos-arm64
+          cp build/libtulpar_runtime.a dist/libtulpar_runtime-macos-arm64.a
+          ls -l dist/
+          # Runtime arşivi OpenSSL'i içinde taşıyor (CMakeLists:
+          # TULPAR_TLS_IN_RUNTIME); boyutu ve üye sayısı ölçülüp yazılır —
+          # v3.38.5'te 2,8 MB idi (OpenSSL dışarıda, Homebrew dylib'inden).
+          A=dist/libtulpar_runtime-macos-arm64.a
+          echo "runtime arsivi: $(du -h "$A" | cut -f1), $(ar -t "$A" | wc -l | tr -d ' ') uye, OpenSSL uyesi: $(ar -t "$A" | grep -ciE 'ssl|crypto|evp|x509|bio' || true)"
+          echo "libtulpar_runtime-macos-arm64.a: $(du -h "$A" | cut -f1) ($(ar -t "$A" | wc -l | tr -d ' ') uye)" >> "$GITHUB_STEP_SUMMARY"
+
+      # DİNAMİK BAĞ KAPISI — macOS ikilisi Homebrew'suz açılıyor mu?
+      #
+      # Ölçüldü 2026-10-02: yayınlanmış v3.38.0 `tulpar-macos-universal`
+      # DÖRT Homebrew dylib'ine bağlıydı (llvm@18 libunwind, zstd, openssl@3
+      # ssl+crypto); biri eksik makinede dyld açılışta abort ediyordu (motor
+      # CI'ı `brew install llvm@18` ile örttü). Bu iş onu göremedi çünkü
+      # koşucuda dördü de kurulu. Çözüm cmake/MacOSTasinabilir.cmake +
+      # OPENSSL_USE_STATIC_LIBS (CMakeLists).
+      #
+      # Üç ayak:
+      #   1. otool -L: her bağımlılık /usr/lib ya da /System altında
+      #      (kapının pozitif kontrolü önce: geçici dizindeki dylib'e bağlı
+      #      ikili KIRMIZI, sade ikili YEŞİL).
+      #   2. DYLD_PRINT_LIBRARIES: `--version` koşarken dyld'nin GERÇEKTEN
+      #      yüklediği görüntülerde /opt/homebrew ya da /usr/local yok.
+      #   3. KULLANICI İKİLİSİ, Homebrew GÖRÜNÜRKEN (tests/kullanici_ikili_bag.sh):
+      #      `tulpar build` ile TLS'ye dokunan program linklenir, koşar ve
+      #      `otool -L`'si yalnız sistem. ld64 aynı dizinde .dylib'i .a'ya
+      #      tercih ettiği için openssl@3 KURULUYKEN ölçmek şart — düzeltmesiz
+      #      sürücü tam burada libssl.3.dylib'e bağlıyordu (ölçüldü 2026-10-05,
+      #      bu PR'ın ilk koşumu). Önce arşivin OpenSSL'i gerçekten içerdiğine
+      #      bakılır (`nm`: _SSL_CTX_new) — yoksa "temiz" tesadüf olurdu.
+      #   4. Homebrew LLVM VE openssl@3 GİZLİ (Cellar dizinleri geçici olarak
+      #      taşınır, PATH yalnız sistem dizinleri): `--version` + AOT dumanı +
+      #      kullanıcı ikilisi kapısı. Gizlemenin kendisi de ölçülür:
+      #      libunwind.1.dylib ve libssl.a erişilemez, llvm-config PATH'te yok.
+      #      Düzeltmesiz sürücü burada `ld: library 'ssl' not found` ile düşer.
+      - name: Dinamik bag kapisi (Homebrew'suz acilis)
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        run: |
+          set -uo pipefail
+          T=dist/tulpar-macos-arm64
+          A=dist/libtulpar_runtime-macos-arm64.a
+          bash tools/dinamik_bag_denetle.sh --oz-sinama
+          otool -L "$T"
+          bash tools/dinamik_bag_denetle.sh "$T"
+
+          DYLD_PRINT_LIBRARIES=1 "$T" --version > dyld.log 2>&1 || { cat dyld.log; exit 1; }
+          if grep -E '/opt/homebrew|/usr/local' dyld.log; then
+            echo "::error::tulpar --version calisirken Homebrew'dan dylib yukledi (yukarida)"; exit 1
+          fi
+          # Olcumun kendisi: dyld listesi gercekten basildi mi (libSystem her
+          # surecte yuklenir). Yoksa "Homebrew yok" hicbir sey olcmemis olurdu.
+          grep -q 'libSystem' dyld.log || { echo "::error::DYLD_PRINT_LIBRARIES hicbir sey basmadi — olcum yok"; cat dyld.log; exit 1; }
+          echo "dyld'nin yukledigi sistem goruntusu: $(grep -cE '/usr/lib|/System' dyld.log)"
+
+          # 3. Kullanici ikilisi, Homebrew gorunurken. Ayaklar KIRMIZIYI
+          # biriktirir (her biri raporlansin), adim sonda duser.
+          # `nm | grep -q` YOK: grep erken cikinca nm SIGPIPE alir ve
+          # pipefail altinda boru "basarisiz" olur — dosyaya yaz, sonra ara.
+          kirmizi=0
+          nm -g "$A" > nm_runtime.txt 2>/dev/null || true
+          if grep -q ' T _SSL_CTX_new$' nm_runtime.txt; then
+            echo "runtime arsivi OpenSSL'i iceriyor (_SSL_CTX_new tanimli)"
+          else
+            echo "::error::$A OpenSSL'i icermiyor (_SSL_CTX_new yok) — kullanici programlari Homebrew'a muhtac kalir"; kirmizi=1
+          fi
+          TULPAR_TLS_ZORUNLU=1 bash tests/kullanici_ikili_bag.sh "$T" || { echo "::error::kullanici ikilisi kapisi (Homebrew gorunur) KIRMIZI"; kirmizi=1; }
+
+          # 4. Homebrew LLVM + openssl@3 gizli.
+          LLVM_OPT="$(brew --prefix llvm@18)"
+          LLVM_GERCEK="$(cd "$LLVM_OPT" && pwd -P)"
+          SSL_OPT="$(brew --prefix openssl@3)"
+          SSL_GERCEK="$(cd "$SSL_OPT" && pwd -P)"
+          mv "$LLVM_GERCEK" "$LLVM_GERCEK.gizli"
+          mv "$SSL_GERCEK" "$SSL_GERCEK.gizli"
+          geri_koy() { mv "$LLVM_GERCEK.gizli" "$LLVM_GERCEK"; mv "$SSL_GERCEK.gizli" "$SSL_GERCEK"; }
+          trap geri_koy EXIT
+          SIS_PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          if [ -e "$LLVM_OPT/lib/libunwind.1.dylib" ] || PATH=$SIS_PATH command -v llvm-config >/dev/null; then
+            echo "::error::Homebrew LLVM gizlenemedi — olcum gecersiz"; exit 1
+          fi
+          if [ -e "$SSL_OPT/lib/libssl.a" ] || [ -e "$SSL_OPT/lib/libssl.3.dylib" ]; then
+            echo "::error::Homebrew openssl@3 gizlenemedi — olcum gecersiz"; exit 1
+          fi
+          echo "gizli: $LLVM_GERCEK, $SSL_GERCEK; PATH=$SIS_PATH"
+          env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH PATH=$SIS_PATH "$T" --version
+          env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH PATH=$SIS_PATH bash tests/aot_smoke.sh "$T" \
+            || { echo "::error::AOT dumani (Homebrew gizli) KIRMIZI"; kirmizi=1; }
+          env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH PATH=$SIS_PATH TULPAR_TLS_ZORUNLU=1 bash tests/kullanici_ikili_bag.sh "$T" \
+            || { echo "::error::kullanici ikilisi kapisi (Homebrew gizli) KIRMIZI"; kirmizi=1; }
+          exit $kirmizi
+        timeout-minutes: 6
 
       # UÇTAN UCA AOT DUMANI. "tulpar ikilisi oluştu" ile "tulpar çalışıyor"
       # ayrı iddialar ve macOS'ta ikincisi UZUN SÜRE hiç ölçülmedi: o iş yalnız
       # derleyip artefakt yüklüyordu. Sonuç, 2026-09-02'de ölçüldü — yayınlanan
       # `tulpar-macos-universal` ile HİÇBİR program derlenemiyordu
       # (`ld: library 'ssl' not found`) ve bu aylarca fark edilmedi; ancak
-      # TameEngine paketleme adımı orada ilk kez bir `tulpar build` çağırınca
-      # ortaya çıktı. Yani bulunması tesadüftü.
+      # (artık kaldırılmış) TameEngine paketleme adımı orada ilk kez bir
+      # `tulpar build` çağırınca ortaya çıktı. Yani bulunması tesadüftü.
       #
       # Bu adım o boşluğu kapatıyor: derle → linkle → ÇALIŞTIR → çıktıyı
       # karşılaştır, artı doğrudan koşum yolu, stdlib (dosya + JSON) ve sürüm
@@ -647,7 +1648,7 @@ jobs:
       # Paketlemeden ÖNCE duruyor: bozuk bir derleyiciyi ucuz denetim söylesin.
       - name: AOT end-to-end smoke
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
-        run: bash tests/aot_smoke.sh dist/tulpar-macos-universal
+        run: bash tests/aot_smoke.sh dist/tulpar-macos-arm64
         timeout-minutes: 5
 
       # DİL ANLAMBİLİMİ — ARM64'ün TEK gerçek doğrulaması.
@@ -668,12 +1669,10 @@ jobs:
       # ikisi de taşınabilir hale getirildi (`gtimeout` yedeği, hiçbiri
       # yoksa zaman sınırı olmadan; adım zaman aşımı yedek).
       #
-      # MALİYET (16 çekirdek / 5 GHz'de ölçüldü, 2026-09-06): toplam 235 sn.
-      # Dağılım: `scene3d_engine.test.tpr` TEK BAŞINA 41 sn (654 test),
-      # arcade paketleri ~1,7 sn/paket, kalan paketler ~150 ms, sondalar
-      # 7 sn, kabuk denetimleri 8 sn. macOS koşucusu daha az çekirdekli;
-      # koşum çoğunlukla sırayla ilerlediği için ~2x bekleniyor.
-      # Fatura sorun olursa ilk bakılacak yer scene3d paketidir — ama
+      # MALİYET: macOS koşucusu daha az çekirdekli; koşum çoğunlukla sırayla
+      # ilerlediği için yerelin ~2 katı bekleniyor (2026-09-06'daki 235 sn'nin
+      # 41 sn'si scene3d paketiydi; o paket 2026-09-22'de, kütüphanesi
+      # 2026-11-30'da kaldırıldı). Fatura sorun olursa
       # LİSTE TUTMAYIN: "şu paketleri atla" listesi senkronda kalmaz
       # (aynı tuzak `COMPILE_ONLY_TESTS` / `run_tests.ps1` ikilisinde
       # yaşandı). Ya hepsi koşar ya adım tümden kaldırılır.
@@ -687,44 +1686,73 @@ jobs:
           # adımlar arası taşınmıyor — ilk denemede bu adım tam burada
           # "ERROR: LLVM is required." ile düştü. Aynı satırı buraya da koy.
           export PATH="$(brew --prefix llvm@18)/bin:$PATH"
-          cp build/tulpar tulpar && chmod +x tulpar
+          rm -f tulpar && cp build/tulpar tulpar && chmod +x tulpar
           ./build.sh suites
         timeout-minutes: 25
 
-      # TameEngine paketi — gerekçe build-linux'taki notta. macOS'ta betik
-      # BAŞLATMA DUMANINI atlıyor: orada DISPLAY yok, pencere açma denemesi
-      # başsız koşucuda asılabilir.
-      - name: Package TameEngine
+      # YERİNDE KOPYA ÖLÇÜMÜ — `Killed: 9`un mekanizması.
+      #
+      # 2026-10-02'de (artık kaldırılmış) "Package TameEngine" adımında
+      # `./tulpar build` 3 ms içinde
+      # `Killed: 9` ile düştü; aynı ağaç sonraki koşumda yeşildi. Sebep: önceki
+      # adım `./tulpar`ı yüzlerce kez koşturmuştu, bu adım `cp build/tulpar
+      # tulpar` ile AYNI inode'un üzerine yazıyordu. macOS çekirdeği
+      # çalıştırılmış bir Mach-O'nun imza durumunu vnode'da önbellekler; içerik
+      # değişince imza geçersiz sayılır ve bir sonraki exec SIGKILL alır
+      # (Go #42684 ile aynı sınıf). Belirlenimsiz, çünkü vnode'un önbellekte
+      # kalması bellek basıncına bağlı. Çözüm: kopya her zaman YENİ inode'a
+      # (`rm -f` + cp ya da geçici ada yazıp `mv`). Burada mekanizma
+      # kanıtlanır: yerinde cp inode'u KORUR (stat -f %i), mv DEĞİŞTİRİR ve yeni
+      # inode'lu kopya kesin koşar. Yerinde kopyanın koşum sonucu ölçülür ve
+      # özete yazılır — iddia edilmez (belirlenimsiz).
+      - name: Yerinde kopya olcumu (Killed 9 mekanizmasi)
         if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
         run: |
-          cp build/tulpar tulpar && chmod +x tulpar
-          bash tools/package_tameengine.sh macos-universal dist
-        timeout-minutes: 15
-
-      - name: Upload TameEngine bundle
-        if: needs.detect-docs-only.outputs.docs_only != 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: TameEngine-macos-universal
-          path: dist/TameEngine-macos-universal.tar.gz
+          set -u
+          K=olcum_kopya
+          rm -f "$K" && cp build/tulpar "$K" && chmod +x "$K"
+          ./"$K" version > /dev/null
+          ino1=$(stat -f %i "$K")
+          cp build/tulpar "$K"                       # YERİNDE: aynı inode
+          ino2=$(stat -f %i "$K")
+          rc_yerinde=0; ./"$K" version > /dev/null 2> yerinde.err || rc_yerinde=$?
+          echo "yerinde cp: inode $ino1 -> $ino2, sonraki kosum rc=$rc_yerinde $(cat yerinde.err | tr '\n' ' ')"
+          cp build/tulpar "$K.yeni" && mv -f "$K.yeni" "$K"   # YENİ inode
+          ino3=$(stat -f %i "$K")
+          rc_yeni=0; ./"$K" version > /dev/null 2>&1 || rc_yeni=$?
+          echo "yeni inode: $ino2 -> $ino3, kosum rc=$rc_yeni"
+          # Varsayim tutmazsa (cp yeni inode uretirse) mekanizma baska demektir:
+          # uyar ve ozete yaz, isi kirma — olcum, iddia degil.
+          [ "$ino1" = "$ino2" ] || echo "::warning::yerinde cp inode'u DEGISTIRDI ($ino1 -> $ino2) — Killed 9 aciklamasi bu makinede tutmuyor"
+          [ "$ino2" != "$ino3" ] || { echo "::error::mv inode'u degistirmedi"; exit 1; }
+          [ "$rc_yeni" = 0 ] || { echo "::error::yeni inode'lu kopya kosmadi (rc=$rc_yeni)"; exit 1; }
+          echo "yerinde kopya olcumu: ayni inode'a cp sonrasi kosum rc=$rc_yerinde (137 = Killed: 9); yeni inode'a mv sonrasi rc=$rc_yeni" >> "$GITHUB_STEP_SUMMARY"
+          rm -f "$K" yerinde.err
+        timeout-minutes: 2
 
       - name: Upload artifact
+        timeout-minutes: 10
         if: needs.detect-docs-only.outputs.docs_only != 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: tulpar-macos-universal
-          path: dist/tulpar-macos-universal
+          name: tulpar-macos-arm64
+          path: dist/tulpar-macos-arm64
 
       - name: Upload runtime library
+        timeout-minutes: 10
         if: needs.detect-docs-only.outputs.docs_only != 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: libtulpar_runtime-macos-universal
-          path: dist/libtulpar_runtime-macos-universal.a
+          name: libtulpar_runtime-macos-arm64
+          path: dist/libtulpar_runtime-macos-arm64.a
 
   
   create-release:
-    needs: [detect-docs-only, build-linux, build-macos]
+    # Is duzeyi sinir: adim sinirlarinin YAKALAYAMADIGI asilmalar icin
+    # (adimsiz bekleme, Post adimlari). Olculen en uzun basarili is
+    # suresinin birkac kati.
+    timeout-minutes: 20
+    needs: [detect-docs-only, build-linux, build-macos, build-windows, dist-arsivleri]
     runs-on: ubuntu-latest
     # Stable-only versioning: releases are created ONLY when a `v*` tag
     # is pushed (e.g. `git tag -a v2.2.0 -m "..." && git push origin
@@ -741,12 +1769,37 @@ jobs:
     # seeing new versions while the build itself reported green.
     steps:
       - name: Download all artifacts
+        timeout-minutes: 10
         uses: actions/download-artifact@v8
         with:
-          pattern: '{tulpar-*,libtulpar_runtime-*,TameEngine-*}'
+          pattern: '{tulpar-*,libtulpar_runtime-*}'  # Windows zip/lib de bu kalibda
           merge-multiple: true
 
+      # ANDROID KITI (2026-11-02): `tulpar build --target=android`in istedigi
+      # paketleme betikleri + dist/<abi> runtime arsivleri. Eskiden yalniz
+      # kaynak agacindaydi; kurulu tulpar APK uretemiyordu ve tek kopya
+      # 3 gunluk dist-arsivleri artefaktiydi. Arsivler BU etiketin
+      # dist-arsivleri isinden (ayni kaynak), betikler etiketin android/'inden.
+      # `tulpar update --android` kurar; SURUM ikiliyle ayni olmali (update_cmd.cpp).
+      - name: Android kiti icin kaynak (android/)
+        timeout-minutes: 5
+        uses: actions/checkout@v6
+        with:
+          path: kaynak
+          sparse-checkout: |
+            android
+            tools
+          sparse-checkout-cone-mode: true
+
+      - name: Android kiti icin dist arsivleri
+        timeout-minutes: 5
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-arsivleri
+          path: dist-arsivleri
+
       - name: Compute release tag
+        timeout-minutes: 5
         id: ver
         shell: bash
         run: |
@@ -764,7 +1817,32 @@ jobs:
       # verification step instead of being silently installed. Format
       # matches GNU coreutils `sha256sum -b` output (`<hex>  <name>`)
       # so a user can also verify manually with `sha256sum -c`.
+      # ESKİ AD — GEÇİŞ (2026-10-05'ten beri). macOS varlıkları dürüst adla
+      # (`*-macos-arm64`) yayınlanıyor: "universal" adı yalnız arm64 olan bir
+      # ikiliyi Intel + Apple Silicon diye tanıtıyordu. Ama v3.38.5 ve öncesinin
+      # `tulpar update`i, sitedeki install.sh ve motor CI'ı ESKİ adı
+      # indiriyor; aynı dosya bir süre iki adla yayınlanır. Kaldırma koşulu
+      # RELEASING.md "Old macOS asset names — when they go" (en erken
+      # 2026-12-04, son 30 günde eski ad 0 indirme, install.sh + motor yeni
+      # adda); `python3 tools/eski_macos_adlari.py` ölçer, çıkış 0 = kaldır.
+      - name: Eski macOS adlari (gecis kopyasi)
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          cp tulpar-macos-arm64 tulpar-macos-universal
+          cp libtulpar_runtime-macos-arm64.a libtulpar_runtime-macos-universal.a
+          cmp tulpar-macos-arm64 tulpar-macos-universal
+          cmp libtulpar_runtime-macos-arm64.a libtulpar_runtime-macos-universal.a
+
+      - name: Android kiti (tulpar-android-kit.tar.gz)
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          bash kaynak/tools/android_kiti_paketle.sh kaynak/android dist-arsivleri/android/dist \
+            "TulparLang ${{ steps.ver.outputs.tag }}" tulpar-android-kit.tar.gz
+
       - name: Generate SHA256SUMS.txt
+        timeout-minutes: 5
         shell: bash
         run: |
           # Hash the actual files we're about to upload, not the
@@ -776,11 +1854,21 @@ jobs:
           : > SHA256SUMS.txt
           for f in \
               tulpar-linux-x64 \
+              tulpar-macos-arm64 \
               tulpar-macos-universal \
               libtulpar_runtime-linux-x64.a \
+              libtulpar_runtime-macos-arm64.a \
               libtulpar_runtime-macos-universal.a \
-              TameEngine-linux-x64.tar.gz \
-              TameEngine-macos-universal.tar.gz; do
+              tulpar-android-kit.tar.gz \
+              tulpar-windows-x64.zip \
+              tulpar-setup-windows-x64.exe \
+              libtulpar_runtime-windows-x64.a \
+              tulpar-windows-x64.exe \
+              libwinpthread-1.dll \
+              zlib1.dll \
+              libzstd.dll \
+              libssl-3-x64.dll \
+              libcrypto-3-x64.dll; do
             if [ ! -f "$f" ]; then
               echo "ERROR: expected release artifact missing: $f" >&2
               exit 1
@@ -798,6 +1886,7 @@ jobs:
       # SHA256SUMS.txt itself still ships, and install scripts treat the
       # `.asc` as opt-in.
       - name: Sign SHA256SUMS.txt (GPG, opt-in via secret)
+        timeout-minutes: 5
         shell: bash
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
@@ -824,6 +1913,7 @@ jobs:
           cat SHA256SUMS.txt.asc
 
       - name: Create Release
+        timeout-minutes: 10
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
@@ -840,24 +1930,26 @@ jobs:
             
             ### Downloads
             - `tulpar-linux-x64` - Linux executable
-            - `tulpar-macos-universal` - macOS executable
-
-            **TameEngine — 3D scene editor** (standalone, no install; the compiler is *not* required to run it):
-            - `TameEngine-linux-x64.tar.gz`
-            - `TameEngine-macos-universal.tar.gz`
-
-            Unpack and run **from inside the folder** — the editor's texture / sound / model browsers look for their files relative to the working directory:
-            ```bash
-            tar -xzf TameEngine-linux-x64.tar.gz
-            cd TameEngine-linux-x64
-            ./TameEngine                                   # empty scene
-            ./TameEngine sahneler/toplayici.scene.json     # sample scene
-            ```
-            The bundle ships the texture / sound / model palettes and three sample scenes. Shortcuts are listed inside the editor (`H`). Docs: <https://tulparlang.dev/games/editor>
+            - `tulpar-macos-arm64` - macOS (Apple Silicon) executable. Intel
+              Macs are not built. `tulpar-macos-universal` is the **same file**
+              under its old name (it was never universal), kept for older
+              `tulpar update` and install scripts.
+            - `tulpar-setup-windows-x64.exe` - Windows (x64) **installer** —
+              per-user install (no admin prompt), Start Menu entry, `PATH`
+              wired up, Add/Remove Programs entry. The usual way in.
+            - `tulpar-windows-x64.zip` - Windows (x64) portable — `tulpar.exe`
+              plus the MinGW runtime DLLs it needs. Unzip anywhere and run
+              from inside the folder; nothing is written outside it.
+            - `tulpar-windows-x64.exe` + the five `*.dll` files — the same
+              zip contents as loose assets; `tulpar update` and the
+              one-line `install.ps1` download these individually.
 
             **Runtime libraries** (required for `tulpar build` / AOT, automatically installed by the one-line installer):
             - `libtulpar_runtime-linux-x64.a`
-            - `libtulpar_runtime-macos-universal.a`
+            - `libtulpar_runtime-macos-arm64.a` (old name `libtulpar_runtime-macos-universal.a`, same file) — carries OpenSSL inside, so `tulpar build` needs no Homebrew
+
+            **Android kit** (Linux / macOS / Windows host — on Windows the `--apk`/`--aab` packaging runs under Git for Windows or MSYS2 bash; `tulpar build --target=android` packaging scripts + `dist/<abi>` runtime archives for arm64-v8a and x86_64):
+            - `tulpar-android-kit.tar.gz` — installed next to the binary by `tulpar update --android` (later updates refresh it automatically). Its `android/SURUM` must equal `tulpar --version`; the Android build refuses a mismatched kit. The Android NDK is still required: **r27 or newer** (the kit is built with NDK 27.0.12077973).
 
             **Integrity:**
             - `SHA256SUMS.txt` — `sha256sum -b` manifest covering every asset above. `tulpar update` verifies its downloads against this file; you can also check manually with `sha256sum -c SHA256SUMS.txt`.
@@ -871,21 +1963,38 @@ jobs:
 
             ### Windows
 
-            Native Windows support was **dropped in 3.13.0**. On Windows, run
-            TulparLang inside **WSL** (Windows Subsystem for Linux) and use the
-            Linux build — install WSL with `wsl --install`, then run the Linux
-            one-liner above inside it. Everything works there: the compiler,
-            Wings, the `tame`/`arcade`/`scene3d` game layers, and the web and
-            Android build targets.
+            Native Windows builds are back (2026-09-21). Run
+            `tulpar-setup-windows-x64.exe` for a per-user install with `PATH`
+            set up, or grab `tulpar-windows-x64.zip` if you prefer a portable
+            folder. The zip is self-contained: CI verifies that the binary
+            imports nothing beyond Windows system DLLs and the bundled MinGW
+            ones.
+
+            Windows CI compiles the toolchain, runs the example programs, the
+            `tests/*.test.tpr` suites and the typeinfer gate, then builds the
+            installer — the same evidence the Linux job produces, minus the
+            Python audits (platform-independent, covered on Linux). Build it
+            yourself with MSYS2 UCRT64; see README. Since 2026-11-22 the Windows build is UCRT (MSYS2 retired
+            MINGW64): the AOT link driver must be UCRT64's clang++ — tulpar checks and says so.
           draft: false
           prerelease: false
           files: |
             tulpar-linux-x64
+            tulpar-macos-arm64
             tulpar-macos-universal
+            tulpar-windows-x64.zip
+            tulpar-setup-windows-x64.exe
+            libtulpar_runtime-windows-x64.a
+            tulpar-windows-x64.exe
+            libwinpthread-1.dll
+            zlib1.dll
+            libzstd.dll
+            libssl-3-x64.dll
+            libcrypto-3-x64.dll
             libtulpar_runtime-linux-x64.a
+            libtulpar_runtime-macos-arm64.a
             libtulpar_runtime-macos-universal.a
-            TameEngine-linux-x64.tar.gz
-            TameEngine-macos-universal.tar.gz
+            tulpar-android-kit.tar.gz
             SHA256SUMS.txt*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

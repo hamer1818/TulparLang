@@ -46,6 +46,49 @@ struct TypeInferContext {
   std::unordered_map<std::string, TypeSymbol> symbols;
   std::unordered_map<std::string, FunctionSignature> functions;
   std::unordered_map<std::string, StructTypeInfo> struct_types;
+  // Kullanicinin (bu dosya + ice aktarilan moduller) tanimladigi fonksiyon
+  // adlari. `functions` yerlesikleri de tutuyor; `call("ad")` yalniz
+  // kullanici fonksiyonunu cagirabildigi icin ayri kume (K009).
+  std::set<std::string> user_functions;
+  // K068: `async func` cagrisinin sonucu bir FUTURE (calisma zamaninda
+  // promise). async fonksiyon adi -> bildirilen donus tipi (await sonrasi T);
+  // future tutan semboller -> T.
+  std::unordered_map<std::string, DataType> async_fns;
+  // K041: `@no_alloc` gecisli denetimi icin fonksiyon tanimlari (ana program
+  // + ice aktarilan moduller; modul AST'leri burada yasatiliyor ki
+  // isaretciler gecerli kalsin).
+  std::unordered_map<std::string, const FunctionDecl *> fn_decls;
+  std::vector<std::unique_ptr<ASTNode>> module_asts;
+  std::unordered_map<std::string, DataType> future_symbols;
+  bool current_is_async = false;
+  // K043: takma adsiz ice aktarilan modullerin ust duzey fonksiyonlari
+  // hangi modulden geldi (ad -> (modul, satir)). Iki FARKLI modul ayni adi
+  // tanimlarsa ilki sessizce kazaniyordu.
+  std::unordered_map<std::string, std::pair<std::string, int>> module_fn_origin;
+  // Ana dosyanin kendi ust duzey fonksiyonlari (ad -> satir): modulun ayni
+  // adli fonksiyonunu programin TAMAMINDA golgeler (K043).
+  std::unordered_map<std::string, int> local_fn_line;
+  // K027: NOMINAL enum. Enum ayristiricida int'e katlaniyor; adlari burada
+  // izleniyor: uyeler (match tamligi), enum tipli semboller, fonksiyonlarin
+  // enum donus/parametre tipleri.
+  std::unordered_map<std::string, std::vector<std::pair<std::string, long long>>> enum_members;
+  std::unordered_map<std::string, std::string> enum_symbols;
+  std::unordered_map<std::string, std::string> fn_return_enum;
+  std::unordered_map<std::string, std::vector<std::string>> fn_param_enum;
+  std::string current_return_enum;   // gezilen fonksiyonun enum donus tipi
+  // K061: struct (TYPE_CUSTOM) ADLARI — kullanici fonksiyonunun donus ve
+  // parametre struct adlari. Sembollerinki TypeSymbol::custom_type_name'de.
+  // Ad bilinmiyorsa kayit yok: karsilastirma yalniz iki taraf da biliniyorsa.
+  std::unordered_map<std::string, std::string> fn_return_custom;
+  std::unordered_map<std::string, std::vector<std::string>> fn_param_custom;
+  // JENERIK (2026-11-26): `func f<T>(T x, T[] xs): T` — parametre basina
+  // "T" / "T[]" / "" ve donus izi. Cagri yerinde T baglanir (birlestirme).
+  struct GenericSig {
+    std::vector<std::string> type_params;
+    std::vector<std::string> params;
+    std::string ret;
+  };
+  std::unordered_map<std::string, GenericSig> fn_generic;
 
   // P23 — COZUM ile BASLATMA ayri sorulardir.
   //
@@ -77,12 +120,21 @@ struct TypeInferContext {
   // standalone `tulpar typecheck` subcommand keeps the default error mode.
   bool warning_mode;
   std::string source_path;
+  // Ana dosyanin yolu — yalniz import cozumu icin (ice aktaranin dizini,
+  // oyun geri bildirimi #6). Bossa source_path kullanilir. Ayri alan, cunku
+  // source_path dolunca tanilarin BICIMI degisiyor (`[typecheck] yol:`) ve
+  // `tulpar typecheck` / `analyze` o bicimi kullanmiyor.
+  std::string import_base_path;
 
   // Program `import "x"` içeriyor mu? İçeriyorsa, yerel struct tablosunda
   // bulunmayan bir custom-type "Unknown type" uyarısı VERMEZ — tipi import
   // edilen modülden gelmiş olabilir (typeinfer modül kaynağını parse etmiyor,
   // aynı sebeple import edilen bilinmeyen fonksiyonlara da uyarı vermez).
   bool has_imports = false;
+  // K053: `var` global'lerin tipini on-geciste cikarirken infer_expr'in
+  // tanilari BASILMASIN / SAYILMASIN (ana gezinti ayni ifadeyi yeniden
+  // denetler; ikinci kez raporlamak cift tani olurdu).
+  bool silent = false;
 };
 
 // ============================================================================
@@ -108,6 +160,23 @@ int typeinfer_is_moved(TypeInferContext *ctx, const char *name);
 void typeinfer_register_function(TypeInferContext *ctx, const char *name, 
                                   DataType return_type, DataType *param_types, int param_count);
 DataType typeinfer_get_function_return_type(TypeInferContext *ctx, const char *name);
+
+// Ad, typeinfer'in yerlesik katalogunda mi (K303: bir yerel eklenti
+// fonksiyonu yerlesik adini tasiyamaz — yukleme aninda reddedilir).
+bool typeinfer_is_builtin_name(const char *name);
+
+// `tulpar analyze` (K157): bu dosyanin UST DUZEY her fonksiyonu icin
+// `@no_alloc` kuraliyla (ayni gecisli, beyaz listeli denetim) ayirma raporu.
+// `typeinfer_program`dan SONRA cagrilir. Kaynak sirasiyla; neden bos ise
+// fonksiyon kurala gore ayirmasiz.
+struct TypeinferAllocRow {
+  std::string name;
+  int line;
+  bool no_alloc_marked;
+  std::string reason;   // "" = ayirmasiz
+};
+std::vector<TypeinferAllocRow> typeinfer_alloc_report(TypeInferContext *ctx,
+                                                      const ASTNode *program);
 
 // Error handling
 int typeinfer_has_errors(TypeInferContext *ctx);

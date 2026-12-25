@@ -40,25 +40,25 @@ struct NumEnv {
 struct FnNumInfo {
   std::unordered_map<std::string, NumType> slot;   // NUM_INT / NUM_FLOAT / NONE
   std::unordered_map<std::string, DataType> decl;  // cakisma -> TYPE_UNKNOWN
-  // `try` blogu icinde yazilan adlar. setjmp/longjmp bunlari yazmacta
-  // tutamaz: `catch` eski degeri gorurdu.
-  std::unordered_set<std::string> try_assigned;
+  // Cozumlemenin GORDUGU bildirim dugumleri. Codegen yalniz bunlara yuva acar:
+  // sonradan uretilen (for-in acilimi) ya da baska bir programa ait (import
+  // edilen modulun ust duzeyi main icinde uretiliyor) dugum kutulu kalir.
+  std::unordered_set<const ASTNode_C *> seen;
   bool has_name(const char *n) const { return decl.count(n) != 0; }
 };
 
 NumType num_expr_type(ASTNode_C *n, const NumEnv &env);
 
-// `lower_for_in`: for-in'i yerinde indirger (codegen'deki ayni fonksiyon).
-// `native_params`: int/float parametreler sayi sayilsin mi (giriste etiket
-// denetimi yapan hizli surum) yoksa kutulu mu kalsin (genel surum).
+// for-in'in dongu degiskeni her zaman kutulu sayilir (acilim codegen aninda,
+// kapsam bilgisiyle yapiliyor). `native_params`: int/float parametreler sayi
+// sayilsin mi (`t_<ad>.n`) yoksa kutulu mu kalsin (`t_<ad>.f`).
 void num_analyze_function(ASTNode_C *fn, bool native_params,
                           const NumEnv &outer,
                           bool (*is_captured)(ASTNode_C *fn, const char *name,
                                               void *ctx),
-                          void *ctx, void (*lower_for_in)(ASTNode_C *),
-                          FnNumInfo *out);
+                          void *ctx, FnNumInfo *out);
 
-// Govdedeki `return` ifadelerinin ortak tipi (NONE = sayi degil).
+// Govdedeki `return` ifadelerinin ortak tipi: sayi, BOOL ya da NONE.
 NumType num_return_type(ASTNode_C *fn, const FnNumInfo &info,
                         const NumEnv &outer);
 

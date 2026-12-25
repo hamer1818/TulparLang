@@ -3,9 +3,11 @@
 #include "ast_visitor.hpp"
 #include "../common/localization.hpp"
 #include "../common/diagnostics.hpp"
+#include <algorithm>
 #include <climits>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <stdexcept>
@@ -169,9 +171,25 @@ extern "C" void parser_set_diagnostic_context(const char *source_text,
     g_parser_source_text = source_text;
     g_parser_source_filename = source_filename;
     g_parser_error_count = 0;
+    // Sozcukleyici hatalari da ayni dosya adini bassin (oyun geri bildirimi
+    // #4) ve LSP tanisi hangi dosyaya ait oldugunu tasisin.
+    tulpar::diag_set_file(source_filename);
 }
 
-extern "C" void parser_set_quiet(int quiet) { g_parser_quiet = quiet ? 1 : 0; }
+extern "C" void parser_set_quiet(int quiet) {
+    g_parser_quiet = quiet ? 1 : 0;
+    tulpar::diag_set_quiet(quiet != 0);  // sozcukleyici de sussun
+}
+
+// K056: import edilen modulu ayristiran cagiran (AOT, typeinfer) baglami
+// modulun kendisine cevirip sonra geri koyabilsin — yoksa modulun hatasi
+// `(stdin):2` ya da ANA dosyanin adi ve satiriyla basiliyordu.
+extern "C" void parser_get_diagnostic_context(const char **source_text,
+                                              const char **source_filename) {
+    if (source_text) *source_text = g_parser_source_text;
+    if (source_filename) *source_filename = g_parser_source_filename;
+}
+extern "C" int parser_get_quiet(void) { return g_parser_quiet; }
 
 extern "C" int parser_get_error_count(void) { return g_parser_error_count; }
 
@@ -261,6 +279,20 @@ static void render_parse_error_pretty(int line, const std::string& message,
     }
 }
 
+// FIRLATMAYAN ayristirma hatasi: deyim zaten tam ayristi, yalniz anlami
+// gecersiz (ornegin yinelenen tanim). Hata sayaci artar — derleme durur —
+// ama panik kurtarmasi bir sonraki deyimi yutmaz.
+static void report_soft_parse_error(int line, const std::string& message,
+                                    const char *caret, const char *hint) {
+    g_parser_error_count++;
+    if (g_parser_quiet) return;
+    render_parse_error_pretty(line,
+                              std::string(tulpar::i18n::tr_en("ayrıştırma hatası: ",
+                                                              "parse error: ")) +
+                                  message,
+                              caret, hint);
+}
+
 void Parser::error(const std::string& message) {
     g_parser_error_count++;
     // The legacy Parser::error is invoked from inside parse_* helpers;
@@ -314,7 +346,7 @@ void Parser::error(const std::string& message) {
 //
 // Bit islemleri eklenince butun basamaklar kaydi (eskiden `||`=1 … `*`=6).
 // Sira C ailesinin sirasi ve bu bir TERCIH DEGIL, ZORUNLULUK: bu dilin
-// shader alt kumesi GLSL'e ceviriliyor (motor deposu: docs/FAZ8.md, Secenek C) ve
+// shader alt kumesi GLSL'e ceviriliyor (tulpar-engine: docs/FAZ8.md, Secenek C) ve
 // GLSL de C onceligini kullaniyor. Baska bir sira secseydik ayni metin iki
 // tarafta iki farkli sey hesaplardi — ve fark ancak calisma zamaninda
 // gorulurdu.
@@ -395,11 +427,46 @@ int Parser::get_precedence(TulparTokenType op) const {
 
 std::unique_ptr<ASTNode> Parser::parse() {
     std::vector<std::unique_ptr<ASTNode>> statements;
-    
+    // `enum` tablosu bildirim sirasindan bagimsiz olsun diye ONCE token
+    // dizisi taranir (bkz. parser.hpp'deki enum notu). Tuple imzalari da
+    // ayni sebeple (bkz. tuple notu).
+    prescan_enums();
+    prescan_generic_structs();
+    prescan_tuple_sigs();
+    // Ust duzey fonksiyon adi -> ilk tanimin satiri (K002, yinelenen tanim).
+    std::unordered_map<std::string, int> top_fn_lines;
+
     while (!is_at_end()) {
         try {
             statements.push_back(parse_statement());
+            // AYNI DOSYADA AYNI ADLI IKI FONKSIYON (K002, 2026-09-28): eskiden
+            // ikincisi sessizce yutuluyordu — ilk tanim kazaniyor, `func
+            // area(Rect)` + `func area(Circle)` ikisi de kabul, `c.area()`
+            // Rect govdesini Circle verisiyle kosup 0 basiyordu. Tulpar'da
+            // asiri yukleme yok; tipe gore ayri govde `func Tip.ad` yontemidir.
+            // Korpusta (338 .tpr, 2026-09-28) yinelenen tanim 0 — kirilan yok.
+            if (auto *fd = std::get_if<FunctionDecl>(&statements.back()->value)) {
+                auto ins = top_fn_lines.emplace(fd->name, fd->loc.line);
+                if (!ins.second) {
+                    report_soft_parse_error(
+                        fd->loc.line,
+                        std::string(tulpar::i18n::tr_en("'", "function '")) + fd->name +
+                            tulpar::i18n::tr_en("' fonksiyonu iki kez tanimlandi (ilki satir ",
+                                                "' is defined twice (first at line ") +
+                            std::to_string(ins.first->second) + ")",
+                        ("func " + fd->name).c_str(),
+                        tulpar::i18n::tr_en(
+                            "asiri yukleme yok: birini yeniden adlandir; tipe gore ayri govde "
+                            "icin `func Tip.ad(...)` yontemi yaz",
+                            "no overloading: rename one; for a per-type body write a "
+                            "`func Type.name(...)` method"));
+                }
+            }
+            drain_pending(statements);
         } catch (const std::exception& e) {
+            // Yarim kalmis bir coklu bildirimin ekleri sonraki deyime
+            // yapismasin.
+            pending_after_.clear();
             // Pretty diagnostic was already emitted by Parser::error(); we
             // just need to recover and keep parsing the rest of the file
             // so the user sees every parse error in a single run.
@@ -438,6 +505,7 @@ std::unique_ptr<ASTNode> Parser::parse() {
                     case TOKEN_TRY:
                     case TOKEN_THROW:
                     case TOKEN_TYPE_KW:
+                    case TOKEN_ENUM:
                         return true;
                     default:
                         return false;
@@ -460,6 +528,29 @@ std::unique_ptr<ASTNode> Parser::parse() {
         }
     }
     
+    // Sentezlenmis tuple struct'lari programin BASINA (P0.1): codegen Pass
+    // 0.0 ust duzey TypeDecl'leri sirasindan bagimsiz kaydediyor ama typeinfer
+    // ve LSP'nin de bildirimden once gormesi icin en basta durmalari en
+    // guvenlisi. Ada gore sirali: cikti belirlenimli.
+    if (!synth_tuple_structs_.empty()) {
+        std::vector<std::string> names;
+        for (const auto& kv : synth_tuple_structs_) names.push_back(kv.first);
+        std::sort(names.begin(), names.end());
+        std::vector<std::unique_ptr<ASTNode>> with_tuples;
+        for (const auto& nm : names) {
+            TypeDecl td(nm, SourceLocation(1, 1));
+            const auto& elems = synth_tuple_structs_[nm];
+            for (size_t i = 0; i < elems.size(); i++) {
+                td.field_names.push_back("_" + std::to_string(i));
+                td.field_types.push_back(elems[i].type);
+                td.field_custom_types.push_back(elems[i].custom);
+                td.field_defaults.push_back(nullptr);
+            }
+            with_tuples.push_back(std::make_unique<ASTNode>(std::move(td)));
+        }
+        for (auto& s : statements) with_tuples.push_back(std::move(s));
+        statements = std::move(with_tuples);
+    }
     auto program = std::make_unique<ASTNode>(Program(std::move(statements)));
     return program;
 }
@@ -468,7 +559,123 @@ std::unique_ptr<ASTNode> Parser::parse() {
 // Statement Parsing
 // ============================================================================
 
+// Bu deyimin derinlik-0 `;`'inden hemen onceki token `?` ise onun konumu.
+size_t Parser::find_statement_qmark() const {
+    // Bilesik deyim (if/while/for) `?` tasiyamaz; govdesindeki `?;` ic
+    // parse_statement'te bulunur, parantezsiz govdede reject_pending reddeder.
+    if (position_ < tokens_.size()) {
+        const TulparTokenType h = tokens_[position_].type();
+        if (h == TOKEN_IF || h == TOKEN_WHILE || h == TOKEN_FOR) return std::string::npos;
+    }
+    int depth = 0;
+    for (size_t i = position_; i + 1 < tokens_.size(); i++) {
+        const TulparTokenType t = tokens_[i].type();
+        if (t == TOKEN_LPAREN || t == TOKEN_LBRACKET || t == TOKEN_LBRACE) depth++;
+        else if (t == TOKEN_RPAREN || t == TOKEN_RBRACKET || t == TOKEN_RBRACE) {
+            if (--depth < 0) return std::string::npos;
+            // `if (..) { ... }` gibi govdeli deyim `}` ile biter; sonraki
+            // deyimin `?;`'sini bu deyime mal etme.
+            if (t == TOKEN_RBRACE && depth == 0) return std::string::npos;
+        } else if (t == TOKEN_SEMICOLON && depth == 0) {
+            return (i > position_ && tokens_[i - 1].type() == TOKEN_QUESTION) ? i - 1
+                                                                             : std::string::npos;
+        } else if (t == TOKEN_EOF) {
+            return std::string::npos;
+        }
+    }
+    return std::string::npos;
+}
+
+std::unique_ptr<ASTNode> Parser::parse_propagating_statement(size_t qpos) {
+    SourceLocation L(current().line(), current().column());
+    const int qline = tokens_[qpos].line();
+    // FIRLATMAYAN hata: firlatsaydi panik kurtarmasi imleci yerinde birakir ve
+    // ayni `?;` her turda yeniden bulunurdu (olculdu: sonsuz dongu). Deyim
+    // yine ayristirilir; hata sayildigi icin kodgen kosmaz.
+    if (function_depth_ == 0)
+        report_soft_parse_error(
+            qline,
+            tulpar::i18n::tr_en(
+                "'?' yalniz fonksiyon govdesinde kullanilabilir (hata donusu yayar)",
+                "'?' can only be used inside a function body (it propagates an error return)"),
+            "?",
+            tulpar::i18n::tr_en("fonksiyon icine al ya da `ac(...)` ile ac",
+                                "move it into a function or unwrap with `unwrap(...)`"));
+    // `?`'i gecici olarak `;` yap: deyim normal ayristirilir ve orada biter;
+    // gercek `;` hemen ardindan tuketilir.
+    const Token saved = tokens_[qpos];
+    tokens_[qpos] = Token(TOKEN_SEMICOLON, ";", saved.line(), saved.column());
+    in_propagation_ = true;
+    std::unique_ptr<ASTNode> st;
+    try {
+        st = parse_statement();
+    } catch (...) {
+        tokens_[qpos] = saved;
+        in_propagation_ = false;
+        throw;
+    }
+    tokens_[qpos] = saved;
+    in_propagation_ = false;
+    expect(TOKEN_SEMICOLON, "Expected ';' after '?'");
+
+    auto kabul = [](const std::unique_ptr<ASTNode>& e) {
+        return e && (std::holds_alternative<FunctionCall>(e->value) ||
+                     std::holds_alternative<Identifier>(e->value) ||
+                     std::holds_alternative<ArrayAccess>(e->value));
+    };
+    auto hata_kab = [&](const char* where) {
+        report_soft_parse_error(
+            qline,
+            std::string(tulpar::i18n::tr_en(
+                "'?' bir cagrinin, degiskenin ya da erisimin sonuna yazilir (",
+                "'?' must follow a call, a variable or an access (")) + where + ")",
+            "?",
+            tulpar::i18n::tr_en("`var r = ifade; var x = r?;` diye ikiye bol",
+                                "split it: `var r = expr; var x = r?;`"));
+    };
+    const std::string tmp = "__sonuc" + std::to_string(sonuc_tmp_counter_++);
+    auto ident = [&](void) { return std::make_unique<ASTNode>(Identifier(tmp, L)); };
+    auto field = [&](const char* k) {
+        return std::make_unique<ASTNode>(
+            ArrayAccess(ident(), std::make_unique<ASTNode>(StringLiteral(k, L)), L));
+    };
+    std::unique_ptr<ASTNode> expr;
+    auto& v = st->value;
+    if (auto* vd = std::get_if<VariableDecl>(&v)) {
+        if (!kabul(vd->initializer)) { hata_kab("bildirim / declaration"); return st; }
+        expr = std::move(vd->initializer);
+        vd->initializer = field("deger");
+    } else if (auto* as = std::get_if<Assignment>(&v)) {
+        if (!kabul(as->value)) { hata_kab("atama / assignment"); return st; }
+        expr = std::move(as->value);
+        as->value = field("deger");
+    } else if (auto* rs = std::get_if<ReturnStatement>(&v)) {
+        if (!kabul(rs->value)) { hata_kab("return"); return st; }
+        expr = std::move(rs->value);
+        rs->value = field("deger");
+    } else if (kabul(st)) {
+        expr = std::move(st);
+        st.reset();
+    } else {
+        hata_kab("deyim / statement");
+        return st;
+    }
+    // var __sonucN = E;  if (!__sonucN["tamam"]) { return __sonucN; }  <deyim>
+    auto decl = std::make_unique<ASTNode>(VariableDecl(tmp, TYPE_UNKNOWN, std::move(expr), L));
+    std::vector<std::unique_ptr<ASTNode>> ret;
+    ret.push_back(std::make_unique<ASTNode>(ReturnStatement(ident(), L)));
+    pending_after_.push_back(std::make_unique<ASTNode>(IfStatement(
+        std::make_unique<ASTNode>(UnaryOp(field("tamam"), TOKEN_BANG, L)),
+        std::make_unique<ASTNode>(Block(std::move(ret), L)), nullptr, L)));
+    if (st) pending_after_.push_back(std::move(st));
+    return decl;
+}
+
 std::unique_ptr<ASTNode> Parser::parse_statement() {
+    if (!in_propagation_) {
+        const size_t q = find_statement_qmark();
+        if (q != std::string::npos) return parse_propagating_statement(q);
+    }
     // Variable declaration
     if (check(TOKEN_INT_TYPE) || check(TOKEN_FLOAT_TYPE) ||
         check(TOKEN_STR_TYPE) || check(TOKEN_BOOL_TYPE) ||
@@ -493,6 +700,25 @@ std::unique_ptr<ASTNode> Parser::parse_statement() {
     if (check(TOKEN_IDENTIFIER) && peek().type() == TOKEN_IDENTIFIER) {
         return parse_variable_decl();
     }
+    // `Kutu<int> k;` — jenerik struct ornegi (ad on taramada jenerik struct).
+    if (check(TOKEN_IDENTIFIER) && peek().type() == TOKEN_LESS &&
+        generic_structs_.count(current().value())) {
+        return parse_variable_decl();
+    }
+    // `g.Point p;` / `g.Point[] ps;` — takma adli modulun tipi (K013). Eskiden
+    // ifade deyimi sanilip "ifadeden sonra ';' bekleniyordu" veriyordu.
+    if (qualified_type_at(0)) {
+        int k = 3;
+        while (peek(k).type() == TOKEN_LBRACKET) {
+            if (peek(k + 1).type() == TOKEN_RBRACKET) { k += 2; continue; }
+            if (peek(k + 1).type() == TOKEN_INT_LITERAL && peek(k + 2).type() == TOKEN_RBRACKET) {
+                k += 3;
+                continue;
+            }
+            break;
+        }
+        if (peek(k).type() == TOKEN_IDENTIFIER) return parse_variable_decl();
+    }
     if (check(TOKEN_IDENTIFIER) && peek().type() == TOKEN_LBRACKET) {
         // Ileri bakis: IDENT ( '[' ']' | '[' SAYI ']' )+ IDENT
         // KASITLI DAR: koseli parantez icinde yalniz BOSLUK ya da TAMSAYI
@@ -511,6 +737,11 @@ std::unique_ptr<ASTNode> Parser::parse_statement() {
         }
     }
     
+    // Fonksiyon nitelikleri (K038/K041): `@frame func ...`, `@no_alloc func ...`.
+    if (check(TOKEN_AT)) {
+        return parse_attributed_function();
+    }
+
     // Function declaration (optionally prefixed with `async`)
     if (check(TOKEN_FUNC)) {
         return parse_function_decl();
@@ -531,6 +762,10 @@ std::unique_ptr<ASTNode> Parser::parse_statement() {
     // Type declaration
     if (check(TOKEN_TYPE_KW)) {
         return parse_type_decl();
+    }
+    // `enum Ad { ... }` (P0.2)
+    if (check(TOKEN_ENUM)) {
+        return parse_enum_decl();
     }
     
     // Control flow
@@ -619,7 +854,16 @@ std::unique_ptr<ASTNode> Parser::parse_variable_decl() {
 
     // Parse type
     DataType type = parse_type();
+    const std::vector<DataType> var_generic_args = last_type_generic_args_;
+    if (type == TYPE_CUSTOM && !var_generic_args.empty()) custom_type_name = last_type_custom_name_;
+    if (last_type_qualified_ && type == TYPE_CUSTOM) custom_type_name = last_type_custom_name_;  // K013
+    const std::optional<std::string> enum_t = last_type_enum_name_;  // K027
     const int fixed_n = last_fixed_array_n_;  // `T[N]` ise N, degilse 0
+    // `Dusman[] d` — eleman struct adi (P1.1). parse_type `[]` sonekiyle
+    // TYPE_ARRAY'e dusuyor ve asagida custom_type_name sifirlaniyor; eleman
+    // adini ayrica tasiyoruz.
+    const std::optional<std::string> elem_custom =
+        is_array_type(type) ? last_type_custom_name_ : std::nullopt;
 
     // Only keep the captured name when the parser actually resolved
     // to a custom type — otherwise `int x;` would store the spurious
@@ -629,6 +873,11 @@ std::unique_ptr<ASTNode> Parser::parse_variable_decl() {
     // Parse variable name
     Token name_tok = expect(TOKEN_IDENTIFIER, "Expected variable name");
     std::string name = name_tok.value();
+
+    // COKLU DONUS BILDIRIMI (P0.1): `float dx, dz = f(...);`
+    if (check(TOKEN_COMMA)) {
+        return parse_tuple_var_decl(loc, type, custom_type_name, name, is_const);
+    }
 
     // Optional initializer
     std::unique_ptr<ASTNode> initializer = nullptr;
@@ -657,6 +906,26 @@ std::unique_ptr<ASTNode> Parser::parse_variable_decl() {
 
     expect(TOKEN_SEMICOLON, "Expected ';' after variable declaration");
 
+    // Tuple BUTUN olarak tek degiskene (K030, 2026-09-27): `var t = f();` ->
+    // t sentezlenmis `__tup_...` struct'i; elemanlar `t._0`, `t._1`. Yalniz
+    // `var` (tip yazilmamis): `int t = f();` hala hata — bir tuple int degil.
+    // v1 bunu bilerek reddediyordu ("_0/_1 adlari dile sizmasin"); envanter
+    // talebi `t._0` ile baglamayi istiyor, adlar Swift/Rust'in `t.0`ina en
+    // yakin gecerli tanimlayici.
+    if (initializer) {
+        if (const std::vector<TupleElem>* sig = tuple_sig_of_call(initializer.get())) {
+            if (type == TYPE_UNKNOWN && !custom_type_name) {
+                type = TYPE_CUSTOM;
+                custom_type_name = tuple_struct_name(*sig);
+            } else {
+                error("'" + name + "': coklu donus bu tipe baglanamaz; `var " + name +
+                      " = f();` ya da `a, b = f();` yaz / a tuple result cannot bind to "
+                      "this type; write `var " + name + " = f();` or `a, b = f();`"
+                      " at line " + std::to_string(loc.line));
+            }
+        }
+    }
+
     // Kayit ADIN ALINMASINDAN SONRA: `const int x = x;` icindeki sagdaki
     // `x` hala disaridaki x'tir; bu sira onu bozmuyor cunku baslatici
     // yukarida ayristi.
@@ -682,6 +951,9 @@ std::unique_ptr<ASTNode> Parser::parse_variable_decl() {
 
     VariableDecl vd(name, type, std::move(initializer), loc);
     vd.custom_type = std::move(custom_type_name);
+    vd.elem_custom_type = elem_custom;
+    vd.enum_type = enum_t;   // K027
+    vd.generic_args = var_generic_args;
     vd.is_const = is_const;
     return std::make_unique<ASTNode>(std::move(vd));
 }
@@ -693,11 +965,42 @@ std::unique_ptr<ASTNode> Parser::parse_function_decl() {
     // Function name
     Token name_tok = expect(TOKEN_IDENTIFIER, "Expected function name");
     std::string name = name_tok.value();
-    
+
+    // YONTEM: `func Tip.ad(...)` (K003, 2026-09-28). Govdede ortuk ilk
+    // parametre `Tip self`; fonksiyonun adi `Tip.ad` — nokta tanimlayicida
+    // gecemedigi icin kullanici fonksiyonlariyla CARPISAMAZ ve iki tipin
+    // ayni adli yontemleri (`Rect.area`, `Circle.area`) yan yana yasar.
+    // `r.area()` cagrisini kodgen alicinin STATIK struct tipine gore
+    // `Rect.area(r)`ya cozer; `Rect.area(r)` acik bicimi de gecerli.
+    std::optional<std::string> method_of;
+    if (check(TOKEN_DOT)) {
+        advance();  // '.'
+        Token mname = expect(TOKEN_IDENTIFIER, "Expected method name after '.'");
+        method_of = name;
+        name = name + "." + mname.value();
+    }
+
+    // JENERIK: `func ad<T, U>(...)`. Kapsam govde bitene kadar acik: govdede
+    // `T tmp = x;` de silinmis tiple ayristirilir. Hata firlatirsa (panik
+    // kurtarmasi) kapsam yigini sizmasin diye RAII.
+    std::vector<std::string> type_params;
+    if (check(TOKEN_LESS)) type_params = parse_type_params();
+    struct GenericScopeGuard {
+        std::vector<std::vector<std::string>>& st;
+        bool on;
+        ~GenericScopeGuard() { if (on) st.pop_back(); }
+    } generic_guard{generic_scopes_, !type_params.empty()};
+    if (!type_params.empty()) generic_scopes_.push_back(type_params);
+
     // Parameters
     expect(TOKEN_LPAREN, "Expected '(' after function name");
     std::vector<Parameter> parameters;
-    
+    if (method_of) {
+        Parameter self_par("self", TYPE_CUSTOM);
+        self_par.custom_type = method_of;
+        parameters.push_back(std::move(self_par));
+    }
+
     if (!check(TOKEN_RPAREN)) {
         do {
             // Two accepted forms per parameter:
@@ -754,17 +1057,54 @@ std::unique_ptr<ASTNode> Parser::parse_function_decl() {
                     param_custom_type = current().value();
                 }
                 DataType param_type = parse_type();
+                if (last_type_qualified_ && param_type == TYPE_CUSTOM) param_custom_type = last_type_custom_name_;  // K013
                 if (param_type != TYPE_CUSTOM) param_custom_type.reset();
                 Token param_name = expect(TOKEN_IDENTIFIER,
                                           "Expected parameter name");
                 Parameter par(param_name.value(), param_type);
+                par.generic = last_type_generic_;
+                if (!par.generic.empty()) param_custom_type.reset();
                 par.custom_type = std::move(param_custom_type);
+                par.enum_type = last_type_enum_name_;   // K027
+                par.elem_custom_type = is_array_type(param_type) ? last_type_custom_name_ : std::nullopt;  // `Dusman[] d` (P1.1)
                 parameters.push_back(std::move(par));
             }
         } while (match(TOKEN_COMMA));
     }
 
     expect(TOKEN_RPAREN, "Expected ')' after parameters");
+
+    if (method_of) {
+        // `self` ortuk; ikinci bir `self` parametresi govdede birini gizlerdi.
+        // Sozdizimi tam ayristi; hatalar FIRLATMADAN (panik kurtarmasi
+        // govdeyi ust duzey deyim sanip gurultu basmasin).
+        for (size_t i = 1; i < parameters.size(); i++) {
+            if (parameters[i].name == "self") {
+                report_soft_parse_error(
+                    name_tok.line(),
+                    std::string(tulpar::i18n::tr_en(
+                        "yontemde 'self' ortuk ilk parametredir, yeniden bildirilemez: '",
+                        "'self' is the implicit first parameter of a method and cannot be "
+                        "redeclared: '")) + name + "'",
+                    "self",
+                    tulpar::i18n::tr_en("parametreyi yeniden adlandir; alici `self` ile okunur",
+                                        "rename the parameter; the receiver is `self`"));
+            }
+        }
+        // Enum ayristiricida int'e katlaniyor; alicinin statik tipi `int`
+        // olur ve yontem hicbir zaman bulunamazdi — sessiz degil, burada soyle.
+        if (is_enum_name(*method_of)) {
+            report_soft_parse_error(
+                name_tok.line(),
+                std::string(tulpar::i18n::tr_en(
+                    "yontem yalniz struct tipine tanimlanabilir; '",
+                    "methods can only be defined on struct types; '")) +
+                    *method_of + tulpar::i18n::tr_en("' bir enum", "' is an enum"),
+                method_of->c_str(),
+                tulpar::i18n::tr_en("enum icin serbest fonksiyon yaz: `func ad(Renk r)`",
+                                    "write a free function for an enum: `func name(Color c)`"));
+        }
+    }
 
     // Return type (optional, defaults to void).
     // Two forms accepted:
@@ -773,8 +1113,17 @@ std::unique_ptr<ASTNode> Parser::parse_function_decl() {
     //   func name(...): int { ... }         // colon-prefixed (idiomatic)
     DataType return_type = TYPE_UNSPECIFIED;  // yazilmadi != void
     std::optional<std::string> return_custom_type_name;
+    std::optional<std::string> return_enum_name;   // K027
+    std::string return_generic;
     match(TOKEN_COLON); // consume ':' if present, harmless otherwise
-    if (!check(TOKEN_LBRACE)) {
+    std::vector<TupleElem> tuple_types;  // bos = coklu donus degil
+    if (check(TOKEN_LPAREN)) {
+        // COKLU DONUS (P0.1): `func f(): (float, float)` sentezlenmis
+        // struct'i doner; govdedeki `return a, b;` ona acilir.
+        tuple_types = parse_tuple_type_list();
+        return_type = TYPE_CUSTOM;
+        return_custom_type_name = tuple_struct_name(tuple_types);
+    } else if (!check(TOKEN_LBRACE)) {
         // Same identifier-name snapshot pattern as parameters above —
         // `func make(): Point { ... }` keeps "Point" alive on the AST
         // so the AOT can emit a struct-returning ABI for it.
@@ -782,7 +1131,10 @@ std::unique_ptr<ASTNode> Parser::parse_function_decl() {
             return_custom_type_name = current().value();
         }
         return_type = parse_type();
+        if (last_type_qualified_ && return_type == TYPE_CUSTOM) return_custom_type_name = last_type_custom_name_;  // K013
         if (return_type != TYPE_CUSTOM) return_custom_type_name.reset();
+        return_enum_name = last_type_enum_name_;   // K027
+        return_generic = last_type_generic_;
     }
 
     // Fonksiyon govdesi KENDI kapsaminda; parametreler oraya CONST OLMAYAN
@@ -796,41 +1148,746 @@ std::unique_ptr<ASTNode> Parser::parse_function_decl() {
     } fn_guard(this);
     for (const auto& prm : parameters) scope_declare(prm.name, false);
 
-    // Function body
+    // Function body. Tuple baglami RAII ile: error() firlatiyor ve kurtarma
+    // ayni Parser ile suruyor — bayat baglam sonraki fonksiyona sizmasin.
+    struct TupleCtxGuard {
+        Parser* p;
+        std::vector<TupleElem> saved;
+        TupleCtxGuard(Parser* pp, std::vector<TupleElem> now)
+            : p(pp), saved(std::move(pp->current_tuple_types_)) {
+            p->current_tuple_types_ = std::move(now);
+        }
+        ~TupleCtxGuard() { p->current_tuple_types_ = std::move(saved); }
+    } tuple_guard(this, tuple_types);
+    struct DepthGuard { int& d; DepthGuard(int& x) : d(x) { d++; } ~DepthGuard() { d--; } } depth_guard(function_depth_);
     auto body = parse_block();
 
     FunctionDecl decl(name, std::move(parameters), return_type,
                       std::move(body), loc);
     decl.return_custom_type = std::move(return_custom_type_name);
+    decl.return_enum_type = std::move(return_enum_name);
+    decl.receiver_type = std::move(method_of);
+    decl.type_params = type_params;
+    decl.return_generic = return_generic;
     return std::make_unique<ASTNode>(std::move(decl));
 }
 
-std::unique_ptr<ASTNode> Parser::parse_type_decl() {
+// ---- `@frame` (K038, 2026-09-28) --------------------------------------------
+//
+// Oyun dongusunun her karesinde cagrilan fonksiyon gecici dizgi/dizi/nesne
+// uretiyor; motor bunu elle yapiyordu (tulpar-engine tulpar/engine.tpr:
+// `_kb_cp = arena_save(); ... arena_drop(_kb_cp)`). Elle yazim iki yerde
+// kolayca delinir: erken `return` drop'u atlar, `throw` da — ikisinde de
+// 32'lik kontrol noktasi yigini sizar ve 32 kareden sonra arena_save -1
+// doner (geri sarma durur, bellek birikir). `@frame` ayristiricida SEKER:
+//
+//   var __fcp = __frame_arena_save();   // = arena_save, ama dolu yiginda -1
+//   if (__fcp < 0) { throw "@frame 'f': ... yigini dolu"; }   // sessiz degil
+// (Kullanicinin arena_save'i 2026-11-26'dan beri dolu yiginda kendisi atiyor;
+// seker ic adi kullaniyor ki hata mesaji fonksiyonun adini tasisin.)
+//   try { <govde: her `return e;` -> { T __fr = persist(e);
+//                                      arena_drop(__fcp); return __fr; }> }
+//   catch (__fe) { var __fe2 = persist(__fe); arena_drop(__fcp); throw __fe2; }
+//   arena_drop(__fcp);
+//
+// Donus degeri ve istisna `persist` ile kalici bellege kopyalanir — yoksa
+// drop onlari serbest birakip SARKAN deger dondururdu. Global'e yazilan deger
+// zaten yazma bariyeriyle kalici (#347). Lambda/ic fonksiyon govdesine
+// inilmez: onlarin `return`u kendi fonksiyonlarinindir.
+namespace {
+
+std::unique_ptr<ASTNode> frame_call(const char *fn, std::unique_ptr<ASTNode> arg,
+                                    SourceLocation L) {
+    std::vector<std::unique_ptr<ASTNode>> args;
+    if (arg) args.push_back(std::move(arg));
+    return std::make_unique<ASTNode>(FunctionCall(fn, std::move(args), L));
+}
+
+std::unique_ptr<ASTNode> frame_ident(const char *n, SourceLocation L) {
+    return std::make_unique<ASTNode>(Identifier(n, L));
+}
+
+void frame_rewrite_returns(std::unique_ptr<ASTNode> &node, DataType rt,
+                           const std::optional<std::string> &rcustom) {
+    if (!node) return;
+    auto &v = node->value;
+    if (auto *ret = std::get_if<ReturnStatement>(&v)) {
+        SourceLocation L = ret->loc;
+        std::vector<std::unique_ptr<ASTNode>> st;
+        if (ret->value) {
+            DataType dt = (rt == TYPE_VOID || rt == TYPE_UNSPECIFIED) ? TYPE_UNKNOWN : rt;
+            VariableDecl vd("__fr", dt, frame_call("persist", std::move(ret->value), L), L);
+            if (dt == TYPE_CUSTOM) vd.custom_type = rcustom;
+            st.push_back(std::make_unique<ASTNode>(std::move(vd)));
+            st.push_back(frame_call("arena_drop", frame_ident("__fcp", L), L));
+            st.push_back(std::make_unique<ASTNode>(ReturnStatement(frame_ident("__fr", L), L)));
+        } else {
+            st.push_back(frame_call("arena_drop", frame_ident("__fcp", L), L));
+            st.push_back(std::make_unique<ASTNode>(ReturnStatement(nullptr, L)));
+        }
+        node = std::make_unique<ASTNode>(Block(std::move(st), L));
+        return;
+    }
+    if (auto *b = std::get_if<Block>(&v)) {
+        for (auto &s : b->statements) frame_rewrite_returns(s, rt, rcustom);
+    } else if (auto *i = std::get_if<IfStatement>(&v)) {
+        frame_rewrite_returns(i->then_branch, rt, rcustom);
+        frame_rewrite_returns(i->else_branch, rt, rcustom);
+    } else if (auto *w = std::get_if<WhileLoop>(&v)) {
+        frame_rewrite_returns(w->body, rt, rcustom);
+    } else if (auto *f = std::get_if<ForLoop>(&v)) {
+        frame_rewrite_returns(f->body, rt, rcustom);
+    } else if (auto *fi = std::get_if<ForInLoop>(&v)) {
+        frame_rewrite_returns(fi->body, rt, rcustom);
+    } else if (auto *tc = std::get_if<TryCatch>(&v)) {
+        frame_rewrite_returns(tc->try_block, rt, rcustom);
+        frame_rewrite_returns(tc->catch_block, rt, rcustom);
+        frame_rewrite_returns(tc->finally_block, rt, rcustom);
+    } else if (auto *m = std::get_if<MatchExpr>(&v)) {
+        for (auto &arm : m->arms) frame_rewrite_returns(arm.body, rt, rcustom);
+    }
+    // LambdaExpr / FunctionDecl: BILEREK inilmiyor (kendi return'leri).
+}
+
+void frame_desugar(FunctionDecl &fd) {
+    SourceLocation L = fd.loc;
+    frame_rewrite_returns(fd.body, fd.return_type, fd.return_custom_type);
+    std::vector<std::unique_ptr<ASTNode>> st;
+    st.push_back(std::make_unique<ASTNode>(
+        VariableDecl("__fcp", TYPE_UNKNOWN, frame_call("__frame_arena_save", nullptr, L), L)));
+    {
+        std::vector<std::unique_ptr<ASTNode>> thr;
+        std::string msg = "@frame '" + fd.name +
+                          "': arena kontrol noktasi yigini dolu (32) — ic ice/ozyinelemeli "
+                          "@frame ya da dengesiz arena_save / frame checkpoint stack full";
+        thr.push_back(std::make_unique<ASTNode>(
+            ThrowStatement(std::make_unique<ASTNode>(StringLiteral(msg, L)), L)));
+        st.push_back(std::make_unique<ASTNode>(IfStatement(
+            std::make_unique<ASTNode>(BinaryOp(frame_ident("__fcp", L),
+                                               std::make_unique<ASTNode>(IntLiteral(0, L)),
+                                               TOKEN_LESS, L)),
+            std::make_unique<ASTNode>(Block(std::move(thr), L)), nullptr, L)));
+    }
+    {
+        std::vector<std::unique_ptr<ASTNode>> cb;
+        cb.push_back(std::make_unique<ASTNode>(VariableDecl(
+            "__fe2", TYPE_UNKNOWN, frame_call("persist", frame_ident("__fe", L), L), L)));
+        cb.push_back(frame_call("arena_drop", frame_ident("__fcp", L), L));
+        cb.push_back(std::make_unique<ASTNode>(ThrowStatement(frame_ident("__fe2", L), L)));
+        st.push_back(std::make_unique<ASTNode>(TryCatch(
+            std::move(fd.body), "__fe", std::make_unique<ASTNode>(Block(std::move(cb), L)),
+            nullptr, L)));
+    }
+    st.push_back(frame_call("arena_drop", frame_ident("__fcp", L), L));
+    fd.body = std::make_unique<ASTNode>(Block(std::move(st), L));
+}
+
+}  // namespace
+
+std::unique_ptr<ASTNode> Parser::parse_attributed_function() {
+    const int at_line = current().line();
+    bool frame = false, no_alloc = false, thread_local_attr = false, repr_c = false;
+    while (match(TOKEN_AT)) {
+        Token a = expect(TOKEN_IDENTIFIER, "Expected attribute name after '@'");
+        if (a.value() == "frame") {
+            frame = true;
+        } else if (a.value() == "no_alloc") {
+            no_alloc = true;
+        } else if (a.value() == "thread_local") {
+            thread_local_attr = true;
+        } else if (a.value() == "repr") {
+            // `@repr(C)` (K036). Yalniz C: std140/std430 GLSL'e ozgu (vec3
+            // hizalamasi) ve dilde vektor tipi yok — sessizce C'ye dusmesin.
+            expect(TOKEN_LPAREN, "Expected '(' after @repr");
+            Token r = expect(TOKEN_IDENTIFIER, "Expected layout name in @repr(...)");
+            expect(TOKEN_RPAREN, "Expected ')' after @repr(...)");
+            if (r.value() != "C") {
+                error(std::string(tulpar::i18n::tr_en("desteklenmeyen yerlesim '@repr(",
+                                                      "unsupported layout '@repr(")) +
+                      r.value() +
+                      tulpar::i18n::tr_en(")' (yalniz @repr(C))", ")' (only @repr(C))") +
+                      " at line " + std::to_string(r.line()));
+            }
+            repr_c = true;
+        } else {
+            error(std::string(tulpar::i18n::tr_en("bilinmeyen nitelik '@",
+                                                  "unknown attribute '@")) +
+                  a.value() +
+                  tulpar::i18n::tr_en("' (bilinenler: @frame, @no_alloc, @thread_local, @repr(C))",
+                                      "' (known: @frame, @no_alloc, @thread_local, @repr(C))") +
+                  " at line " + std::to_string(a.line()));
+        }
+    }
+    // `@repr(C) type T { ... }` (K036): struct'a C yerlesimi sozu. Fonksiyon /
+    // degisken nitelikleriyle karismaz.
+    if (repr_c) {
+        if (frame || no_alloc || thread_local_attr || !check(TOKEN_TYPE_KW)) {
+            error(std::string(tulpar::i18n::tr_en(
+                      "@repr(C) yalniz bir struct (type) bildirimine uygulanir",
+                      "@repr(C) applies only to a struct (type) declaration")) +
+                  " at line " + std::to_string(at_line));
+        }
+        return parse_type_decl(true);
+    }
+    // `@thread_local int x = 0;` (K040): ust duzey global'in thread basina
+    // kopyasi. Fonksiyon nitelikleriyle karismaz.
+    if (thread_local_attr) {
+        if (frame || no_alloc || check(TOKEN_FUNC) || check(TOKEN_ASYNC)) {
+            error(std::string(tulpar::i18n::tr_en(
+                      "@thread_local yalniz bir global degisken bildirimine uygulanir",
+                      "@thread_local applies only to a global variable declaration")) +
+                  " at line " + std::to_string(at_line));
+        }
+        const bool top = decl_scopes_.size() <= 1;
+        auto vd_node = parse_variable_decl();
+        auto *vd = vd_node ? std::get_if<VariableDecl>(&vd_node->value) : nullptr;
+        if (!vd) return vd_node;
+        if (!top) {
+            report_soft_parse_error(
+                vd->loc.line,
+                tulpar::i18n::tr_en("@thread_local yalniz UST DUZEY global'de anlamli (yerel "
+                                    "degisken zaten thread'e ozel)",
+                                    "@thread_local is only meaningful on a TOP-LEVEL global (a "
+                                    "local is already per-thread)"),
+                "@thread_local", nullptr);
+        } else if (vd->data_type != TYPE_INT && vd->data_type != TYPE_FLOAT &&
+                   vd->data_type != TYPE_BOOL) {
+            report_soft_parse_error(
+                vd->loc.line,
+                tulpar::i18n::tr_en("@thread_local simdilik yalniz int/float/bool global "
+                                    "(nesne tutan thread'e ozel global arena/bariyer "
+                                    "anlamini degistirirdi)",
+                                    "@thread_local currently supports only int/float/bool "
+                                    "globals"),
+                "@thread_local", nullptr);
+        }
+        vd->is_thread_local = true;
+        return vd_node;
+    }
+    const bool is_async = match(TOKEN_ASYNC);
+    if (!check(TOKEN_FUNC)) {
+        error(std::string(tulpar::i18n::tr_en(
+                  "nitelik (@...) yalniz bir fonksiyon tanimindan once gelebilir",
+                  "an attribute (@...) may only precede a function declaration")) +
+              " at line " + std::to_string(at_line));
+    }
+    auto fn = parse_function_decl();
+    if (!fn || !std::holds_alternative<FunctionDecl>(fn->value)) return fn;
+    FunctionDecl &fd = std::get<FunctionDecl>(fn->value);
+    fd.is_async = is_async;
+    fd.no_alloc = no_alloc;
+    if (frame && no_alloc) {
+        // Celisik degil ama anlamsiz: @frame ayirmayi geri sarar, @no_alloc
+        // ayirmayi yasaklar; seker acilimi (try/catch, persist) da @no_alloc
+        // denetimini kendi urettigi kodla kirmizi yapardi.
+        report_soft_parse_error(
+            fd.loc.line,
+            tulpar::i18n::tr_en("@frame ve @no_alloc birlikte kullanilamaz (biri ayirmayi "
+                                "geri sarar, digeri yasaklar)",
+                                "@frame and @no_alloc cannot be combined (one reclaims "
+                                "allocations, the other forbids them)"),
+            "@frame", nullptr);
+        return fn;
+    }
+    if (frame) {
+        const bool tuple_ret = fd.return_custom_type &&
+                               fd.return_custom_type->rfind("__tup_", 0) == 0;
+        if (is_async) {
+            report_soft_parse_error(
+                fd.loc.line,
+                tulpar::i18n::tr_en("@frame async fonksiyonda desteklenmiyor (coroutine "
+                                    "kareyi asar)",
+                                    "@frame is not supported on an async function (the "
+                                    "coroutine outlives the frame)"),
+                "@frame", nullptr);
+        } else if (tuple_ret) {
+            report_soft_parse_error(
+                fd.loc.line,
+                tulpar::i18n::tr_en("@frame coklu donuslu (tuple) fonksiyonda henuz "
+                                    "desteklenmiyor",
+                                    "@frame is not yet supported on a tuple-returning "
+                                    "function"),
+                "@frame", nullptr);
+        } else {
+            frame_desugar(fd);
+        }
+        fd.is_frame = true;
+    }
+    return fn;
+}
+
+std::unique_ptr<ASTNode> Parser::parse_type_decl(bool repr_c) {
     SourceLocation loc(current().line(), current().column());
     advance(); // consume 'type'
-    
+
     Token name_tok = expect(TOKEN_IDENTIFIER, "Expected type name");
     std::string name = name_tok.value();
-    
+
     TypeDecl type_decl(name, loc);
+    type_decl.repr_c = repr_c;
+
+    // `struct Kutu<T> { T deger; }` — jenerik struct (tip silinir: T alani tipsiz).
+    struct GenericScopeGuard {
+        std::vector<std::vector<std::string>>& st;
+        bool on = false;
+        ~GenericScopeGuard() { if (on) st.pop_back(); }
+    } generic_guard{generic_scopes_};
+    if (check(TOKEN_LESS)) {
+        type_decl.type_params = parse_type_params();
+        generic_scopes_.push_back(type_decl.type_params);
+        generic_guard.on = true;
+        if (repr_c)
+            error("'" + name + "': @repr(C) struct jenerik olamaz / a @repr(C) struct cannot be generic");
+    }
     
     expect(TOKEN_LBRACE, "Expected '{' after type name");
     
+    bool has_small = false;   // f32 / i32 alan var mi
     while (!check(TOKEN_RBRACE) && !is_at_end()) {
-        DataType field_type = parse_type();
+        // `f32` / `i32` (K037/K035): BAGLAMSAL tip adi — anahtar sozcuk
+        // degil; `float f32 = ...` gibi bir degisken adi gecerli kalir
+        // (tests/float_precision.test.tpr). Yalniz struct alaninda ve ardindan
+        // alan adi gelirken. Ayni adli bir kullanici tipi (`type f32 {..}`)
+        // varsa o kazanir. Degerin dildeki tipi float/int; depolama 4 bayt.
+        unsigned char bits = 0;
+        DataType field_type;
+        if (check(TOKEN_IDENTIFIER) &&
+            (current().value() == "f32" || current().value() == "i32") &&
+            peek(1).type() == TOKEN_IDENTIFIER && !user_type_declared(current().value())) {
+            field_type = current().value() == "f32" ? TYPE_FLOAT : TYPE_INT;
+            bits = 32;
+            has_small = true;
+            advance();
+        } else {
+            field_type = parse_type();
+        }
         Token field_name = expect(TOKEN_IDENTIFIER, "Expected field name");
-        
+
+        // Ayni struct'ta ayni alan adi IKI KEZ (K062, 2026-09-27): eskiden
+        // sessizce kabul ediliyordu — `struct C { int x; float x; }` icin
+        // `c.x = 3.5; print(c.x)` "3" basiyordu (yazma bir yuvaya, okuma
+        // ad aramasiyla ilkine). enum'daki yinelenen uye hatasiyla ayni sinif.
+        for (const auto& fn : type_decl.field_names) {
+            if (fn == field_name.value()) {
+                error("'" + name + "' struct'inda '" + fn + "' alani yinelendi / duplicate "
+                      "field '" + fn + "' in struct '" + name + "' at line " +
+                      std::to_string(field_name.line()));
+            }
+        }
+
+        {
+            int gi = -1;
+            const std::string& g = last_type_generic_;
+            for (size_t k = 0; k < type_decl.type_params.size() && bits == 0; k++)
+                if (g == type_decl.type_params[k]) gi = (int)k;
+            type_decl.field_generic.push_back(gi);
+        }
         type_decl.field_types.push_back(field_type);
         type_decl.field_names.push_back(field_name.value());
         type_decl.field_custom_types.push_back(std::nullopt);
         type_decl.field_defaults.push_back(nullptr);
-        
+        type_decl.field_bits.push_back(bits);
+
         expect(TOKEN_SEMICOLON, "Expected ';' after field");
     }
-    
+
     expect(TOKEN_RBRACE, "Expected '}' after type body");
-    
+
+    // 4 baytlik depolama yalniz KUTUSUZ struct'ta var (butun alanlar
+    // int/float/bool). str/dizi/json/ic ice struct alanli bir struct kutulu
+    // nesne olarak yasar; orada `f32` sessizce 8 baytlik float olurdu.
+    // `@repr(C)` (K036) ayni kural: C'de temsil edilemeyen alan (str, dizi,
+    // json, ic ice struct) yerlesim sozunu bozar.
+    if (has_small || repr_c) {
+        for (size_t i = 0; i < type_decl.field_types.size(); i++) {
+            const DataType ft = type_decl.field_types[i];
+            if (ft != TYPE_INT && ft != TYPE_FLOAT && ft != TYPE_BOOL) {
+                if (repr_c)
+                    error("'" + name + "': @repr(C) struct yalniz int/float/bool/f32/i32 alan "
+                          "tasiyabilir ('" + type_decl.field_names[i] + "' degil) / a @repr(C) "
+                          "struct may only hold scalar fields ('" + type_decl.field_names[i] +
+                          "' is not) at line " + std::to_string(loc.line));
+                else
+                    error("'" + name + "': f32/i32 alanli struct yalniz int/float/bool/f32/i32 "
+                          "alan tasiyabilir ('" + type_decl.field_names[i] + "' degil) / a struct "
+                          "with f32/i32 fields may only hold scalar fields ('" +
+                          type_decl.field_names[i] + "' is not) at line " + std::to_string(loc.line));
+                break;
+            }
+        }
+        // C'deki `bool` 1 bayt (_Bool); varsayilan yerlesimde bool i64 yuva.
+        if (repr_c)
+            for (size_t i = 0; i < type_decl.field_types.size(); i++)
+                if (type_decl.field_types[i] == TYPE_BOOL) type_decl.field_bits[i] = 8;
+    }
+
     return std::make_unique<ASTNode>(std::move(type_decl));
+}
+
+// ---- `enum` (P0.2, 2026-09-21) ---------------------------------------------
+// Bkz. parser.hpp'deki enum notu: enum bir AYRISTIRICI sekeridir.
+
+// Tamsayi sabiti tokeninin degeri — parse_primary ile AYNI kural (stoll,
+// tasmada INT64_MAX'a kirpma). Lexer `0xFF`/`0b1010`/`1_000` bicimlerini
+// zaten ondalik metne cevirdigi icin burada ayri bir taban isi yok.
+static long long enum_int_literal(const std::string& tok) {
+    try {
+        return std::stoll(tok);
+    } catch (const std::out_of_range&) {
+        return INT64_MAX;
+    } catch (const std::invalid_argument&) {
+        return 0;
+    }
+}
+
+// Token dizisindeki ust duzey `enum AD { ... }` kaliplarini topla (hata
+// vermez). `decl_base` yerel dosyada 0 (decl_token = token indeksi); import
+// edilen modulde SIZE_MAX (hicbir yerel bildirimle eslesmez).
+template <typename Info>
+static void collect_enums(const std::vector<Token>& toks,
+                          std::vector<std::pair<std::string, Info>>& out,
+                          bool imported) {
+    const size_t n = toks.size();
+    for (size_t i = 0; i + 2 < n; i++) {
+        if (toks[i].type() != TOKEN_ENUM) continue;
+        if (toks[i + 1].type() != TOKEN_IDENTIFIER ||
+            toks[i + 2].type() != TOKEN_LBRACE) continue;
+        Info info;
+        info.decl_token = imported ? SIZE_MAX : i;
+        long long next = 0;
+        size_t j = i + 3;
+        while (j < n && toks[j].type() == TOKEN_IDENTIFIER) {
+            const std::string member = toks[j].value();
+            long long val = next;
+            j++;
+            if (j < n && toks[j].type() == TOKEN_ASSIGN) {
+                j++;
+                bool neg = false;
+                if (j < n && toks[j].type() == TOKEN_MINUS) { neg = true; j++; }
+                if (j < n && toks[j].type() == TOKEN_INT_LITERAL) {
+                    val = enum_int_literal(toks[j].value());
+                    if (neg) val = -val;
+                    j++;
+                } else {
+                    break;  // hatali deger; parse_enum_decl raporlar
+                }
+            }
+            info.members.emplace_back(member, val);
+            next = val + 1;
+            if (j < n && toks[j].type() == TOKEN_COMMA) j++;
+        }
+        out.emplace_back(toks[i + 1].value(), std::move(info));
+    }
+}
+
+bool Parser::is_import_alias(const std::string& name) const {
+    for (const auto& a : import_aliases_)
+        if (a == name) return true;
+    return false;
+}
+
+bool Parser::user_type_declared(const std::string& name) const {
+    for (size_t i = 0; i + 1 < tokens_.size(); i++) {
+        if (tokens_[i].type() == TOKEN_TYPE_KW && tokens_[i + 1].type() == TOKEN_IDENTIFIER &&
+            tokens_[i + 1].value() == name)
+            return true;
+    }
+    return false;
+}
+
+bool Parser::qualified_type_at(int offset) const {
+    const Token& a = peek(offset);
+    return a.type() == TOKEN_IDENTIFIER && is_import_alias(a.value()) &&
+           peek(offset + 1).type() == TOKEN_DOT && peek(offset + 2).type() == TOKEN_IDENTIFIER;
+}
+
+void Parser::prescan_enums() {
+    // K013: `import "..." as <ad>` takma adlari — `ad.Tip` nitelikli tip adi.
+    for (size_t i = 0; i + 3 < tokens_.size(); i++) {
+        if (tokens_[i].type() == TOKEN_IMPORT && tokens_[i + 1].type() == TOKEN_STRING_LITERAL &&
+            tokens_[i + 2].type() == TOKEN_IDENTIFIER && tokens_[i + 2].value() == "as" &&
+            tokens_[i + 3].type() == TOKEN_IDENTIFIER)
+            import_aliases_.push_back(tokens_[i + 3].value());
+    }
+    std::vector<std::pair<std::string, EnumInfo>> found;
+    collect_enums(tokens_, found, false);
+    for (auto& e : found) {
+        // Ilk bildirim kazanir; ikincisini parse_enum_decl "yeniden
+        // tanimlandi" diye reddeder (decl_token karsilastirmasi).
+        if (enums_.count(e.first)) continue;
+        enums_[e.first] = std::move(e.second);
+    }
+    prescan_imported_enums();
+}
+
+// ---- import edilen modulun enum'lari (K028) -------------------------------
+namespace {
+TulparImportLoader g_import_loader = nullptr;
+std::string g_import_dir;
+
+// Modul basina bir kez sozcuklenir: AOT her modulu ayri ayristiriyor ve her
+// ayristirma kendi import'larini yeniden tarar; kaynak ayniysa (ozet) sonuc
+// yeniden kullanilir. Anahtar dizin + ad — LSP'de dosya degisince ozet tutmaz
+// ve yeniden sozcuklenir.
+struct ScanEnum {
+    std::vector<std::pair<std::string, long long>> members;
+    size_t decl_token = 0;
+};
+struct ImportedEnumScan {
+    bool filled = false;
+    size_t src_hash = 0;
+    std::vector<std::pair<std::string, ScanEnum>> enums;
+    std::vector<Parser::RawTupleSig> tuple_sigs;   // K030
+    std::vector<std::string> imports;
+    std::string dir;
+};
+std::unordered_map<std::string, ImportedEnumScan>& import_scan_cache() {
+    static std::unordered_map<std::string, ImportedEnumScan> c;
+    return c;
+}
+
+// Token dizisindeki `import "<ad>"` adlari (ust duzey olmasi gerekmez:
+// AOT da yalniz ust duzeyi isliyor ama yanlis pozitif burada zararsiz —
+// bulunamayan modul sessizce atlanir).
+std::vector<std::string> collect_imports(const std::vector<Token>& toks) {
+    std::vector<std::string> out;
+    for (size_t i = 0; i + 1 < toks.size(); i++) {
+        if (toks[i].type() == TOKEN_IMPORT && toks[i + 1].type() == TOKEN_STRING_LITERAL)
+            out.push_back(toks[i + 1].value());
+    }
+    return out;
+}
+
+// Ayni tarama, `import "m" as a` takma adiyla (yoksa bos). Yalniz ana
+// dosyanin KOK import'lari icin: takma ad yalniz o modulun kendi ust duzey
+// fonksiyonlarini `a__ad`a cevirir (import_alias.cpp), ic ice modulleri degil.
+std::vector<std::pair<std::string, std::string>> collect_imports_alias(
+        const std::vector<Token>& toks) {
+    std::vector<std::pair<std::string, std::string>> out;
+    for (size_t i = 0; i + 1 < toks.size(); i++) {
+        if (toks[i].type() != TOKEN_IMPORT || toks[i + 1].type() != TOKEN_STRING_LITERAL)
+            continue;
+        std::string alias;
+        if (i + 3 < toks.size() && toks[i + 2].type() == TOKEN_IDENTIFIER &&
+            toks[i + 2].value() == "as" && toks[i + 3].type() == TOKEN_IDENTIFIER)
+            alias = toks[i + 3].value();
+        out.emplace_back(toks[i + 1].value(), alias);
+    }
+    return out;
+}
+}  // namespace
+
+void tulpar_parser_set_import_loader(TulparImportLoader fn) { g_import_loader = fn; }
+void tulpar_parser_set_import_dir(const std::string& dir) { g_import_dir = dir; }
+std::string tulpar_parser_get_import_dir() { return g_import_dir; }
+
+void Parser::prescan_imported_enums() {
+    if (!g_import_loader) return;
+    std::vector<std::pair<std::string, std::string>> roots = collect_imports_alias(tokens_);
+    if (roots.empty()) return;
+    // (ad, ice aktaranin dizini, derinlik, takma ad) — AOT'nin cozum sirasi gibi.
+    struct Item { std::string name, from_dir; int depth; std::string alias; };
+    std::vector<Item> work;
+    for (auto it = roots.rbegin(); it != roots.rend(); ++it)
+        work.push_back({it->first, g_import_dir, 0, it->second});
+    std::unordered_map<std::string, bool> visited;
+    while (!work.empty()) {
+        Item cur = work.back();
+        work.pop_back();
+        if (cur.depth > 8) continue;
+        std::string src, dir;
+        if (!g_import_loader(cur.name, cur.from_dir, src, dir)) continue;
+        const std::string key = dir + '\x1f' + cur.name;
+        // Takma adli ve adsiz ayni modul ayri anahtarlar (imzalar farkli adla girer).
+        if (visited.count(key + '\x1f' + cur.alias)) continue;
+        visited[key + '\x1f' + cur.alias] = true;
+        ImportedEnumScan& scan = import_scan_cache()[key];
+        const size_t h = std::hash<std::string>{}(src);
+        if (!scan.filled || scan.src_hash != h) {
+            scan = ImportedEnumScan{};
+            scan.filled = true;
+            scan.src_hash = h;
+            scan.dir = dir;
+            // Ucuz on eleme: ne `enum`, ne `import`, ne tuple donusu (`: (`)
+            // geciyorsa sozcukleme yok.
+            if (src.find("enum") != std::string::npos || src.find("import") != std::string::npos ||
+                src.find(": (") != std::string::npos || src.find(":(") != std::string::npos) {
+                std::vector<Token> toks;
+                // On tarama SESSIZ: modulun sozcukleyici hatasi, modul
+                // asil ayristirildiginda kendi adiyla basilir (oyun geri
+                // bildirimi #4) — burada basmak ikinci, dosya adsiz kopyaydi.
+                const bool onceki_sessiz = tulpar::diag_quiet();
+                tulpar::diag_set_quiet(true);
+                try {
+                    Lexer lx(src);
+                    while (true) {
+                        Token t = lx.next_token();
+                        const bool eof = t.type() == TOKEN_EOF;
+                        toks.push_back(std::move(t));
+                        if (eof) break;
+                    }
+                } catch (...) {
+                    toks.clear();
+                }
+                tulpar::diag_set_quiet(onceki_sessiz);
+                collect_enums(toks, scan.enums, true);
+                scan.tuple_sigs = scan_tuple_sigs_raw(toks);
+                scan.imports = collect_imports(toks);
+            }
+        }
+        for (const auto& e : scan.enums) {
+            if (enums_.count(e.first)) continue;  // yerel / ilk gelen kazanir
+            EnumInfo info;
+            info.members = e.second.members;
+            info.decl_token = SIZE_MAX;
+            enums_[e.first] = std::move(info);
+        }
+        for (const auto& sig : scan.tuple_sigs)
+            imported_tuple_sigs_raw_.emplace_back(
+                cur.alias.empty() ? sig.first : cur.alias + "__" + sig.first, sig.second);
+        for (auto it = scan.imports.rbegin(); it != scan.imports.rend(); ++it)
+            work.push_back({*it, scan.dir, cur.depth + 1, std::string()});
+    }
+}
+
+bool Parser::is_enum_name(const std::string& name) const {
+    return enums_.find(name) != enums_.end();
+}
+
+// ---- JENERIK (2026-11-26) ---------------------------------------------------
+bool Parser::is_generic_param(const std::string& name) const {
+    for (const auto& sc : generic_scopes_)
+        for (const auto& p : sc)
+            if (p == name) return true;
+    return false;
+}
+
+// `<T, U>` — imlec '<' uzerinde.
+std::vector<std::string> Parser::parse_type_params() {
+    std::vector<std::string> out;
+    advance();  // '<'
+    do {
+        Token t = expect(TOKEN_IDENTIFIER, "Expected type parameter name");
+        for (const auto& o : out)
+            if (o == t.value())
+                error(std::string(tulpar::i18n::tr_en("tip parametresi yinelendi: '",
+                                                      "duplicate type parameter: '")) +
+                      t.value() + "' at line " + std::to_string(t.line()));
+        out.push_back(t.value());
+    } while (match(TOKEN_COMMA));
+    expect(TOKEN_GREATER, "Expected '>' after type parameters");
+    return out;
+}
+
+bool Parser::generic_call_ahead() const {
+    size_t i = position_;
+    if (i >= tokens_.size() || tokens_[i].type() != TOKEN_LESS) return false;
+    int items = 0;
+    for (i = i + 1; i < tokens_.size(); i++) {
+        const TulparTokenType t = tokens_[i].type();
+        if (t == TOKEN_GREATER) break;
+        if (t == TOKEN_IDENTIFIER || t == TOKEN_INT_TYPE || t == TOKEN_FLOAT_TYPE ||
+            t == TOKEN_STR_TYPE || t == TOKEN_BOOL_TYPE || t == TOKEN_JSON_TYPE ||
+            t == TOKEN_ARRAY_TYPE || t == TOKEN_VAR) { items++; continue; }
+        if (t == TOKEN_LBRACKET || t == TOKEN_RBRACKET || t == TOKEN_COMMA) continue;
+        return false;
+    }
+    return items > 0 && i + 1 < tokens_.size() && tokens_[i + 1].type() == TOKEN_LPAREN;
+}
+
+void Parser::prescan_generic_structs() {
+    for (size_t i = 0; i + 3 < tokens_.size(); i++) {
+        if (tokens_[i].type() == TOKEN_FUNC && tokens_[i + 1].type() == TOKEN_IDENTIFIER &&
+            tokens_[i + 2].type() == TOKEN_LESS) {
+            size_t n = 0;
+            for (size_t k = i + 3; k < tokens_.size() && tokens_[k].type() != TOKEN_GREATER; k++)
+                if (tokens_[k].type() == TOKEN_IDENTIFIER) n++;
+            generic_funcs_[tokens_[i + 1].value()] = n;
+        }
+        if (tokens_[i].type() == TOKEN_TYPE_KW && tokens_[i + 1].type() == TOKEN_IDENTIFIER &&
+            tokens_[i + 2].type() == TOKEN_LESS) {
+            size_t n = 0;
+            for (size_t k = i + 3; k < tokens_.size() && tokens_[k].type() != TOKEN_GREATER; k++)
+                if (tokens_[k].type() == TOKEN_IDENTIFIER) n++;
+            generic_structs_[tokens_[i + 1].value()] = n;
+        }
+    }
+}
+
+const long long* Parser::enum_member_value(const std::string& enum_name,
+                                           const std::string& member) const {
+    auto it = enums_.find(enum_name);
+    if (it == enums_.end()) return nullptr;
+    for (const auto& m : it->second.members) {
+        if (m.first == member) return &m.second;
+    }
+    return nullptr;
+}
+
+// enum Ad { UYE, UYE = SAYI, ... }   (sondaki virgul ve `};` serbest)
+// Uye degeri verilmezse bir oncekinin +1'i; ilk uye 0. Yalniz tamsayi
+// sabiti (istege bagli `-`): ifade yok, cunku degerler AYRISTIRMA aninda
+// bilinmek zorunda (on tarama + katlama).
+std::unique_ptr<ASTNode> Parser::parse_enum_decl() {
+    SourceLocation loc(current().line(), current().column());
+    const size_t decl_tok = position_;
+    advance(); // 'enum'
+
+    // Yalniz ust duzey: fonksiyon icindeki bir enum on taramada da tabloya
+    // girer ve dosya geneline sizardi — kapsam yaniltici olurdu.
+    if (decl_scopes_.size() != 1) {
+        error("'enum' yalnizca ust duzeyde bildirilebilir / "
+              "'enum' may only be declared at top level");
+    }
+
+    Token name_tok = expect(TOKEN_IDENTIFIER,
+                            "'enum' sonrasi ad bekleniyordu / Expected enum name after 'enum'");
+    const std::string name = name_tok.value();
+    auto known = enums_.find(name);
+    if (known != enums_.end() && known->second.decl_token != decl_tok) {
+        error("'" + name + "' sayimi yeniden tanimlandi / enum '" + name +
+              "' redeclared");
+    }
+
+    EnumDecl decl(name, loc);
+    expect(TOKEN_LBRACE, "enum adindan sonra '{' bekleniyordu / Expected '{' after enum name");
+
+    long long next = 0;
+    while (!check(TOKEN_RBRACE) && !is_at_end()) {
+        Token member = expect(TOKEN_IDENTIFIER,
+                              "enum uyesi adi bekleniyordu / Expected enum member name");
+        long long value = next;
+        if (match(TOKEN_ASSIGN)) {
+            const bool neg = match(TOKEN_MINUS);
+            if (!check(TOKEN_INT_LITERAL)) {
+                error("enum uyesi yalnizca TAMSAYI sabiti alabilir / "
+                      "enum member value must be an integer literal");
+            }
+            value = enum_int_literal(current().value());
+            if (neg) value = -value;
+            advance();
+        }
+        for (const auto& m : decl.members) {
+            if (m.first == member.value()) {
+                error("'" + name + "' sayiminda '" + member.value() +
+                      "' uyesi yinelendi / duplicate enum member '" +
+                      member.value() + "' in '" + name + "'");
+            }
+        }
+        decl.members.emplace_back(member.value(), value);
+        next = value + 1;
+        if (!match(TOKEN_COMMA)) break;
+    }
+    expect(TOKEN_RBRACE, "enum govdesinden sonra '}' bekleniyordu / Expected '}' after enum body");
+    match(TOKEN_SEMICOLON);  // `};` de kabul
+
+    // Tabloyu KESIN sonucla guncelle: on tarama hatali bir govdede erken
+    // durmus olabilir; asil kaynak bu ayristirma.
+    EnumInfo& info = enums_[name];
+    info.members = decl.members;
+    info.decl_token = decl_tok;
+
+    return std::make_unique<ASTNode>(std::move(decl));
 }
 
 std::unique_ptr<ASTNode> Parser::parse_if_statement() {
@@ -842,10 +1899,12 @@ std::unique_ptr<ASTNode> Parser::parse_if_statement() {
     expect(TOKEN_RPAREN, "Expected ')' after condition");
     
     auto then_branch = parse_statement();
+    reject_pending();
     
     std::unique_ptr<ASTNode> else_branch = nullptr;
     if (match(TOKEN_ELSE)) {
         else_branch = parse_statement();
+        reject_pending();
     }
     
     return std::make_unique<ASTNode>(
@@ -863,6 +1922,7 @@ std::unique_ptr<ASTNode> Parser::parse_while_loop() {
     expect(TOKEN_RPAREN, "Expected ')' after condition");
     
     auto body = parse_statement();
+    reject_pending();
     
     return std::make_unique<ASTNode>(
         WhileLoop(std::move(condition), std::move(body), loc)
@@ -894,6 +1954,7 @@ std::unique_ptr<ASTNode> Parser::parse_for_loop() {
             } in_guard(this);
             scope_declare(id.value(), false);
             auto body = parse_statement();
+            reject_pending();
             
             return std::make_unique<ASTNode>(
                 ForInLoop(id.value(), std::move(iterable), std::move(body), loc)
@@ -906,24 +1967,74 @@ std::unique_ptr<ASTNode> Parser::parse_for_loop() {
     
     // Regular for loop
     auto init = parse_statement();
+    reject_pending();
     auto condition = parse_expression();
     expect(TOKEN_SEMICOLON, "Expected ';' after condition");
 
-    // Increment may be either an expression (i++ / i+=1 are postfix/compound)
-    // OR an assignment statement (i = i + 1) — accept both.
+    // Artim bir ifade (i++), bir atama (i = i + 1) ya da bilesik atama
+    // (i += 3, i -= 2, i <<= 1, a[k] += 1) olabilir.
+    //
+    // Bilesik bicim 2026-10-02'ye kadar burada HIC tanınmıyordu: artim
+    // parse_expression()'a gidiyor, `+=` bir ikili islec olmadigi icin orada
+    // duruyor ve "for ifadelerinden sonra ')' bekleniyordu" hatasi veriyordu
+    // — deyim olarak (`i += 3;`) gecerli olan yazim for basliginda reddediliyordu.
+    //
+    // Ad hedefinde `i op= e` -> `i = i op e` seker acmasi yapiliyor (deyim
+    // yolundaki bit bicimleriyle ayni): hedef bir ad, iki kez degerlendirme
+    // yok; ve dongu planlari (int/float surumu #432/#438, struct dizisi
+    // surumu #453, sinir sinavi) artimi `i = i + K` biciminde taniyor — seker
+    // acilmasa `i += K` yazan dongu her birinden sessizce dusup genel yola
+    // kalirdi. Kutulu/dizgi anlamlari ayni: `+=` codegen'i de islemi
+    // vm_binary_op'a ya da ayni yerel tamsayi islemine yaptiriyor.
     std::unique_ptr<ASTNode> increment;
-    if (check(TOKEN_IDENTIFIER) && peek().type() == TOKEN_ASSIGN) {
+    auto is_compound_tok = [](TulparTokenType t) {
+        return t == TOKEN_PLUS_EQUAL || t == TOKEN_MINUS_EQUAL ||
+               t == TOKEN_MULTIPLY_EQUAL || t == TOKEN_DIVIDE_EQUAL ||
+               t == TOKEN_MODULO_EQUAL || is_bitwise_compound(t);
+    };
+    if (check(TOKEN_IDENTIFIER) &&
+        (peek().type() == TOKEN_ASSIGN || is_compound_tok(peek().type()))) {
         SourceLocation iloc(current().line(), current().column());
         Token name_tok = current();
+        const TulparTokenType op = peek().type();
         reject_const_write(name_tok);
         advance(); // identifier
-        advance(); // '='
+        advance(); // '=' / '+=' / ...
         auto value = parse_expression();
+        if (op != TOKEN_ASSIGN) {
+            const TulparTokenType base =
+                is_bitwise_compound(op) ? bitwise_compound_base(op)
+                : op == TOKEN_PLUS_EQUAL     ? TOKEN_PLUS
+                : op == TOKEN_MINUS_EQUAL    ? TOKEN_MINUS
+                : op == TOKEN_MULTIPLY_EQUAL ? TOKEN_MULTIPLY
+                : op == TOKEN_DIVIDE_EQUAL   ? TOKEN_DIVIDE
+                                             : TOKEN_MODULO;
+            auto lhs = std::make_unique<ASTNode>(
+                Identifier(name_tok.value(), iloc));
+            value = std::make_unique<ASTNode>(
+                BinaryOp(std::move(lhs), std::move(value), base, iloc));
+        }
         increment = std::make_unique<ASTNode>(
             Assignment(name_tok.value(), std::move(value), iloc)
         );
     } else {
         increment = parse_expression();
+        // `a[k] = e` / `a[k] += e`: deyim yolundaki karmasik-lvalue dalinin
+        // aynisi — kap/indis BIR KEZ degerlendirilsin diye seker acilmiyor.
+        const TulparTokenType t = current().type();
+        if (increment && (t == TOKEN_ASSIGN || is_compound_tok(t)) &&
+            std::holds_alternative<ArrayAccess>(increment->value)) {
+            SourceLocation iloc(current().line(), current().column());
+            advance(); // '=' / '+=' / ...
+            auto value = parse_expression();
+            if (t == TOKEN_ASSIGN) {
+                increment = std::make_unique<ASTNode>(
+                    Assignment(std::move(increment), std::move(value), iloc));
+            } else {
+                increment = std::make_unique<ASTNode>(
+                    CompoundAssign(std::move(increment), t, std::move(value), iloc));
+            }
+        }
     }
 
     expect(TOKEN_RPAREN, "Expected ')' after for clauses");
@@ -964,6 +2075,7 @@ std::unique_ptr<ASTNode> Parser::parse_for_loop() {
     }
 
     auto body = parse_statement();
+    reject_pending();
 
     return std::make_unique<ASTNode>(
         ForLoop(std::move(init), std::move(condition),
@@ -976,11 +2088,46 @@ std::unique_ptr<ASTNode> Parser::parse_return_statement() {
     advance(); // consume 'return'
     
     std::unique_ptr<ASTNode> value = nullptr;
+    std::vector<std::unique_ptr<ASTNode>> values;  // `return a, b;`
     if (!check(TOKEN_SEMICOLON)) {
         value = parse_expression();
+        while (match(TOKEN_COMMA)) {
+            if (values.empty()) values.push_back(std::move(value));
+            values.push_back(parse_expression());
+        }
     }
     
     expect(TOKEN_SEMICOLON, "Expected ';' after return");
+
+    if (!values.empty()) {
+        // COKLU DONUS (P0.1): `return a, b;`
+        //   -> { __T __rN; __rN._0 = a; __rN._1 = b; return __rN; }
+        // Blok kapsami sorun degil: kapsam donuste zaten bitiyor.
+        if (current_tuple_types_.empty()) {
+            error("coklu 'return' yalnizca coklu donus bildiren fonksiyonda "
+                  "(`func f(): (T, T)`) yazilabilir / multiple return values "
+                  "require a tuple return type `: (T, T)`");
+        }
+        if (values.size() != current_tuple_types_.size()) {
+            error("'return' " + std::to_string(values.size()) +
+                  " deger veriyor, fonksiyon " +
+                  std::to_string(current_tuple_types_.size()) +
+                  " tip bildirdi / return gives " + std::to_string(values.size()) +
+                  " values, function declares " +
+                  std::to_string(current_tuple_types_.size()));
+        }
+        const std::string sname = tuple_struct_name(current_tuple_types_);
+        const std::string tmp = "__r" + std::to_string(tuple_tmp_counter_++);
+        std::vector<std::unique_ptr<ASTNode>> stmts;
+        stmts.push_back(make_tuple_temp_decl(tmp, sname, nullptr, loc));
+        for (size_t i = 0; i < values.size(); i++) {
+            stmts.push_back(std::make_unique<ASTNode>(
+                Assignment(make_tuple_field(tmp, i, loc), std::move(values[i]), loc)));
+        }
+        stmts.push_back(std::make_unique<ASTNode>(
+            ReturnStatement(std::make_unique<ASTNode>(Identifier(tmp, loc)), loc)));
+        return std::make_unique<ASTNode>(Block(std::move(stmts), loc));
+    }
     
     return std::make_unique<ASTNode>(
         ReturnStatement(std::move(value), loc)
@@ -1088,6 +2235,7 @@ std::unique_ptr<ASTNode> Parser::parse_block() {
     
     while (!check(TOKEN_RBRACE) && !is_at_end()) {
         statements.push_back(parse_statement());
+        drain_pending(statements);
     }
     
     expect(TOKEN_RBRACE, "Expected '}'");
@@ -1096,6 +2244,19 @@ std::unique_ptr<ASTNode> Parser::parse_block() {
 }
 
 std::unique_ptr<ASTNode> Parser::parse_expression_statement() {
+    // COKLU ATAMA (P0.1): `dx, dz = f(...);` — ileri bakis IDENT (, IDENT)+ =
+    if (check(TOKEN_IDENTIFIER) && peek().type() == TOKEN_COMMA) {
+        int k = 1;
+        bool shape = true;
+        while (peek(k).type() == TOKEN_COMMA) {
+            if (peek(k + 1).type() != TOKEN_IDENTIFIER) { shape = false; break; }
+            k += 2;
+        }
+        if (shape && peek(k).type() == TOKEN_ASSIGN) {
+            return parse_tuple_assignment();
+        }
+    }
+
     // Assignment / compound assignment statement fast path
     if (check(TOKEN_IDENTIFIER)) {
         const Token name_tok = current();
@@ -1291,6 +2452,11 @@ std::unique_ptr<ASTNode> Parser::build_tstring(const std::string& tmpl,
                 case '\\': lit += '\\'; break;
                 case '"': lit += '"'; break;
                 case 'e': lit += '\x1b'; break; // ESC — ANSI escape sequences
+                case 'b': lit += '\b'; break;   // duz dizgiyle ayni kacislar (lexer.cpp read_string)
+                case 'f': lit += '\f'; break;
+                case 'v': lit += '\v'; break;
+                case 'a': lit += '\a'; break;
+                case '0': lit += '\0'; break;
                 case '{': lit += '{'; break; // literal brace via \{
                 case '}': lit += '}'; break;
                 default: lit += e; break;
@@ -1356,7 +2522,7 @@ std::unique_ptr<ASTNode> Parser::parse_primary() {
     // `metin(x)`, `mantiksal(x)` — ayni tokenlar).
     //
     // Neden gerekiyordu: `int`/`float` ANAHTAR KELIME oldugu icin `float(x)`
-    // ayrisamiyordu (motor deposu: docs/FAZ8.md T19). Her dilde bulunan bu yazim
+    // ayrisamiyordu (tulpar-engine: docs/FAZ8.md T19). Her dilde bulunan bu yazim
     // olmadan shader alt kumesi `f32(x)` gibi takma adlarla dolanmak
     // zorundaydi.
     //
@@ -1533,13 +2699,18 @@ std::unique_ptr<ASTNode> Parser::parse_primary() {
     }
 
     if (check(TOKEN_FLOAT_LITERAL)) {
+        // strtod, std::stod DEGIL (2026-10-02): stod sonuc ERANGE oldugunda
+        // out_of_range atiyor ve buradaki yakalayici 0.0 yaziyordu — yani
+        // `1e400` (tasma) SIFIR, `5e-324` (alt normal, gecerli bir double)
+        // SIFIR oluyordu. Sessiz yanlis deger: `print(1e400)` "0" basiyordu.
+        // strtod ayni sayiyi dogru yuvarlanmis dondurur: tasmada inf (C,
+        // Python, JS'nin `1e400`u), alt normalde en yakin alt normal.
         double value = 0.0;
-        try {
-            value = std::stod(current().value());
-        } catch (const std::out_of_range&) {
-            value = 0.0;
-        } catch (const std::invalid_argument&) {
-            error("Invalid float literal");
+        {
+            const std::string &lit = current().value();
+            char *end = nullptr;
+            value = std::strtod(lit.c_str(), &end);
+            if (end == lit.c_str()) error("Invalid float literal");
         }
         advance();
         return std::make_unique<ASTNode>(FloatLiteral(value, loc));
@@ -1637,10 +2808,12 @@ std::unique_ptr<ASTNode> Parser::parse_primary() {
                             param_custom_type = current().value();
                         }
                         DataType param_type = parse_type();
+                        if (last_type_qualified_ && param_type == TYPE_CUSTOM) param_custom_type = last_type_custom_name_;  // K013
                         if (param_type != TYPE_CUSTOM) param_custom_type.reset();
                         Token param_name = expect(TOKEN_IDENTIFIER, "Expected parameter name");
                         Parameter par(param_name.value(), param_type);
                         par.custom_type = std::move(param_custom_type);
+                        par.elem_custom_type = is_array_type(param_type) ? last_type_custom_name_ : std::nullopt;  // `Dusman[] d` (P1.1)
                         parameters.push_back(std::move(par));
                     }
                 } while (match(TOKEN_COMMA));
@@ -1648,10 +2821,23 @@ std::unique_ptr<ASTNode> Parser::parse_primary() {
             expect(TOKEN_RPAREN, "Expected ')' after lambda parameters");
             expect(TOKEN_FAT_ARROW, "Expected '=>' after lambda parameters");
             std::unique_ptr<ASTNode> body;
-            if (check(TOKEN_LBRACE)) {
-                body = parse_block();
-            } else {
-                body = parse_expression();
+            {
+                // Lambda govdesi cevreleyen fonksiyonun tuple donusunu
+                // GORMEZ: icindeki `return a, b;` hata olmali.
+                struct NoTupleGuard {
+                    Parser* p;
+                    std::vector<TupleElem> saved;
+                    explicit NoTupleGuard(Parser* pp)
+                        : p(pp), saved(std::move(pp->current_tuple_types_)) {
+                        p->current_tuple_types_.clear();
+                    }
+                    ~NoTupleGuard() { p->current_tuple_types_ = std::move(saved); }
+                } no_tuple(this);
+                if (check(TOKEN_LBRACE)) {
+                    body = parse_block();
+                } else {
+                    body = parse_expression();
+                }
             }
             return std::make_unique<ASTNode>(LambdaExpr(std::move(parameters), std::move(body), lam_loc));
         }
@@ -1675,6 +2861,31 @@ std::unique_ptr<ASTNode> Parser::parse_primary() {
 
 std::unique_ptr<ASTNode> Parser::parse_postfix(std::unique_ptr<ASTNode> expr) {
     while (true) {
+        // Acik jenerik tip argumani: `ilk<int>(xs)`. Yalniz on taramada jenerik
+        // bilinen fonksiyon adinda ve `<tipler>(` bicimi tam tutuyorsa — yoksa
+        // `a < b` karsilastirmasi aynen kalir.
+        if (check(TOKEN_LESS)) {
+            auto* gid = std::get_if<Identifier>(&expr->value);
+            if (gid && generic_funcs_.count(gid->name) && generic_call_ahead()) {
+                const std::string fname = gid->name;
+                const int tline = current().line();
+                advance();  // '<'
+                std::vector<DataType> targs;
+                do { targs.push_back(parse_type()); } while (match(TOKEN_COMMA));
+                expect(TOKEN_GREATER, "Expected '>' after type arguments");
+                expect(TOKEN_LPAREN, "Expected '(' after type arguments");
+                if (targs.size() != generic_funcs_[fname])
+                    report_soft_parse_error(
+                        tline,
+                        std::string(tulpar::i18n::tr_en("jenerik fonksiyon '", "generic function '")) +
+                            fname + tulpar::i18n::tr_en("' tip argumani sayisi yanlis",
+                                                        "' has the wrong number of type arguments"),
+                        fname.c_str(), nullptr);
+                expr = parse_call(std::move(expr));
+                if (auto* fc = std::get_if<FunctionCall>(&expr->value)) fc->type_args = std::move(targs);
+                continue;
+            }
+        }
         if (match(TOKEN_LPAREN)) {
             expr = parse_call(std::move(expr));
         } else if (match(TOKEN_LBRACKET)) {
@@ -1693,6 +2904,26 @@ std::unique_ptr<ASTNode> Parser::parse_postfix(std::unique_ptr<ASTNode> expr) {
                 advance();
             } else {
                 field = expect(TOKEN_IDENTIFIER, "Expected field name after '.'");
+            }
+
+            // ENUM UYESI (P0.2): `Ekran.MENU` -> IntLiteral. Nitelikli
+            // cagridan ONCE bakilir; `Ekran.MENU(...)` bir literal cagrisi
+            // olarak dogal yoldan reddedilir. Bilinmeyen uye burada, ad ve
+            // satirla birlikte hata (`Ekran.MENUU` sessizce `Ekran["MENUU"]`
+            // olup calisma zamaninda 0 dondurmesin diye).
+            if (const auto* head = std::get_if<Identifier>(&expr->value)) {
+                if (is_enum_name(head->name)) {
+                    const long long* v = enum_member_value(head->name, field.value());
+                    if (!v) {
+                        error("'" + head->name + "' sayiminda '" + field.value() +
+                              "' adli uye yok / enum '" + head->name +
+                              "' has no member '" + field.value() + "'");
+                    }
+                    IntLiteral lit(*v, dot_loc);
+                    lit.enum_name = head->name;   // K027: nominal denetim + match tamligi
+                    expr = std::make_unique<ASTNode>(std::move(lit));
+                    continue;
+                }
             }
 
             // Qualified call: `<head>.<name>(args)` parses as a single
@@ -1916,8 +3147,351 @@ static DataType array_of(DataType base) {
     }
 }
 
+// ---- coklu donus / tuple (P0.1, 2026-09-21) --------------------------------
+// Bkz. parser.hpp'deki tuple notu.
+
+static bool is_type_keyword_token(TulparTokenType t) {
+    switch (t) {
+        case TOKEN_INT_TYPE: case TOKEN_FLOAT_TYPE: case TOKEN_STR_TYPE:
+        case TOKEN_BOOL_TYPE: case TOKEN_ARRAY_TYPE: case TOKEN_ARRAY_INT:
+        case TOKEN_ARRAY_FLOAT: case TOKEN_ARRAY_STR: case TOKEN_ARRAY_BOOL:
+        case TOKEN_ARRAY_JSON: case TOKEN_JSON_TYPE: case TOKEN_VAR:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Tuple eleman tipinin ad etiketi — sentezlenen struct adi bundan uretilir
+// (`__tup_float_float`). Ayni tip listesi her yerde ayni ada cozulur; bu,
+// modul sinirinda da tutar (register_struct_type ayni adi bir kez kaydeder).
+static std::string tuple_type_tag(DataType t, const std::optional<std::string>& custom) {
+    switch (t) {
+        case TYPE_INT: return "int";
+        case TYPE_FLOAT: return "float";
+        case TYPE_STRING: return "str";
+        case TYPE_BOOL: return "bool";
+        case TYPE_JSON: return "json";
+        case TYPE_ARRAY: return "array";
+        case TYPE_ARRAY_INT: return "arrayInt";
+        case TYPE_ARRAY_FLOAT: return "arrayFloat";
+        case TYPE_ARRAY_STR: return "arrayStr";
+        case TYPE_ARRAY_BOOL: return "arrayBool";
+        case TYPE_ARRAY_JSON: return "arrayJson";
+        case TYPE_CUSTOM: return custom.value_or("custom");
+        default: return "var";
+    }
+}
+
+static DataType tuple_array_of(DataType t) {
+    switch (t) {
+        case TYPE_INT: return TYPE_ARRAY_INT;
+        case TYPE_FLOAT: return TYPE_ARRAY_FLOAT;
+        case TYPE_STRING: return TYPE_ARRAY_STR;
+        case TYPE_BOOL: return TYPE_ARRAY_BOOL;
+        case TYPE_JSON: return TYPE_ARRAY_JSON;
+        default: return TYPE_ARRAY;
+    }
+}
+
+// `func AD ( ... ) : ( T, T )` kaliplarinin HAM listesi (tanimlayicilar
+// cozulmeden). Hem yerel on tarama hem import onbellegi kullanir (K030).
+std::vector<Parser::RawTupleSig> Parser::scan_tuple_sigs_raw(const std::vector<Token>& toks) {
+    std::vector<RawTupleSig> out;
+    const size_t n = toks.size();
+    for (size_t i = 0; i + 3 < n; i++) {
+        if (toks[i].type() != TOKEN_FUNC ||
+            toks[i + 1].type() != TOKEN_IDENTIFIER ||
+            toks[i + 2].type() != TOKEN_LPAREN) continue;
+        const std::string& fname = toks[i + 1].value();
+        // parametre listesini atla (eslesen parantez)
+        size_t j = i + 3;
+        int depth = 1;
+        while (j < n && depth > 0) {
+            if (toks[j].type() == TOKEN_LPAREN) depth++;
+            else if (toks[j].type() == TOKEN_RPAREN) depth--;
+            j++;
+        }
+        if (depth != 0) continue;
+        if (j < n && toks[j].type() == TOKEN_COLON) j++;
+        if (j >= n || toks[j].type() != TOKEN_LPAREN) continue;
+        j++;
+        std::vector<RawTupleElem> elems;
+        bool ok = true;
+        while (j < n && toks[j].type() != TOKEN_RPAREN) {
+            RawTupleElem e;
+            const Token& t = toks[j];
+            switch (t.type()) {
+                case TOKEN_INT_TYPE: e.base = TYPE_INT; break;
+                case TOKEN_FLOAT_TYPE: e.base = TYPE_FLOAT; break;
+                case TOKEN_STR_TYPE: e.base = TYPE_STRING; break;
+                case TOKEN_BOOL_TYPE: e.base = TYPE_BOOL; break;
+                case TOKEN_JSON_TYPE: e.base = TYPE_JSON; break;
+                case TOKEN_ARRAY_TYPE: e.base = TYPE_ARRAY; break;
+                case TOKEN_ARRAY_INT: e.base = TYPE_ARRAY_INT; break;
+                case TOKEN_ARRAY_FLOAT: e.base = TYPE_ARRAY_FLOAT; break;
+                case TOKEN_ARRAY_STR: e.base = TYPE_ARRAY_STR; break;
+                case TOKEN_ARRAY_BOOL: e.base = TYPE_ARRAY_BOOL; break;
+                case TOKEN_ARRAY_JSON: e.base = TYPE_ARRAY_JSON; break;
+                case TOKEN_IDENTIFIER: e.base = TYPE_CUSTOM; e.ident = t.value(); break;
+                default: ok = false; break;
+            }
+            if (!ok) break;
+            j++;
+            while (j + 1 < n && toks[j].type() == TOKEN_LBRACKET &&
+                   toks[j + 1].type() == TOKEN_RBRACKET) {
+                e.arrays++;
+                j += 2;
+            }
+            elems.push_back(std::move(e));
+            if (j < n && toks[j].type() == TOKEN_COMMA) j++;
+        }
+        if (!ok || elems.size() < 2) continue;
+        out.emplace_back(fname, std::move(elems));
+    }
+    return out;
+}
+
+// Ham elemanlari cozer: tanimlayici bir enum ise int, degilse struct adi;
+// her `[]` soneki dizi tipine cevirir (eski prescan_tuple_sigs ile ayni kural).
+std::vector<Parser::TupleElem> Parser::resolve_tuple_elems(
+        const std::vector<RawTupleElem>& raw) const {
+    std::vector<TupleElem> out;
+    out.reserve(raw.size());
+    for (const auto& r : raw) {
+        TupleElem e;
+        if (r.base == TYPE_CUSTOM) {
+            if (is_enum_name(r.ident)) { e.type = TYPE_INT; }
+            else { e.type = TYPE_CUSTOM; e.custom = r.ident; }
+        } else {
+            e.type = r.base;
+        }
+        for (int k = 0; k < r.arrays; k++) {
+            e.type = tuple_array_of(e.type);
+            e.custom.reset();
+        }
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+std::unordered_map<std::string, std::vector<Parser::TupleElem>> Parser::program_tuple_sigs_;
+bool Parser::capture_program_sigs_ = false;
+
+void Parser::begin_program() {
+    program_tuple_sigs_.clear();
+    capture_program_sigs_ = true;
+}
+
+void tulpar_parser_begin_program() { Parser::begin_program(); }
+
+void Parser::prescan_tuple_sigs() {
+    for (auto& sig : scan_tuple_sigs_raw(tokens_))
+        tuple_sigs_[sig.first] = resolve_tuple_elems(sig.second);
+    // Import edilen modullerin imzalari (K030): yerel ad kazanir.
+    for (const auto& sig : imported_tuple_sigs_raw_)
+        if (!tuple_sigs_.count(sig.first)) tuple_sigs_[sig.first] = resolve_tuple_elems(sig.second);
+    // Programin tablosu (oyun geri bildirimi #7). Kok ayristirma yakalar
+    // (kendi + butun import agaci = programin her `: (T, T)` fonksiyonu);
+    // modul ayristirmalari onu EN SON, yalniz kendi bilmedigi adlar icin
+    // ekler. Eskiden modul yalniz KENDI import'larini gorebiliyordu: kok
+    // dosyanin ya da kardes modulun fonksiyonuna normal cagri derleniyor,
+    // `float a, b = f();` "dogrudan cagrisi olmali" diye reddediliyordu.
+    // Gorunurluk karari kodgende (oyun geri bildirimi #5): sonra ice
+    // aktarilan kardesin fonksiyonu burada kabul edilir ama kodgen
+    // normal cagridaki ipuculu "bulunamadi" hatasini verir.
+    if (capture_program_sigs_) {
+        program_tuple_sigs_ = tuple_sigs_;
+        capture_program_sigs_ = false;
+    } else {
+        for (const auto& kv : program_tuple_sigs_)
+            if (!tuple_sigs_.count(kv.first)) tuple_sigs_[kv.first] = kv.second;
+    }
+}
+
+// '(' T, T, ... ')' — en az iki tip. `(` tuketilmemis gelir.
+std::vector<Parser::TupleElem> Parser::parse_tuple_type_list() {
+    expect(TOKEN_LPAREN, "Expected '('");
+    std::vector<TupleElem> elems;
+    do {
+        TupleElem e;
+        std::optional<std::string> cn;
+        if (check(TOKEN_IDENTIFIER)) cn = current().value();
+        e.type = parse_type();
+        if (e.type == TYPE_CUSTOM) e.custom = cn;
+        elems.push_back(std::move(e));
+    } while (match(TOKEN_COMMA));
+    expect(TOKEN_RPAREN, "coklu donus tip listesinden sonra ')' bekleniyordu / "
+                         "Expected ')' after tuple return types");
+    if (elems.size() < 2) {
+        error("coklu donus en az iki tip ister: `(float, float)` / "
+              "a tuple return type needs at least two types");
+    }
+    return elems;
+}
+
+std::string Parser::tuple_struct_name(const std::vector<TupleElem>& elems) {
+    std::string name = "__tup";
+    for (const auto& e : elems) name += "_" + tuple_type_tag(e.type, e.custom);
+    if (!synth_tuple_structs_.count(name)) synth_tuple_structs_[name] = elems;
+    return name;
+}
+
+// `f(...)` dogrudan adlandirilmis cagri ve f on taramada tuple bildirdiyse
+// imzasi; yoksa nullptr.
+const std::vector<Parser::TupleElem>* Parser::tuple_sig_of_call(const ASTNode* call) const {
+    if (!call) return nullptr;
+    const auto* fc = std::get_if<FunctionCall>(&call->value);
+    if (!fc || fc->name.empty() || fc->callee) return nullptr;
+    if (fc->receiver) {
+        // `g.bol(...)` — `import "m" as g` ile gelen modul fonksiyonu (K030).
+        const auto* rid = std::get_if<Identifier>(&fc->receiver->value);
+        if (!rid) return nullptr;
+        auto it = tuple_sigs_.find(rid->name + "__" + fc->name);
+        return it == tuple_sigs_.end() ? nullptr : &it->second;
+    }
+    auto it = tuple_sigs_.find(fc->name);
+    return it == tuple_sigs_.end() ? nullptr : &it->second;
+}
+
+std::unique_ptr<ASTNode> Parser::make_tuple_temp_decl(const std::string& tmp,
+                                                      const std::string& struct_name,
+                                                      std::unique_ptr<ASTNode> init,
+                                                      SourceLocation loc) {
+    VariableDecl vd(tmp, TYPE_CUSTOM, std::move(init), loc);
+    vd.custom_type = struct_name;
+    scope_declare(tmp, false);
+    return std::make_unique<ASTNode>(std::move(vd));
+}
+
+// `__t._i` — ayristiricinin `.` sekeriyle AYNI dugum (ArrayAccess + str).
+std::unique_ptr<ASTNode> Parser::make_tuple_field(const std::string& var, size_t idx,
+                                                  SourceLocation loc) {
+    auto obj = std::make_unique<ASTNode>(Identifier(var, loc));
+    auto key = std::make_unique<ASTNode>(StringLiteral("_" + std::to_string(idx), loc));
+    return std::make_unique<ASTNode>(ArrayAccess(std::move(obj), std::move(key), loc));
+}
+
+// `float dx, dz = f(...);`  (ilk ad ve tipi cagiran okudu; imlec `,`de)
+//   -> __tN = f(...);  [pending] float dx = __tN._0; float dz = __tN._1;
+std::unique_ptr<ASTNode> Parser::parse_tuple_var_decl(SourceLocation loc,
+                                                      DataType first_type,
+                                                      std::optional<std::string> first_custom,
+                                                      const std::string& first_name,
+                                                      bool is_const) {
+    struct Bind {
+        std::string name;
+        DataType type;
+        std::optional<std::string> custom;
+    };
+    std::vector<Bind> binds;
+    binds.push_back({first_name, first_type, first_custom});
+    while (match(TOKEN_COMMA)) {
+        DataType t = first_type;               // tip yazilmazsa ilkininki
+        std::optional<std::string> c = first_custom;
+        const bool has_type = is_type_keyword_token(current().type()) ||
+                              (check(TOKEN_IDENTIFIER) && peek().type() == TOKEN_IDENTIFIER);
+        if (has_type) {
+            std::optional<std::string> cn;
+            if (check(TOKEN_IDENTIFIER)) cn = current().value();
+            t = parse_type();
+            c = (t == TYPE_CUSTOM) ? cn : std::nullopt;
+        }
+        Token nt = expect(TOKEN_IDENTIFIER, "Expected variable name");
+        binds.push_back({nt.value(), t, c});
+    }
+    expect(TOKEN_ASSIGN, "coklu bildirim baslatici ister: `float a, b = f();` / "
+                         "tuple declaration requires an initialiser");
+    auto init = parse_expression();
+    expect(TOKEN_SEMICOLON, "Expected ';' after variable declaration");
+    const std::vector<TupleElem>* sig = tuple_sig_of_call(init.get());
+    if (!sig) {
+        // Konum BILDIRIMIN satiri: `;` tuketildikten sonra imlec bir sonraki
+        // satirda (hata eskiden bir satir kayik basiliyordu, K030).
+        error("coklu bildirimin sag tarafi `: (T, T)` bildiren bir fonksiyonun "
+              "(bu dosyada ya da ice aktarilan modulde) dogrudan cagrisi olmali / "
+              "the right-hand side of a tuple declaration must directly call a "
+              "function declared with `: (T, T)` (here or in an imported module)"
+              " at line " + std::to_string(loc.line));
+    }
+    if (sig->size() != binds.size()) {
+        error(std::to_string(binds.size()) + " ad, " + std::to_string(sig->size()) +
+              " deger: coklu bildirim fonksiyonun tip sayisiyla eslesmeli / " +
+              std::to_string(binds.size()) + " names but the function returns " +
+              std::to_string(sig->size()) + " values at line " + std::to_string(loc.line));
+    }
+    const std::string sname = tuple_struct_name(*sig);
+    const std::string tmp = "__t" + std::to_string(tuple_tmp_counter_++);
+    auto tmp_decl = make_tuple_temp_decl(tmp, sname, std::move(init), loc);
+    for (size_t i = 0; i < binds.size(); i++) {
+        DataType t = binds[i].type;
+        std::optional<std::string> c = binds[i].custom;
+        if (t == TYPE_UNKNOWN) { t = (*sig)[i].type; c = (*sig)[i].custom; }  // `var a, b`
+        VariableDecl vd(binds[i].name, t, make_tuple_field(tmp, i, loc), loc);
+        vd.custom_type = c;
+        vd.is_const = is_const;
+        scope_declare(binds[i].name, is_const);
+        pending_after_.push_back(std::make_unique<ASTNode>(std::move(vd)));
+    }
+    return tmp_decl;
+}
+
+// `dx, dz = f(...);`  -> __tN = f(...);  [pending] dx = __tN._0; dz = __tN._1;
+std::unique_ptr<ASTNode> Parser::parse_tuple_assignment() {
+    SourceLocation loc(current().line(), current().column());
+    std::vector<std::string> names;
+    do {
+        Token nt = expect(TOKEN_IDENTIFIER, "Expected variable name");
+        reject_const_write(nt);
+        names.push_back(nt.value());
+    } while (match(TOKEN_COMMA));
+    expect(TOKEN_ASSIGN, "Expected '='");
+    auto init = parse_expression();
+    expect(TOKEN_SEMICOLON, "Expected ';' after expression");
+    const std::vector<TupleElem>* sig = tuple_sig_of_call(init.get());
+    if (!sig) {
+        error("coklu atamanin sag tarafi `: (T, T)` bildiren bir fonksiyonun "
+              "(bu dosyada ya da ice aktarilan modulde) dogrudan cagrisi olmali / "
+              "the right-hand side of a tuple assignment must directly call a "
+              "function declared with `: (T, T)` (here or in an imported module)"
+              " at line " + std::to_string(loc.line));
+    }
+    if (sig->size() != names.size()) {
+        error(std::to_string(names.size()) + " ad, " + std::to_string(sig->size()) +
+              " deger: coklu atama fonksiyonun tip sayisiyla eslesmeli / " +
+              std::to_string(names.size()) + " names but the function returns " +
+              std::to_string(sig->size()) + " values at line " + std::to_string(loc.line));
+    }
+    const std::string sname = tuple_struct_name(*sig);
+    const std::string tmp = "__t" + std::to_string(tuple_tmp_counter_++);
+    auto tmp_decl = make_tuple_temp_decl(tmp, sname, std::move(init), loc);
+    for (size_t i = 0; i < names.size(); i++) {
+        pending_after_.push_back(std::make_unique<ASTNode>(
+            Assignment(names[i], make_tuple_field(tmp, i, loc), loc)));
+    }
+    return tmp_decl;
+}
+
+void Parser::drain_pending(std::vector<std::unique_ptr<ASTNode>>& out) {
+    for (auto& s : pending_after_) out.push_back(std::move(s));
+    pending_after_.clear();
+}
+
+void Parser::reject_pending() {
+    if (pending_after_.empty()) return;
+    pending_after_.clear();
+    error("coklu bildirim/atama ya da `?` burada suslu parantezli govde ister: "
+          "`if (x) { float a, b = f(); }` / a tuple binding or `?` needs a braced "
+          "block here");
+}
+
 DataType Parser::parse_type() {
     DataType base = TYPE_UNKNOWN;
+    last_type_custom_name_.reset();
+    last_type_qualified_ = false;
+    last_type_enum_name_.reset();
+    std::string generic_name;          // jenerik iz (sonda last_type_generic_'e)
+    std::vector<DataType> generic_args;
     bool matched = true;
 
     if (match(TOKEN_INT_TYPE)) base = TYPE_INT;
@@ -1932,7 +3506,55 @@ DataType Parser::parse_type() {
     else if (match(TOKEN_ARRAY_JSON)) base = TYPE_ARRAY_JSON;
     else if (match(TOKEN_JSON_TYPE)) base = TYPE_JSON;
     else if (match(TOKEN_VAR)) base = TYPE_UNKNOWN;
-    else if (check(TOKEN_IDENTIFIER)) { advance(); base = TYPE_CUSTOM; }
+    // Enum adi bir TAMSAYI tipidir (P0.2): `Ekran e = Ekran.MENU;`,
+    // `func f(Ekran e): Ekran`. Cagiranlar TYPE_CUSTOM disinda yakaladiklari
+    // tip adini zaten sifirliyor, yani "Unknown type" uyarisi dogmaz.
+    // `g.Point` (K013): takma adli modulun tipi. Struct/enum adlari Tulpar'da
+    // (fonksiyonlarin aksine) takma adla yeniden adlandirilmiyor — modulun
+    // `Point`u zaten niteliksiz gorunuyor; nitelikli yazim ayni tipi adlar.
+    else if (qualified_type_at(0)) {
+        advance();  // takma ad
+        advance();  // '.'
+        const std::string tn = current().value();
+        advance();
+        last_type_qualified_ = true;
+        if (is_enum_name(tn)) { last_type_enum_name_ = tn; base = TYPE_INT; }   // K027
+        else { last_type_custom_name_ = tn; base = TYPE_CUSTOM; }
+    }
+    else if (check(TOKEN_IDENTIFIER) && is_generic_param(current().value())) {
+        // Tip parametresi: SILINIR (tipsiz). Iz typeinfer icin tutulur.
+        generic_name = current().value();
+        advance();
+        base = TYPE_UNKNOWN;
+    }
+    else if (check(TOKEN_IDENTIFIER) && is_enum_name(current().value())) {
+        last_type_enum_name_ = current().value();   // K027
+        advance();
+        base = TYPE_INT;
+    }
+    else if (check(TOKEN_IDENTIFIER) && generic_structs_.count(current().value()) &&
+             peek(1).type() == TOKEN_LESS) {
+        // `Kutu<int>` — jenerik struct ornegi; struct'in kendisi tek (silinmis).
+        const std::string sn = current().value();
+        advance();  // ad
+        advance();  // '<'
+        std::vector<DataType> args;
+        do {
+            DataType a = parse_type();
+            args.push_back(a);
+        } while (match(TOKEN_COMMA));
+        expect(TOKEN_GREATER, "Expected '>' after type arguments");
+        if (args.size() != generic_structs_[sn])
+            error(std::string(tulpar::i18n::tr_en("jenerik struct '", "generic struct '")) + sn +
+                  tulpar::i18n::tr_en("' tip argumani sayisi yanlis", "' has the wrong number of type arguments") +
+                  " at line " + std::to_string(current().line()));
+        last_type_custom_name_ = sn;
+        last_type_enum_name_.reset();
+        last_type_qualified_ = false;
+        generic_args = std::move(args);
+        base = TYPE_CUSTOM;
+    }
+    else if (check(TOKEN_IDENTIFIER)) { last_type_custom_name_ = current().value(); advance(); base = TYPE_CUSTOM; }
     else matched = false;
 
     if (!matched) {
@@ -1947,10 +3569,10 @@ DataType Parser::parse_type() {
     // eleman tipini `[]` ile AYNI sekilde belirlemek. YAPMADIGI: boyutu
     // saklamak, yigina yerlestirmek, sinir denetimi yapmak, ilk deger
     // uretmek. Yani `float[4] v;` calisma zamaninda `float[] v;` ile ayni
-    // seydir. Bu BILEREK boyle: amac shader alt kumesinin (motor deposu:
-    // docs/FAZ8.md T8) ayrisabilmesi; gercek sabit-boy semantigi kutusuz
-    // struct/yerlesim isiyle (PLAN §11) birlikte gelir. Boyut SESSIZCE
-    // degil, bu yorumla ve raporla dusuruluyor.
+    // seydir. Bu BILEREK boyle: amac shader alt kumesinin (tulpar-engine: docs/FAZ8.md
+    // T8) ayrisabilmesi; gercek sabit-boy semantigi kutusuz struct/yerlesim
+    // isiyle (PLAN §11) birlikte gelir. Boyut SESSIZCE degil, bu yorumla
+    // ve raporla dusuruluyor.
     last_fixed_array_n_ = 0;
     while (check(TOKEN_LBRACKET)) {
         const TulparTokenType nxt = peek(1).type();
@@ -1982,6 +3604,10 @@ DataType Parser::parse_type() {
         }
         break;  // `arr[i]` gibi bir ifade — tip sonekini burada bitir.
     }
+    if (base != TYPE_INT) last_type_enum_name_.reset();  // `Renk[]` izlenmiyor
+    last_type_generic_ = generic_name.empty() ? std::string()
+                         : (base == TYPE_UNKNOWN ? generic_name : generic_name + "[]");
+    last_type_generic_args_ = std::move(generic_args);
     return base;
 }
 
@@ -2108,6 +3734,10 @@ static ASTNode_C* convert_ast_node(const ASTNode& node) {
             if (n.custom_type.has_value()) {
                 out->return_custom_type = dup_cstr(n.custom_type.value());
             }
+            if (n.elem_custom_type.has_value()) {
+                out->elem_custom_type = dup_cstr(n.elem_custom_type.value());  // P1.1
+            }
+            out->is_thread_local = n.is_thread_local ? 1 : 0;   // K040
             set_loc(out, n.loc);
         } else if constexpr (std::is_same_v<T, Assignment>) {
             out->type = AST_ASSIGNMENT;
@@ -2156,6 +3786,9 @@ static ASTNode_C* convert_ast_node(const ASTNode& node) {
                     param->data_type = n.parameters[i].type;
                     if (n.parameters[i].custom_type.has_value()) {
                         param->return_custom_type = dup_cstr(n.parameters[i].custom_type.value());
+                    }
+                    if (n.parameters[i].elem_custom_type.has_value()) {
+                        param->elem_custom_type = dup_cstr(n.parameters[i].elem_custom_type.value());  // P1.1
                     }
                     out->parameters[i] = param;
                 }
@@ -2266,6 +3899,35 @@ static ASTNode_C* convert_ast_node(const ASTNode& node) {
                     }
                     out->field_defaults[i] = convert_ast_node_ptr(n.field_defaults[i]);
                 }
+                out->repr_c = n.repr_c ? 1 : 0;   // K036
+                bool any_bits = false;
+                for (unsigned char b : n.field_bits) any_bits = any_bits || b != 0;
+                if (any_bits) {
+                    out->field_bits = static_cast<unsigned char*>(
+                        std::calloc(out->field_count, sizeof(unsigned char)));
+                    for (int i = 0; i < out->field_count && i < (int)n.field_bits.size(); ++i)
+                        out->field_bits[i] = n.field_bits[i];
+                }
+            }
+            set_loc(out, n.loc);
+        } else if constexpr (std::is_same_v<T, EnumDecl>) {
+            // Codegen icin no-op; LSP uyeleri buradan okur. Uye degeri
+            // AST_INT_LITERAL olarak field_defaults'ta (ast_node_free
+            // field_defaults'i zaten geziyor, ek serbest birakma yok).
+            out->type = AST_ENUM_DECL;
+            out->name = dup_cstr(n.name);
+            out->field_count = static_cast<int>(n.members.size());
+            if (out->field_count > 0) {
+                out->field_names = static_cast<char**>(std::calloc(out->field_count, sizeof(char*)));
+                out->field_defaults = static_cast<ASTNode_C**>(std::calloc(out->field_count, sizeof(ASTNode_C*)));
+                for (int i = 0; i < out->field_count; ++i) {
+                    out->field_names[i] = dup_cstr(n.members[i].first);
+                    ASTNode_C* v = static_cast<ASTNode_C*>(std::calloc(1, sizeof(ASTNode_C)));
+                    v->type = AST_INT_LITERAL;
+                    v->value.int_value = n.members[i].second;
+                    set_loc(v, n.loc);
+                    out->field_defaults[i] = v;
+                }
             }
             set_loc(out, n.loc);
         } else if constexpr (std::is_same_v<T, LambdaExpr>) {
@@ -2280,6 +3942,9 @@ static ASTNode_C* convert_ast_node(const ASTNode& node) {
                     param->data_type = n.parameters[i].type;
                     if (n.parameters[i].custom_type.has_value()) {
                         param->return_custom_type = dup_cstr(n.parameters[i].custom_type.value());
+                    }
+                    if (n.parameters[i].elem_custom_type.has_value()) {
+                        param->elem_custom_type = dup_cstr(n.parameters[i].elem_custom_type.value());  // P1.1
                     }
                     out->parameters[i] = param;
                 }
@@ -2360,6 +4025,7 @@ static void ast_node_free_recursive(ASTNode_C* node) {
         case AST_FUNCTION_DECL:
         case AST_IMPORT:
         case AST_TYPE_DECL:
+        case AST_ENUM_DECL:
         case AST_FOR_IN:
         case AST_FUNCTION_CALL:
             free(node->name);
@@ -2395,6 +4061,8 @@ static void ast_node_free_recursive(ASTNode_C* node) {
     }
 
     free(node->field_types);
+    free(node->field_bits);
+    free(node->elem_custom_type);
     free(node->field_types_nodes);
     free(node->field_defaults);
     free(node->statements);

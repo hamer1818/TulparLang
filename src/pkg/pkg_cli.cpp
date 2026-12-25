@@ -1,6 +1,7 @@
 #include "pkg_cli.hpp"
 #include "manifest.hpp"
 #include "sha256.hpp"
+#include "imza.hpp"
 #include "tpkg.hpp"
 #include "../common/http_fetch.hpp"
 
@@ -360,6 +361,10 @@ bool wants_binary(const Manifest &m, const std::string &name) {
 // Same platform-id convention `tulpar update` already uses
 // (src/cli/update_cmd.cpp `assets_for_platform()`), so a package author
 // publishing binaries only needs to pick names consumers already expect.
+// NOT: 2026-10-05'te dilin KENDI macOS varliklari `*-macos-arm64`e gecti; bu
+// kimlik `macos-universal` KALIYOR — yayinlanmis paketlerin tulpar.toml'undaki
+// `[release.binaries]` anahtari bu ve bir paketin ikilisi gercekten universal
+// olabilir. Kayit sozlesmesi, surum varligi adindan bagimsiz.
 const char *current_platform_id() {
 #if defined(_WIN32)
     return "windows-x64";
@@ -506,6 +511,19 @@ void try_fetch_binary(const std::string &registry_url, const std::string &name,
                  bin_path.string().c_str());
 }
 
+// Manifest geri yazilirken to_toml taninmayan (atlanmis) anahtarlari YAZMAZ:
+// kaydetmek onlari sessizce silerdi. Eskiden parse zaten dusuyordu (komut hata
+// veriyordu); uyariya donusunce (#21) bu kapi o davranisi koruyor.
+static bool manifest_save_guard(const char *cmd, const Manifest &m) {
+    if (m.warnings.empty()) return true;
+    manifest_print_warnings("", kManifestFile, m);
+    std::fprintf(stderr, "%s: %s has keys this tulpar does not recognise; "
+                         "rewriting it would delete them — not saving "
+                         "(update tulpar or edit the file by hand)\n",
+                 cmd, kManifestFile);
+    return false;
+}
+
 int cmd_init(int argc, char **argv) {
     const char *name = (argc > 0) ? argv[0] : nullptr;
     if (file_exists(kManifestFile)) {
@@ -632,6 +650,7 @@ int cmd_add(int argc, char **argv) {
         }
         if (!already) m.binary_opt_in.push_back(name);
     }
+    if (!manifest_save_guard("tulpar pkg add", m)) return 1;
     if (!manifest_save(kManifestFile, m, err)) {
         std::fprintf(stderr, "tulpar pkg add: %s\n", err.c_str());
         return 1;
@@ -656,7 +675,89 @@ int cmd_add(int argc, char **argv) {
 // `tulpar_modules/<name>/`. The entry-point file `<name>.tpr` inside
 // it is what `import "<name>"` will load (resolution lives in
 // aot_pipeline.cpp).
-int cmd_install() {
+// Where a `.tpkg` bundle's raw archive bytes are kept next to its
+// extracted files. The lockfile's checksum is the sha256 of the ARCHIVE,
+// so the cache check needs the archive — hashing the extracted
+// `<name>.tpr` (what single-file packages do) never matched, and every
+// `.tpkg` dependency was re-downloaded on every install (measured
+// 2026-09-27 against a local fake registry: second install fetched
+// `/v1/packages/multi/versions/1.2.0/source` again).
+fs::path tpkg_cache_path(const fs::path &dest_dir, const std::string &name) {
+    return dest_dir / ("." + name + ".tpkg");
+}
+
+bool write_tpkg_cache(const fs::path &dest_dir, const std::string &name,
+                      const std::string &body) {
+    std::ofstream out(tpkg_cache_path(dest_dir, name),
+                      std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out.write(body.data(), (std::streamsize)body.size());
+    return (bool)out;
+}
+
+std::string slurp_binary(const fs::path &p, bool &ok) {
+    std::ifstream in(p, std::ios::binary);
+    ok = (bool)in;
+    if (!in) return "";
+    std::ostringstream buf;
+    buf << in.rdbuf();
+    return buf.str();
+}
+
+// `<registry>/v1/packages/<name>/versions/<ver>/source` -> `<ver>`, or ""
+// when `url` is not that shape for this registry + name.
+std::string locked_registry_version(const std::string &registry_url,
+                                    const std::string &name,
+                                    const std::string &url) {
+    std::string prefix = registry_url;
+    if (!prefix.empty() && prefix.back() == '/') prefix.pop_back();
+    prefix += "/v1/packages/" + name + "/versions/";
+    const std::string suffix = "/source";
+    if (url.size() <= prefix.size() + suffix.size()) return "";
+    if (url.compare(0, prefix.size(), prefix) != 0) return "";
+    if (url.compare(url.size() - suffix.size(), suffix.size(), suffix) != 0)
+        return "";
+    std::string ver = url.substr(prefix.size(),
+                                 url.size() - prefix.size() - suffix.size());
+    if (ver.empty() || ver.find('/') != std::string::npos) return "";
+    return ver;
+}
+
+// Read registries in order: `[registry] url`, then `mirrors` (K251). A
+// mirror is a read fallback — tried when an earlier registry is unreachable
+// or answers non-2xx; the first 2xx wins. Trailing slashes trimmed.
+std::vector<std::string> registry_list(const Manifest &m) {
+    std::vector<std::string> out;
+    auto add = [&](std::string u) {
+        while (!u.empty() && u.back() == '/') u.pop_back();
+        if (u.empty()) return;
+        for (const auto &x : out) if (x == u) return;
+        out.push_back(u);
+    };
+    add(m.registry_url);
+    for (const auto &u : m.registry_mirrors) add(u);
+    return out;
+}
+
+std::string registry_source_url(const std::string &reg, const std::string &name,
+                                const std::string &version) {
+    return reg + "/v1/packages/" + name + "/versions/" + version + "/source";
+}
+
+int cmd_install(int argc, char **argv) {
+    // `--update`: re-resolve range specs against the registry instead of
+    // reusing the version pinned in tulpar.lock (npm update / cargo update).
+    bool update = false;
+    for (int i = 0; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--update") == 0 ||
+            std::strcmp(argv[i], "-u") == 0) {
+            update = true;
+        } else {
+            std::fprintf(stderr, "tulpar pkg install: unknown flag '%s' "
+                         "(only --update)\n", argv[i]);
+            return 2;
+        }
+    }
     Manifest m;
     std::string err;
     if (!manifest_load(kManifestFile, m, err)) {
@@ -683,7 +784,7 @@ int cmd_install() {
     // the same manifest is byte-stable even if the registry's `latest`
     // pointer moves later, AND so we can detect tampered registries
     // serving different content under the same URL.
-    struct LockEntry { std::string name, url, sha256; };
+    struct LockEntry { std::string name, url, sha256, signer; };
     std::vector<LockEntry> lock_entries;
 
     // Read the existing lockfile if present so subsequent installs can
@@ -700,6 +801,7 @@ int cmd_install() {
     // compatible.
     std::map<std::string, std::string> prev_resolved;
     std::map<std::string, std::string> prev_sha;
+    std::map<std::string, std::string> prev_signer;  // [signatures] (2026-11-26)
     if (file_exists(kLockFile)) {
         std::ifstream lf(kLockFile);
         std::string section;
@@ -731,6 +833,7 @@ int cmd_install() {
             }
             if (section == "resolved") prev_resolved[k] = v;
             else if (section == "checksums") prev_sha[k] = v;
+            else if (section == "signatures") prev_signer[k] = v;
         }
     }
 
@@ -744,13 +847,77 @@ int cmd_install() {
         auto sit = prev_sha.find(name);
         if (rit == prev_resolved.end() || sit == prev_sha.end()) return false;
         if (rit->second != expected_url) return false;
+        // Single-file package: the lock hashes the `.tpr` itself.
+        bool ok = false;
         fs::path target = modules_dir / name / (name + ".tpr");
-        std::ifstream in(target, std::ios::binary);
-        if (!in) return false;
-        std::ostringstream buf;
-        buf << in.rdbuf();
-        std::string body = buf.str();
-        return tulpar::sha256_hex(body) == sit->second;
+        std::string body = slurp_binary(target, ok);
+        if (ok && tulpar::sha256_hex(body) == sit->second) return true;
+        // `.tpkg` bundle: the lock hashes the ARCHIVE. The archive must
+        // match AND every extracted file must still be byte-identical —
+        // a locally edited vendored file is a cache miss (re-extract),
+        // same as an edited single-file package.
+        std::string archive =
+            slurp_binary(tpkg_cache_path(modules_dir / name, name), ok);
+        if (!ok || tulpar::sha256_hex(archive) != sit->second) return false;
+        Tpkg pkg;
+        std::string perr;
+        if (!tpkg_parse(archive, pkg, perr)) return false;
+        for (const auto &f : pkg.files) {
+            std::string disk = slurp_binary(modules_dir / name / f.path, ok);
+            if (!ok || disk != f.content) return false;
+        }
+        return true;
+    };
+
+    // PAKET IMZASI (2026-11-26). `[trust] keys` bossa hic denetlenmez (eski
+    // davranis). Doluysa indirilen her `url:` / kayit defteri paketi icin
+    // `<url>.sig` cekilir ve guvenilen anahtarlardan biriyle dogrulanir.
+    // Gecersiz imza HER ZAMAN hata (biri paketi degistirdi); imza YOKSA
+    // `require_signatures = true` iken hata, degilse uyari. Dogrulayan
+    // anahtar kilide (`[signatures]`) yazilir; onbellek isabeti yalniz kilitteki
+    // imzaci hala guvenilir listedeyse gecerli (anahtar listeden cikarilinca
+    // paket yeniden indirilip dogrulanir).
+    auto trusted = [&](const std::string &pub) {
+        for (const auto &k : m.trust_keys) if (k == pub) return true;
+        return false;
+    };
+    auto signature_ok_cached = [&](const std::string &name) {
+        if (m.trust_keys.empty()) return true;
+        auto it = prev_signer.find(name);
+        if (it != prev_signer.end() && trusted(it->second)) return true;
+        return !m.require_signatures;
+    };
+    // Basari: true (+ signer). Hata: false (mesaj basildi).
+    auto verify_signature = [&](const std::string &name, const std::string &url,
+                                const std::string &body, std::string &signer) -> bool {
+        signer.clear();
+        if (m.trust_keys.empty()) return true;
+        std::string sig, err;
+        int st = 0;
+        const bool got = tulpar::http_fetch_url(url + ".sig", sig, st, err) && st >= 200 && st < 300;
+        if (!got) {
+            if (m.require_signatures) {
+                std::fprintf(stderr,
+                             "tulpar pkg install: %s: imza yok (%s.sig) ve [trust] "
+                             "require_signatures = true / signature missing, signatures required\n",
+                             name.c_str(), url.c_str());
+                return false;
+            }
+            std::fprintf(stderr, "  ! %s: imzasiz paket (%s.sig yok) / unsigned package\n",
+                         name.c_str(), url.c_str());
+            return true;
+        }
+        std::string last_err;
+        for (const auto &k : m.trust_keys) {
+            std::string verr;
+            if (tulpar::imza_verify(body, sig, k, verr)) { signer = k; return true; }
+            last_err = verr;
+        }
+        std::fprintf(stderr,
+                     "tulpar pkg install: %s: imza guvenilen hicbir anahtarla dogrulanmadi — "
+                     "paket reddedildi (%s) / signature does not verify with any trusted key\n",
+                     name.c_str(), last_err.c_str());
+        return false;
     };
 
     int installed = 0;
@@ -762,11 +929,11 @@ int cmd_install() {
         // path for now. Real semver registry comes after TLS lands.
         if (spec.rfind("url:", 0) == 0) {
             std::string url = spec.substr(4);
-            if (local_matches_lock(name, url)) {
+            if (local_matches_lock(name, url) && signature_ok_cached(name)) {
                 std::fprintf(stdout,
                              "  = %s (cached, sha256 matches lockfile)\n",
                              name.c_str());
-                lock_entries.push_back({name, url, prev_sha[name]});
+                lock_entries.push_back({name, url, prev_sha[name], prev_signer[name]});
                 installed++;
                 continue;
             }
@@ -800,6 +967,8 @@ int cmd_install() {
                              sit->second.c_str(), body_sha.c_str());
                 return 1;
             }
+            std::string signer;
+            if (!verify_signature(name, url, body, signer)) return 1;
             fs::path dest_dir = modules_dir / name;
             std::error_code ec2;
             fs::remove_all(dest_dir, ec2);
@@ -844,6 +1013,7 @@ int cmd_install() {
                                  name.c_str(), perr.c_str());
                     return 1;
                 }
+                write_tpkg_cache(dest_dir, name, body);
                 std::fprintf(stdout,
                              "  + %s (.tpkg, %zu files) -> %s "
                              "(%zu archive bytes, sha256 %.12s...)\n",
@@ -863,7 +1033,7 @@ int cmd_install() {
                              name.c_str(), target.string().c_str(), body.size(),
                              url.c_str(), body_sha.c_str());
             }
-            lock_entries.push_back({name, url, body_sha});
+            lock_entries.push_back({name, url, body_sha, signer});
             installed++;
             continue;
         }
@@ -886,7 +1056,8 @@ int cmd_install() {
         // Plain "1.2.3" stays exact — the lookup still hits the same
         // endpoint, just without the resolution step.
         if (spec.rfind("path:", 0) != 0) {
-            if (m.registry_url.empty()) {
+            const std::vector<std::string> regs = registry_list(m);
+            if (regs.empty()) {
                 std::fprintf(stdout,
                              "  - %s (%s) — no `[registry] url` configured; "
                              "use `path:./dir` or `url:http://...` for now\n",
@@ -895,14 +1066,59 @@ int cmd_install() {
                 continue;
             }
             std::string resolved_version = spec;
-            if (is_range_spec(spec)) {
+            // LOCK PIN. A range spec used to be re-resolved against the
+            // registry on EVERY install, and the sha256 check only fired
+            // when the resolved URL equalled the locked one — so the day a
+            // new matching version was published, `^1.0.0` silently moved
+            // to it and the lock was rewritten ("re-installs are
+            // reproducible" did not hold), and with the registry down an
+            // already-installed, locked dependency failed to install.
+            // Now the locked version wins while it still satisfies the
+            // spec; `--update` re-resolves. Measured 2026-09-27 with a
+            // local fake registry (tests/pkg_registry_audit.py).
+            std::string pinned;
+            // Which registry served the locked URL (primary or a mirror) —
+            // it is tried first for the download.
+            std::string used_reg = regs[0];
+            if (is_range_spec(spec) && !update) {
+                auto rit = prev_resolved.find(name);
+                if (rit != prev_resolved.end()) {
+                    for (const auto &r : regs) {
+                        std::string v = locked_registry_version(r, name, rit->second);
+                        if (!v.empty() && match_range(spec, v)) {
+                            pinned = v;
+                            used_reg = r;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!pinned.empty()) {
+                resolved_version = pinned;
+                std::fprintf(stdout, "  > %s@%s -> %s (tulpar.lock)\n",
+                             name.c_str(), spec.c_str(), pinned.c_str());
+            } else if (is_range_spec(spec)) {
                 std::vector<std::string> available;
-                std::string err;
-                if (!fetch_versions(m.registry_url, name, available, err)) {
+                std::string err, all_err;
+                bool got = false;
+                for (const auto &r : regs) {
+                    available.clear();
+                    err.clear();
+                    if (fetch_versions(r, name, available, err)) {
+                        got = true;
+                        used_reg = r;
+                        if (r != regs[0])
+                            std::fprintf(stdout, "  ~ %s: ayna kullanildi (%s)\n",
+                                         name.c_str(), r.c_str());
+                        break;
+                    }
+                    all_err += (all_err.empty() ? "" : "; ") + r + ": " + err;
+                }
+                if (!got) {
                     std::fprintf(stderr,
                                  "tulpar pkg install: %s@%s: range resolve "
                                  "failed: %s\n",
-                                 name.c_str(), spec.c_str(), err.c_str());
+                                 name.c_str(), spec.c_str(), all_err.c_str());
                     return 1;
                 }
                 resolved_version = pick_best_match(spec, available);
@@ -918,45 +1134,72 @@ int cmd_install() {
                 std::fprintf(stdout, "  > %s@%s -> resolved %s\n", name.c_str(),
                              spec.c_str(), resolved_version.c_str());
             }
-            std::string url = m.registry_url;
-            if (!url.empty() && url.back() == '/') url.pop_back();
-            url += "/v1/packages/";
-            url += name;
-            url += "/versions/";
-            url += resolved_version;
-            url += "/source";
+            // Exact version with no range resolution: the lock may name a
+            // mirror — keep using it if it is still in the list.
+            if (!is_range_spec(spec)) {
+                auto rit = prev_resolved.find(name);
+                if (rit != prev_resolved.end())
+                    for (const auto &r : regs)
+                        if (rit->second == registry_source_url(r, name, resolved_version))
+                            used_reg = r;
+            }
+            std::string url = registry_source_url(used_reg, name, resolved_version);
 
-            if (local_matches_lock(name, url)) {
+            if (local_matches_lock(name, url) && signature_ok_cached(name)) {
                 std::fprintf(stdout,
                              "  = %s@%s (cached, sha256 matches lockfile)\n",
                              name.c_str(), spec.c_str());
-                lock_entries.push_back({name, url, prev_sha[name]});
+                lock_entries.push_back({name, url, prev_sha[name], prev_signer[name]});
                 installed++;
                 if (wants_binary(m, name)) {
-                    try_fetch_binary(m.registry_url, name, resolved_version,
+                    try_fetch_binary(used_reg, name, resolved_version,
                                      modules_dir / name);
                 }
                 continue;
             }
 
+            // Download: the chosen registry first, then the others in order.
             std::string body, err;
             int status = 0;
-            if (!tulpar::http_fetch_url(url, body, status, err)) {
-                std::fprintf(stderr,
-                             "tulpar pkg install: %s@%s: registry fetch "
-                             "failed: %s\n",
-                             name.c_str(), spec.c_str(), err.c_str());
-                return 1;
-            }
-            if (status < 200 || status >= 300) {
-                std::fprintf(stderr,
-                             "tulpar pkg install: %s@%s: HTTP %d from %s\n",
-                             name.c_str(), spec.c_str(), status, url.c_str());
-                return 1;
+            {
+                std::vector<std::string> order{used_reg};
+                for (const auto &r : regs) if (r != used_reg) order.push_back(r);
+                std::string all_err;
+                bool ok = false;
+                for (const auto &r : order) {
+                    std::string u = registry_source_url(r, name, resolved_version);
+                    body.clear(); err.clear(); status = 0;
+                    if (tulpar::http_fetch_url(u, body, status, err) &&
+                        status >= 200 && status < 300) {
+                        ok = true;
+                        url = u;
+                        used_reg = r;
+                        break;
+                    }
+                    all_err += (all_err.empty() ? "" : "; ") + u + ": " +
+                               (err.empty() ? "HTTP " + std::to_string(status) : err);
+                }
+                if (!ok) {
+                    std::fprintf(stderr,
+                                 "tulpar pkg install: %s@%s: registry fetch "
+                                 "failed: %s\n",
+                                 name.c_str(), spec.c_str(), all_err.c_str());
+                    return 1;
+                }
             }
             std::string body_sha = tulpar::sha256_hex(body);
             auto sit = prev_sha.find(name);
-            if (sit != prev_sha.end() && prev_resolved[name] == url &&
+            // The pin also holds ACROSS registries: the same name@version
+            // from a mirror must be byte-identical to what the lock recorded
+            // from the primary (and vice versa) — a mirror serving different
+            // bytes is exactly what the checksum exists to catch.
+            bool same_pkg_locked = prev_resolved[name] == url;
+            if (!same_pkg_locked) {
+                for (const auto &r : regs)
+                    if (prev_resolved[name] == registry_source_url(r, name, resolved_version))
+                        same_pkg_locked = true;
+            }
+            if (sit != prev_sha.end() && same_pkg_locked &&
                 sit->second != body_sha) {
                 std::fprintf(stderr,
                              "tulpar pkg install: %s@%s: lockfile sha256 "
@@ -967,6 +1210,8 @@ int cmd_install() {
                              sit->second.c_str(), body_sha.c_str());
                 return 1;
             }
+            std::string signer;
+            if (!verify_signature(name, url, body, signer)) return 1;
             fs::path dest_dir = modules_dir / name;
             std::error_code ec2;
             fs::remove_all(dest_dir, ec2);
@@ -1002,6 +1247,7 @@ int cmd_install() {
                                  name.c_str(), spec.c_str(), perr.c_str());
                     return 1;
                 }
+                write_tpkg_cache(dest_dir, name, body);
                 std::fprintf(stdout,
                              "  + %s@%s (.tpkg, %zu files) -> %s "
                              "(%zu archive bytes, sha256 %.12s...)\n",
@@ -1025,10 +1271,10 @@ int cmd_install() {
                              target.string().c_str(), body.size(),
                              body_sha.c_str());
             }
-            lock_entries.push_back({name, url, body_sha});
+            lock_entries.push_back({name, url, body_sha, signer});
             installed++;
             if (wants_binary(m, name)) {
-                try_fetch_binary(m.registry_url, name, resolved_version, dest_dir);
+                try_fetch_binary(used_reg, name, resolved_version, dest_dir);
             }
             continue;
         }
@@ -1080,7 +1326,7 @@ int cmd_install() {
         // resolution is just "look at the same directory next time",
         // so the spec IS the lock. No sha256: local files can change
         // freely, the lockfile-cache flow doesn't apply here.
-        lock_entries.push_back({name, spec, ""});
+        lock_entries.push_back({name, spec, "", ""});
         installed++;
     }
 
@@ -1122,6 +1368,15 @@ int cmd_install() {
                 lock_body += " = \"";
                 lock_body += escape(e.sha256);
                 lock_body += "\"\n";
+            }
+        }
+        bool any_sig = false;
+        for (const auto &e : lock_entries) if (!e.signer.empty()) any_sig = true;
+        if (any_sig) {
+            lock_body += "\n[signatures]\n";
+            for (const auto &e : lock_entries) {
+                if (e.signer.empty()) continue;
+                lock_body += e.name + " = \"" + escape(e.signer) + "\"\n";
             }
         }
         std::ofstream lf(kLockFile, std::ios::binary | std::ios::trunc);
@@ -1330,6 +1585,7 @@ int cmd_publish(int argc, char **argv) {
     // don't silently absorb a typo.
     std::string flag_registry;
     std::string flag_token;
+    std::string flag_sign;  // --sign <ozel.key>: Ed25519 imzasi (2026-11-26)
     bool dry_run = false;
     for (int i = 0; i < argc; i++) {
         std::string a = argv[i];
@@ -1337,13 +1593,15 @@ int cmd_publish(int argc, char **argv) {
             flag_registry = argv[++i];
         } else if (a == "--token" && i + 1 < argc) {
             flag_token = argv[++i];
+        } else if (a == "--sign" && i + 1 < argc) {
+            flag_sign = argv[++i];
         } else if (a == "--dry-run") {
             dry_run = true;
         } else {
             std::fprintf(stderr,
                          "tulpar pkg publish: unknown argument '%s'\n"
                          "Usage: tulpar pkg publish [--registry <url>] "
-                         "[--token <tok>] [--dry-run]\n",
+                         "[--token <tok>] [--sign <ozel.key>] [--dry-run]\n",
                          a.c_str());
             return 2;
         }
@@ -1410,6 +1668,25 @@ int cmd_publish(int argc, char **argv) {
                      ? "raw .tpr"
                      : ".tpkg bundle");
     std::fprintf(stdout, "  source size: %zu bytes\n", source.size());
+    // Imza, kayit defterinin `.../source` olarak SUNACAGI baytlarin (yani tam
+    // bu `source` dizgisinin) uzerine; kurulum `.../source.sig` ile dogrular.
+    std::string signature;
+    if (!flag_sign.empty()) {
+        bool kok = false;
+        std::string pem = slurp_binary(flag_sign, kok);
+        std::string serr, pub;
+        if (!kok) {
+            std::fprintf(stderr, "tulpar pkg publish: --sign '%s' okunamadi\n", flag_sign.c_str());
+            return 1;
+        }
+        if (!tulpar::imza_sign(source, pem, signature, serr) || !tulpar::imza_pub_of(pem, pub, serr)) {
+            std::fprintf(stderr, "tulpar pkg publish: imza: %s\n", serr.c_str());
+            return 1;
+        }
+        while (!signature.empty() && (signature.back() == '\n' || signature.back() == '\r'))
+            signature.pop_back();
+        std::fprintf(stdout, "  signed by:   %s\n", pub.c_str());
+    }
     std::fprintf(stdout, "  sha256:      %s\n", sha.c_str());
 
     // [release.binaries] URLs get downloaded verbatim by every consumer
@@ -1443,6 +1720,7 @@ int cmd_publish(int argc, char **argv) {
     cJSON_AddStringToObject(body_json, "sha256", sha.c_str());
     cJSON_AddStringToObject(body_json, "source", source.c_str());
     cJSON_AddStringToObject(body_json, "description", m.description.c_str());
+    if (!signature.empty()) cJSON_AddStringToObject(body_json, "signature", signature.c_str());
     if (!m.release_binaries.empty()) {
         cJSON *bins = cJSON_CreateObject();
         for (const auto &[platform, bin_url] : m.release_binaries) {
@@ -1567,6 +1845,16 @@ int cmd_search(int argc, char **argv) {
 
     std::string err;
     cJSON *doc = fetch_catalog(registry, err);
+    if (!doc && flag_registry.empty()) {
+        // Mirrors (K251): only when the registry came from the manifest.
+        for (const auto &r : registry_list(m)) {
+            if (r == registry) continue;
+            std::string e2;
+            doc = fetch_catalog(r, e2);
+            if (doc) break;
+            err += "; " + r + ": " + e2;
+        }
+    }
     if (!doc) {
         std::fprintf(stderr, "tulpar pkg search: %s\n", err.c_str());
         return 1;
@@ -1669,7 +1957,20 @@ int cmd_info(int argc, char **argv) {
     std::string body;
     int status = 0;
     std::string err;
-    if (!tulpar::http_fetch_url(url, body, status, err)) {
+    bool fetched = tulpar::http_fetch_url(url, body, status, err);
+    if ((!fetched || status < 200 || status >= 300) && flag_registry.empty()) {
+        // Mirrors (K251): only when the registry came from the manifest.
+        for (const auto &r : registry_list(m)) {
+            if (r == registry) continue;
+            std::string u = r + "/v1/packages/" + name, b, e2;
+            int s = 0;
+            if (tulpar::http_fetch_url(u, b, s, e2) && s >= 200 && s < 300) {
+                fetched = true; body = b; status = s; url = u; registry = r;
+                break;
+            }
+        }
+    }
+    if (!fetched) {
         std::fprintf(stderr, "tulpar pkg info: %s\n", err.c_str());
         return 1;
     }
@@ -1750,6 +2051,7 @@ int cmd_remove(int argc, char **argv) {
                      target.c_str());
         return 1;
     }
+    if (!manifest_save_guard("tulpar pkg remove", m)) return 1;
     if (!manifest_save(kManifestFile, m, err)) {
         std::fprintf(stderr, "tulpar pkg remove: %s\n", err.c_str());
         return 1;
@@ -1767,8 +2069,14 @@ void print_usage() {
         "  list                   Show name, version and dependencies.\n"
         "  add <name>[@<ver>]     Add or update a dependency line.\n"
         "  remove <name>          Drop a dependency line.\n"
-        "  install                Vendor every `path:` dependency into\n"
-        "                         tulpar_modules/<name>/.\n"
+        "  install [--update]     Install every dependency into\n"
+        "                         tulpar_modules/<name>/: `path:` (copied),\n"
+        "                         `url:` (fetched), or a registry version /\n"
+        "                         range (`1.2.0`, `^1.2`, `~1.0`, `*`).\n"
+        "                         tulpar.lock pins resolved versions + sha256;\n"
+        "                         a locked, intact dependency is not fetched\n"
+        "                         again (works offline).\n"
+        "                           --update   re-resolve ranges (newest match)\n"
         "  search [query] [flags] Browse the registry catalog. Empty\n"
         "                         query lists every package.\n"
         "                           --registry <url>   override the registry root\n"
@@ -1779,6 +2087,14 @@ void print_usage() {
         "                           --registry <url>   override the registry root\n"
         "                           --token <tok>      override TULPAR_PUBLISH_TOKEN\n"
         "                           --dry-run          print the bundle plan, skip POST\n"
+        "                           --sign <key>       Ed25519-sign the source (served as .sig)\n"
+        "  keygen <ozel.key>      Ed25519 key pair; prints the public key\n"
+        "  sign <file> --key <k>  Write <file>.sig (Ed25519 detached signature)\n"
+        "  verify <file> <sig> <ed25519:pub>   Check a signature\n"
+        "\n"
+        "Signed installs: [trust] keys = [\"ed25519:...\"] makes install fetch\n"
+        "<url>.sig for url:/registry packages and verify it; an invalid signature\n"
+        "is always an error, a missing one only with require_signatures = true.\n"
         "\n"
         "The manifest format is a small TOML subset (string values only,\n"
         "top-level keys + a single [dependencies] table). `tulpar pkg init`\n"
@@ -1788,11 +2104,87 @@ void print_usage() {
         "  url = \"https://api.pkg.tulparlang.dev\"\n"
         "\n"
         "Override via `--registry <url>`, TULPAR_REGISTRY env, or by editing\n"
-        "that line directly. Publish auth: TULPAR_PUBLISH_TOKEN env or\n"
-        "`--token <tok>`.\n");
+        "that line directly. Read-only fallbacks for install/search/info:\n"
+        "  mirrors = [\"https://mirror-a\", \"https://mirror-b\"]\n"
+        "(tried in order when `url` fails; publish always uses `url`).\n"
+        "Publish auth: TULPAR_PUBLISH_TOKEN env or `--token <tok>`.\n");
 }
 
 }  // namespace
+
+// `tulpar pkg keygen <ozel.key>` — Ed25519 anahtar cifti; ozel anahtar 0600,
+// genel anahtar stdout'a (`[trust] keys`e yazilacak metin).
+int cmd_keygen(int argc, char **argv) {
+    if (argc < 1) { std::fprintf(stderr, "usage: tulpar pkg keygen <ozel.key>\n"); return 2; }
+    if (file_exists(argv[0])) {
+        std::fprintf(stderr, "tulpar pkg keygen: '%s' zaten var — uzerine yazilmaz / exists\n", argv[0]);
+        return 1;
+    }
+    std::string priv, pub, err;
+    if (!tulpar::imza_keygen(priv, pub, err)) { std::fprintf(stderr, "tulpar pkg keygen: %s\n", err.c_str()); return 1; }
+    {
+        std::ofstream o(argv[0], std::ios::binary | std::ios::trunc);
+        if (!o) { std::fprintf(stderr, "tulpar pkg keygen: '%s' yazilamadi\n", argv[0]); return 1; }
+        o << priv;
+    }
+    std::error_code ec;
+    fs::permissions(argv[0], fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
+    std::fprintf(stdout, "%s\n", pub.c_str());
+    std::fprintf(stderr, "ozel anahtar: %s (gizli tut) — genel anahtar yukarida; kullanicilar "
+                         "tulpar.toml [trust] keys'e ekler\n", argv[0]);
+    return 0;
+}
+
+// `tulpar pkg sign <dosya> --key <ozel.key> [-o <dosya.sig>]`
+int cmd_sign(int argc, char **argv) {
+    std::string file, key, out;
+    for (int i = 0; i < argc; i++) {
+        std::string a = argv[i];
+        if (a == "--key" && i + 1 < argc) key = argv[++i];
+        else if (a == "-o" && i + 1 < argc) out = argv[++i];
+        else if (file.empty()) file = a;
+    }
+    if (file.empty() || key.empty()) {
+        std::fprintf(stderr, "usage: tulpar pkg sign <dosya> --key <ozel.key> [-o <dosya.sig>]\n");
+        return 2;
+    }
+    bool ok = false;
+    std::string data = slurp_binary(file, ok);
+    if (!ok) { std::fprintf(stderr, "tulpar pkg sign: '%s' okunamadi\n", file.c_str()); return 1; }
+    std::string pem = slurp_binary(key, ok);
+    if (!ok) { std::fprintf(stderr, "tulpar pkg sign: '%s' okunamadi\n", key.c_str()); return 1; }
+    std::string sig, pub, err;
+    if (!tulpar::imza_sign(data, pem, sig, err) || !tulpar::imza_pub_of(pem, pub, err)) {
+        std::fprintf(stderr, "tulpar pkg sign: %s\n", err.c_str());
+        return 1;
+    }
+    if (out.empty()) out = file + ".sig";
+    std::ofstream o(out, std::ios::binary | std::ios::trunc);
+    if (!o) { std::fprintf(stderr, "tulpar pkg sign: '%s' yazilamadi\n", out.c_str()); return 1; }
+    o << sig;
+    std::fprintf(stdout, "imzalandi: %s -> %s (anahtar %s)\n", file.c_str(), out.c_str(), pub.c_str());
+    return 0;
+}
+
+// `tulpar pkg verify <dosya> <dosya.sig> <ed25519:...>`
+int cmd_verify(int argc, char **argv) {
+    if (argc < 3) {
+        std::fprintf(stderr, "usage: tulpar pkg verify <dosya> <dosya.sig> <ed25519:genel>\n");
+        return 2;
+    }
+    bool ok = false;
+    std::string data = slurp_binary(argv[0], ok);
+    if (!ok) { std::fprintf(stderr, "tulpar pkg verify: '%s' okunamadi\n", argv[0]); return 1; }
+    std::string sig = slurp_binary(argv[1], ok);
+    if (!ok) { std::fprintf(stderr, "tulpar pkg verify: '%s' okunamadi\n", argv[1]); return 1; }
+    std::string err;
+    if (!tulpar::imza_verify(data, sig, argv[2], err)) {
+        std::fprintf(stderr, "tulpar pkg verify: GECERSIZ — %s\n", err.c_str());
+        return 1;
+    }
+    std::fprintf(stdout, "gecerli: %s (%s)\n", argv[0], argv[2]);
+    return 0;
+}
 
 int pkg_cli_main(int argc, char **argv) {
     // argv[0] = "tulpar", argv[1] = "pkg", argv[2] = subcommand, …
@@ -1808,10 +2200,13 @@ int pkg_cli_main(int argc, char **argv) {
     if (std::strcmp(sub, "list") == 0)    return cmd_list();
     if (std::strcmp(sub, "add") == 0)     return cmd_add(sub_argc, sub_argv);
     if (std::strcmp(sub, "remove") == 0)  return cmd_remove(sub_argc, sub_argv);
-    if (std::strcmp(sub, "install") == 0) return cmd_install();
+    if (std::strcmp(sub, "install") == 0) return cmd_install(sub_argc, sub_argv);
     if (std::strcmp(sub, "search") == 0)  return cmd_search(sub_argc, sub_argv);
     if (std::strcmp(sub, "info") == 0)    return cmd_info(sub_argc, sub_argv);
     if (std::strcmp(sub, "publish") == 0) return cmd_publish(sub_argc, sub_argv);
+    if (std::strcmp(sub, "keygen") == 0)  return cmd_keygen(sub_argc, sub_argv);
+    if (std::strcmp(sub, "sign") == 0)    return cmd_sign(sub_argc, sub_argv);
+    if (std::strcmp(sub, "verify") == 0)  return cmd_verify(sub_argc, sub_argv);
 
     std::fprintf(stderr, "tulpar pkg: unknown command '%s'\n\n", sub);
     print_usage();

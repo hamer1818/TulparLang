@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 #if defined(_WIN32)
   // ws2tcpip.h is included via platform_sockets.h.
@@ -47,17 +48,6 @@ namespace {
 //   1. Default: SSL_VERIFY_PEER + hostname check. Calls
 //      SSL_CTX_set_default_verify_paths() first so distro-installed
 //      CA bundles work out of the box on Linux/macOS.
-//   1b. WINDOWS: there is no distro CA bundle — set_default_verify_paths()
-//      finds an empty store and EVERY https request fails the chain check.
-//      Measured 2026-09-18 on the MinGW build: `http_get("https://…")`
-//      returned status 0 while plain http returned 200, and the same call
-//      with TULPAR_CA_BUNDLE pointing at a PEM returned 307. So on Windows
-//      we additionally load OpenSSL 3's *winstore* provider URI, which reads
-//      the live Windows certificate store (CertOpenSystemStoreW) — the same
-//      trust root every other Windows program uses, nothing to ship and
-//      nothing to keep fresh. Failure is NOT fatal: TULPAR_CA_BUNDLE (rule 2)
-//      is still a valid way to run, so a missing/locked store just leaves the
-//      context as-is instead of killing the request path.
 //   2. If $TULPAR_CA_BUNDLE points at a readable PEM file, load it on
 //      top of the defaults. This is how MSYS2 builds (and CI) point
 //      at the system trust store explicitly.
@@ -69,9 +59,11 @@ namespace {
 SSL_CTX *make_client_tls_ctx(std::string &out_err) {
     static bool g_ssl_inited = false;
     if (!g_ssl_inited) {
-        SSL_library_init();
-        SSL_load_error_strings();
-        OpenSSL_add_all_algorithms();
+        // SSL_library_init / SSL_load_error_strings / OpenSSL_add_all_algorithms
+        // 1.1.0'dan beri bu cagrinin makrolari; `no-deprecated` OpenSSL'de
+        // (macOS yayini, tools/openssl_kucuk_derle.sh) makrolar YOK.
+        OPENSSL_init_ssl(OPENSSL_INIT_LOAD_SSL_STRINGS | OPENSSL_INIT_LOAD_CRYPTO_STRINGS,
+                         nullptr);
         g_ssl_inited = true;
     }
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
@@ -80,12 +72,6 @@ SSL_CTX *make_client_tls_ctx(std::string &out_err) {
         return nullptr;
     }
     SSL_CTX_set_default_verify_paths(ctx);
-#if defined(_WIN32) && defined(OPENSSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30200000L
-    // Windows sistem sertifika deposu (OpenSSL 3.2+ winstore saglayicisi).
-    // Donus degeri bilerek yok sayilmiyor ama HATA da sayilmiyor: depo yoksa
-    // TULPAR_CA_BUNDLE hala gecerli bir yol.
-    (void)SSL_CTX_load_verify_store(ctx, "org.openssl.winstore://");
-#endif
     const char *ca_bundle = std::getenv("TULPAR_CA_BUNDLE");
     if (ca_bundle && ca_bundle[0]) {
         if (SSL_CTX_load_verify_locations(ctx, ca_bundle, nullptr) != 1) {
@@ -159,6 +145,60 @@ bool parse_http_url_internal(const std::string &url, std::string &host,
 
 }  // namespace
 
+// Acik bir TCP soketi uzerinde istemci TLS el sikismasi (SMTP STARTTLS ve
+// dogrudan TLS — tls_connect / tls_starttls yerlesikleri). Dogrulama
+// http_request ile BIREBIR ayni: make_client_tls_ctx (VERIFY_PEER, sistem
+// guven deposu + TULPAR_CA_BUNDLE, TULPAR_TLS_INSECURE=1 kacisi) ve
+// apply_tls_hostname_check (SNI + ad denetimi). Baglam surec basina bir kez
+// kurulur; SSL nesnesi her baglantiya ayri.
+void *tls_client_handshake(long long fd, const std::string &host,
+                           std::string &out_err) {
+#if defined(TULPAR_HAS_TLS)
+    static std::once_flag once;
+    static SSL_CTX *ctx = nullptr;
+    static std::string ctx_err;
+    std::call_once(once, [] {
+        ctx = make_client_tls_ctx(ctx_err);
+        if (ctx) SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+    });
+    if (!ctx) {
+        out_err = ctx_err.empty() ? "TLS baglami kurulamadi" : ctx_err;
+        return nullptr;
+    }
+    SSL *ssl = SSL_new(ctx);
+    if (!ssl) {
+        out_err = "SSL_new failed";
+        return nullptr;
+    }
+    SSL_set_fd(ssl, (int)fd);
+    apply_tls_hostname_check(ssl, host);
+    int rc = SSL_connect(ssl);
+    if (rc != 1) {
+        long verify_rc = SSL_get_verify_result(ssl);
+        char buf[256];
+        if (verify_rc != X509_V_OK) {
+            snprintf(buf, sizeof(buf), "TLS handshake failed (cert verify: %s)",
+                     X509_verify_cert_error_string(verify_rc));
+        } else {
+            unsigned long e = ERR_get_error();
+            const char *why = e ? ERR_reason_error_string(e) : nullptr;
+            snprintf(buf, sizeof(buf), "TLS handshake failed (%s)",
+                     why ? why : "connection closed");
+        }
+        ERR_clear_error();
+        out_err = buf;
+        SSL_free(ssl);
+        return nullptr;
+    }
+    return ssl;
+#else
+    (void)fd;
+    (void)host;
+    out_err = "TLS destegi olmadan derlendi (OpenSSL yok)";
+    return nullptr;
+#endif
+}
+
 bool http_fetch_url(const std::string &url, std::string &out_body,
                     int &out_status, std::string &out_err) {
     out_body.clear();
@@ -204,6 +244,7 @@ bool http_fetch_url(const std::string &url, std::string &out_body,
         out_err = "dns failed for " + host;
         return false;
     }
+    tulpar_net_ignore_sigpipe();
     tul_socket sock = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
     if (sock == TUL_INVALID) {
         freeaddrinfo(res);
@@ -383,6 +424,7 @@ bool http_request_url(const std::string &method, const std::string &url,
         out_err = "dns failed for " + host;
         return false;
     }
+    tulpar_net_ignore_sigpipe();
     tul_socket sock = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
     if (sock == TUL_INVALID) {
         freeaddrinfo(res);

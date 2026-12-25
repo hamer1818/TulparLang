@@ -37,6 +37,18 @@ function(embed_library LIB_NAME LIB_FILE OUTPUT_VAR)
     set(LIB_PATH "${CMAKE_SOURCE_DIR}/lib/${LIB_FILE}")
     
     if(EXISTS "${LIB_PATH}")
+        # YENIDEN YAPILANDIRMA BAGIMLILIGI. Icerik burada, YAPILANDIRMA
+        # aninda okunuyor; bu satir olmadan `cmake --build` lib/*.tpr
+        # degisikligini hic gormuyordu — derleme "basarili" bitiyor, ikili
+        # ESKI stdlib'i gomulu tasiyordu ve test/wings/orm'a yapilan duzeltme
+        # "ise yaramamis" gorunuyordu (Tuzaklar 7). Dosya CMAKE_CONFIGURE_DEPENDS'e
+        # girince derleme sistemi onu izliyor: degisirse once cmake yeniden
+        # kosuyor, configure_file basligi yeniden yaziyor, onu iceren uc TU
+        # yeniden derleniyor. Kapisi: tests/gomulu_stdlib_tazelik.py.
+        if(NOT CMAKE_SCRIPT_MODE_FILE)
+            set_property(DIRECTORY "${CMAKE_SOURCE_DIR}" APPEND PROPERTY
+                CMAKE_CONFIGURE_DEPENDS "${LIB_PATH}")
+        endif()
         file(READ "${LIB_PATH}" LIB_CONTENT)
         escape_for_c_string("${LIB_CONTENT}" ESCAPED_CONTENT)
         set(${OUTPUT_VAR} "${ESCAPED_CONTENT}" PARENT_SCOPE)
@@ -47,6 +59,12 @@ function(embed_library LIB_NAME LIB_FILE OUTPUT_VAR)
     endif()
 endfunction()
 
+# BETIK KIPI (`cmake -P cmake/EmbedLibraries.cmake`, depo kokunden): yalniz
+# src/embedded_libs.h uretilir — yapilandirma bagimliligi ve derleme dizinine
+# yazilan gdb basligi yapilandirma kipine ozgu. Kullanan: build.yml'deki
+# paralel dist-arsivleri isi (web/android runtime'i vm.cpp'yi derliyor ve bu
+# basligi istiyor, ama LLVM'li tam yapilandirma o ise gereksiz; 2026-10-30).
+# Ayni kod yolu: ayri bir uretici yok, kayma yok.
 # Embed all libraries
 embed_library("wings" "wings.tpr" EMBEDDED_WINGS_CONTENT)
 embed_library("router" "router.tpr" EMBEDDED_ROUTER_CONTENT)
@@ -59,10 +77,8 @@ embed_library("test" "test.tpr" EMBEDDED_TEST_CONTENT)
 embed_library("http_client" "http_client.tpr" EMBEDDED_HTTP_CLIENT_CONTENT)
 embed_library("orm" "orm.tpr" EMBEDDED_ORM_CONTENT)
 embed_library("wings_tls" "wings_tls.tpr" EMBEDDED_WINGS_TLS_CONTENT)
-embed_library("tame" "tame.tpr" EMBEDDED_TAME_CONTENT)
-embed_library("engine" "engine.tpr" EMBEDDED_ENGINE_CONTENT)
-embed_library("arcade" "arcade.tpr" EMBEDDED_ARCADE_CONTENT)
-embed_library("scene3d" "scene3d.tpr" EMBEDDED_SCENE3D_CONTENT)
+embed_library("smtp" "smtp.tpr" EMBEDDED_SMTP_CONTENT)
+embed_library("sonuc" "sonuc.tpr" EMBEDDED_SONUC_CONTENT)
 
 # Generate the header file from template
 configure_file(
@@ -72,3 +88,26 @@ configure_file(
 )
 
 message(STATUS "Generated: src/embedded_libs.h")
+
+# ============================================
+# gdb pretty-printer'ı (tools/gdb/tulpar_printers.py) -> `tulpar debug`
+# ============================================
+# DAP bağdaştırıcısı gdb'yi başlatınca bu betiği yüklüyor; kurulu bir tulpar'ın
+# yanında tools/ dizini olmadığı için metin ikiliye gömülüyor (tek kaynak:
+# .py dosyası). Başlık DERLEME dizininde üretiliyor, kaynak ağacına yazılmıyor;
+# içerik aynıysa dosyaya dokunulmuyor (configure_file COPYONLY), yani her
+# yeniden yapılandırma debug_cmd.cpp'yi yeniden derletmiyor.
+if(NOT CMAKE_SCRIPT_MODE_FILE)
+set(TULPAR_GDB_SCRIPT "${CMAKE_SOURCE_DIR}/tools/gdb/tulpar_printers.py")
+set_property(DIRECTORY "${CMAKE_SOURCE_DIR}" APPEND PROPERTY
+    CMAKE_CONFIGURE_DEPENDS "${TULPAR_GDB_SCRIPT}")
+file(READ "${TULPAR_GDB_SCRIPT}" TULPAR_GDB_SCRIPT_CONTENT)
+file(WRITE "${CMAKE_BINARY_DIR}/generated/tulpar_gdb_printers.h.tmp"
+"// URETILMIS — tools/gdb/tulpar_printers.py'den (cmake/EmbedLibraries.cmake). Elle duzenleme.
+#pragma once
+static const char *kTulparGdbPrinters = R\"TPGDB(${TULPAR_GDB_SCRIPT_CONTENT})TPGDB\";
+")
+configure_file("${CMAKE_BINARY_DIR}/generated/tulpar_gdb_printers.h.tmp"
+               "${CMAKE_BINARY_DIR}/generated/tulpar_gdb_printers.h" COPYONLY)
+include_directories("${CMAKE_BINARY_DIR}/generated")
+endif()

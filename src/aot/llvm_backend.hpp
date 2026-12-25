@@ -30,10 +30,18 @@ typedef struct {
   // name so field access can resolve fields against the layout. NULL for
   // regular VMValue locals (the historical default path).
   char *struct_type_name;
+  // Tipli STRUCT DIZISI yereli (`Dusman[] d`, P1.1): eleman struct'inin adi.
+  // Degerin kendisi siradan bir VMValue yuvasi (OBJ_STRUCT_ARRAY tutamaci);
+  // yalniz tip bilgisi burada. struct_type_name ile ayni anda dolu OLMAZ.
+  char *struct_array_elem;
   int is_captured;
   int slot_index;
   LLVMValueRef env_ptr;
   struct ASTNode_C *declaring_function;
+  // D3 yerel (Kural 4.2): `arena_save` cagiran fonksiyonda nesne tutabilecek
+  // yerelin bildirildigi kontrol noktasi derinligi (i32 alloca). NULL: bariyer
+  // yok (skaler, yakalanan ya da fonksiyon nokta acmiyor).
+  LLVMValueRef derin_yuva;
 } LocalVar;
 
 typedef struct FuncStackNode {
@@ -84,10 +92,17 @@ typedef struct {
 // VAR_DECL TYPE_CUSTOM branch produces a typed-struct local.
 typedef struct {
   char *name;            // e.g. "Point"
-  LLVMTypeRef llvm_type; // %struct.Point = type { i64, i64 }
+  LLVMTypeRef llvm_type; // %struct.Point = type { i64, i64 } / { double, ... } (float alan, P0.3)
   char **field_names;    // declaration-ordered (matches LLVM struct order)
   DataType *field_types;
   int field_count;
+  // K037/K035: alan basina depolama genisligi (0 = 8 baytlik yuva; 32 = f32 /
+  // i32). NULL = hepsi 0. `compact` 1 ise yerlesim "alan basina 8 bayt"
+  // DEGIL — LLVM'in dogal (C) yerlesimi: runtime'in yuva tabanli yardimcilarina
+  // (aot_struct_unpack_typed / format / alloc_from_fields) yuva gecicisi
+  // uzerinden gidilir, struct dizisi elemani C'nin sizeof'u kadar.
+  unsigned char *field_bits;
+  int compact;
 } StructTypeEntry;
 
 typedef struct {
@@ -112,6 +127,7 @@ typedef struct {
   // struct ObjArray — dizi erisiminin satir ici hizli yolu icin. Alan
   // ofsetleri runtime_bindings.cpp'deki static_assert'lerle kilitli.
   LLVMTypeRef obj_array_type;
+  LLVMTypeRef obj_sarr_type;  // struct ObjStructArray (P1.1)
 
   // TBAA: dizi ELEMAN deposu ile ObjArray BASLIGI/VMValue yuvalari ayri
   // takma-ad sinifi. Bu bilgi olmadan LLVM, `a[k] = 1` yazmasinin basligi
@@ -133,9 +149,7 @@ typedef struct {
     LLVMValueRef len_slot;
     // Eleman genisligi yuvasi: 1 = 32-bit depo, 0 = degil. Dongu basinda bir
     // kez okunuyor; surumleme kosulu bunu kullaniyor.
-    // `is_f64` girdisinde: 1 = ham double depo.
     LLVMValueRef is32_slot;
-    bool is_f64;   // `float[]` diye BILDIRILMIS ad: yalniz double depo uygun
     // Bos degilse: bu dizinin `[<ivar>]` erisiminde SINIR DENETIMI
     // GEREKSIZ (kanit: tulpar_loop_index_proven). Yalniz dongunun HIZLI
     // surumunde dolu — genel surumde daima nullptr.
@@ -148,10 +162,6 @@ typedef struct {
   int shape_count;
 
   LLVMValueRef func_aot_div_error;
-  LLVMValueRef func_aot_num_type_error;
-  LLVMValueRef func_aot_farr_pack;
-  LLVMValueRef func_aot_farr_get;
-  LLVMValueRef func_aot_farr_set;
   // Sekil onbellegi tazeleme (codegen ic yardimcisi). Yavas yolda SATIR ICI
   // uretmek yerine cagriliyor: satir ici bicim 4 blok + ~25 komut ve dongu
   // govdesini LLVM'in acamayacagi kadar sisiriyordu (olculdu: arrayiter'de
@@ -169,7 +179,7 @@ typedef struct {
   // bilinmeyen etkileri BUTUN fonksiyonu kirletiyor ve `len` kullanmayan
   // sicak dongular de bedelini oduyordu (olculdu: sieve 9,07 -> 9,60).
   // [eager][want]  want: 0 = 64-bit varsay, 1 = 32-bit varsay, 2 = varsayma
-  LLVMValueRef fn_shape_refill[2][4];
+  LLVMValueRef fn_shape_refill[2][3];
   // Su an uretilen kodun ELEMAN GENISLIGI VARSAYIMI:
   //   1  -> dizi 32-bit (dongunun HIZLI surumu icindeyiz)
   //   0  -> dizi 64-bit (GENEL surum)
@@ -250,16 +260,6 @@ typedef struct {
   int struct_type_count;
 
   // Import tracking
-  char *imported_files[128];
-  int imported_count;
-
-  // `import "tame"` veya bir tm_* builtin çağrısı görüldü — AOT link
-  // satırına libtulpar_tame.a + platform pencere/GL bayrakları eklenmeli
-  // (bkz. tame_link_flags() / aot_pipeline.cpp). calloc ile 0 başlar.
-  int uses_tame;
-  // `import "engine"` veya bir eng_* builtin çağrısı görüldü — link satırına
-  // libtulpar_engine.a + engine/ arşivleri eklenir (engine_link_flags()).
-  int uses_engine;
 
   // Hedef web (wasm32-unknown-emscripten). declare_runtime_functions
   // llvm_backend_create İÇİNDE koştuğu için bu alan doğrudan set edilemez:
@@ -269,6 +269,13 @@ typedef struct {
   // llvm_values.cpp) ve emit'te triple'ı wasm32'ye çevirir.
   int target_web;
 
+  // Hedef Android (aarch64/x86_64-linux-android). target_web gibi create'ten
+  // ÖNCE llvm_backend_set_target_android ile kurulur. Codegen'in "host
+  // Windows mu" diye verdiği her karar (VMValue sret ABI'si, _setjmpex,
+  // optimizasyon triple'ı) bu alana bakar: Windows host'tan Android'e
+  // derlerken hedef Windows DEĞİL, bionic/AAPCS (bkz. codegen_hedef_windows).
+  int target_android;
+
   // Plan 02 PR3 multi-file paket: when processing an import statement
   // from inside a multi-file bundled package, sibling imports (`import
   // "util"` from `tulpar_modules/foo/main.tpr`) need to find the
@@ -276,7 +283,10 @@ typedef struct {
   // probes. Holds the path of the directory currently being recursed
   // into (e.g. `tulpar_modules/foo`); empty string when the import
   // came from cwd. Saved/restored across nested imports.
-  char current_import_dir[256];
+  // 2026-10-08 (oyun geri bildirimi #6): ana dosya icin de dolu — ana
+  // dosyanin dizini (llvm_backend_compile kurar). 1024: mutlak yollar 256'yi
+  // asabiliyordu ve snprintf SESSIZCE keserdi.
+  char current_import_dir[1024];
 
   // AOT Builtin Functions
   LLVMValueRef func_aot_to_string;
@@ -318,8 +328,11 @@ typedef struct {
   LLVMValueRef func_aot_style;            // style(s,spec)->str : ANSI styling
   LLVMValueRef func_aot_env;
   LLVMValueRef func_aot_arena_save;
+  LLVMValueRef func_aot_arena_save_try = nullptr; // @frame (__frame_arena_save)
   LLVMValueRef func_aot_arena_restore;
   LLVMValueRef func_aot_arena_drop;
+  LLVMValueRef func_aot_yerel_derin;      // D3 yerel atama bariyeri
+  LLVMValueRef func_aot_arena_derinlik;   // aot_arena_checkpoint_depth
   LLVMValueRef func_aot_now_iso8601;
   LLVMValueRef func_aot_format_iso8601;
   LLVMValueRef func_aot_parse_iso8601;
@@ -339,6 +352,9 @@ typedef struct {
   LLVMValueRef func_aot_set_args;
   LLVMValueRef func_aot_object_clone;
   LLVMValueRef func_aot_persist; // persist(value) -> deep malloc'd copy (survives arena_restore)
+  // Kuresel depolama bariyerleri (ic yardimci; bkz. runtime_bindings.cpp):
+  LLVMValueRef func_aot_persist_global; // g = v / g += v: dizgi+sarr geciciyse, dizi/json her zaman kopya
+  LLVMValueRef func_aot_persist_escape; // ust duzey bildirim: yalniz geciciyse kopya
   LLVMValueRef func_aot_http_request;
   LLVMValueRef func_aot_http_request_h;
   LLVMValueRef func_aot_http_request_async; // (method,url,body) -> promise
@@ -366,11 +382,8 @@ typedef struct {
   LLVMValueRef func_aot_throw;
   LLVMValueRef func_aot_get_exception;
   LLVMValueRef func_setjmp;
-  // Windows x64'te setjmp'in IKI argumani var (`_setjmp(jmp_buf, void*)`);
-  // ikincisi NULL gecilir = "longjmp unwind yapmasin". Bkz.
-  // declare_runtime_functions'daki uzun not (SEH cozumu LLVM cerceveleri icin
-  // guvenilir degil). Linux/macOS'ta tek argumanli `setjmp`.
-  bool win_setjmp_two_args;
+  // llvm.frameaddress.p0 — Windows only, feeds _setjmpex's 2nd arg.
+  LLVMValueRef func_frameaddress;
 
   // Time functions
   LLVMValueRef func_aot_clock_ms;
@@ -397,7 +410,22 @@ typedef struct {
   LLVMValueRef func_aot_call_dynamic;
   LLVMValueRef func_aot_call_dynamic_1; // call(name, arg) — 1-arg dynamic dispatch
   LLVMValueRef func_aot_call_dynamic_n; // call(name, a, b, ...) — N-arg dynamic dispatch
-  LLVMValueRef func_aot_struct_unpack_named; // Ent e = arr[i] — name-keyed unpack
+  LLVMValueRef func_aot_struct_unpack_named; // Ent e = arr[i] — name-keyed unpack (eski imza)
+  LLVMValueRef func_aot_struct_unpack_typed; // P0.3: ayni is, alan tipli (float alan)
+  LLVMValueRef func_aot_sarr_new;   // P1.1: tipli struct dizisi kur
+  LLVMValueRef func_aot_sarr_push;  // P1.1: eleman ekle (yerlesim isaretcisinden kopya)
+  LLVMValueRef func_aot_sarr_elem;  // P1.1: eleman isaretcisi (sinir denetimli)
+  // K043: ana programin AST'si — import edilen modulun fonksiyonu ana
+  // programda AYNI adla tanimliysa yerel tanim kazanir (typeinfer ile ayni).
+  struct ASTNode_C *main_program;
+  // K056: bir import edilen modul ayristirilamadi — sonraki "fonksiyon
+  // bulunamadi" tanilari o modulun fonksiyonlari icin yaniltici gurultu.
+  int import_parse_failed;
+  LLVMValueRef func_aot_sarr_pop;        // K033: son elemani cikar (kopya hedefe)
+  LLVMValueRef func_aot_sarr_remove_at;  // K033: i. elemani cikar (sira korunur)
+  LLVMValueRef func_aot_array_remove_at; // K033: remove_at genel (kutulu) yolu
+  LLVMValueRef func_aot_struct_format;   // K198: toString(<struct>) = print bicimi
+  LLVMValueRef func_aot_struct_from_json;   // K133: to_struct(json, "Ad")
   LLVMValueRef func_aot_create_closure;
   LLVMValueRef func_aot_call_closure;
 
@@ -407,6 +435,8 @@ typedef struct {
   LLVMValueRef func_aot_sleep_async;   // (i64 ms) -> ptr
   LLVMValueRef func_aot_gather;        // (ptr args, i32 argc) -> ptr
   LLVMValueRef func_aot_event_loop_run;// () -> void
+  LLVMValueRef func_aot_async_with_timeout; // (VMValue* p, VMValue* ms) -> VMValue
+  LLVMValueRef func_aot_async_cancel;       // (VMValue* p) -> VMValue
 
   // Fast String Operations
   LLVMValueRef func_aot_string_concat_fast;
@@ -670,7 +700,6 @@ typedef struct {
   // avoids re-walking the API per declaration). NULL when --debug
   // is off.
   LLVMMetadataRef di_int_type;
-  LLVMMetadataRef di_float_type;
   // Plan 07 PR 3f: cached opaque `DIBasicType` for the 16-byte
   // `VMValue` carrier. Boxed locals (`json`, `str`, `array`, plus any
   // typed `VMValue` parameter) get this type for `info locals` /
@@ -687,12 +716,34 @@ typedef struct {
   // ("HATA (lib/router.tpr:245): ..."). May be null for stdin/embedded input.
   const char *source_filename;
   void *capture_data;
-  void *num_state; // NumState: sayi yuvasi cozumlemesi (llvm_num_types.hpp)
+  void *num_state;   // NumState (llvm_backend.cpp): statik sayi tipleri
+  // Bu cercevede (fonksiyon/lambda govdesi) acik dongu ortamlari — RFC C1
+  // dongu basina ortam. std::vector<LoopEnvEntry>*; nullptr = yok. Lambda /
+  // fonksiyon govdesine girerken saklanip bosaltilir (baska LLVM fonksiyonu).
+  void *loop_envs;
+  // Import edilen modullerin ayristirilmis AST onbellegi + modul struct
+  // tiplerinin kayit durumu (llvm_backend.cpp: ImportState). Her modul BIR
+  // KEZ ayristirilir: once struct on taramasi (prescan_import_types), sonra
+  // AST_IMPORT kodgeni ayni AST'yi kullanir.
+  void *import_state;
+  // BOLUMLU NESNE URETIMI (llvm_bolum.cpp). bolum_kapali: bu derlemede
+  // bolme YASAK (--sanitize: ASan modul kurucusu ve global meta verisi tek
+  // nesne varsayiyor). nesneler: bolumlu uretim yapildiysa link sirasiyla
+  // butun nesnelerin yollari (std::vector<std::string>*); tek nesnede NULL.
+  int bolum_kapali;
+  void *nesneler;
 } LLVMBackend;
 
 LLVMBackend *llvm_backend_create(const char *module_name);
 // Web hedefini create'ten ÖNCE kur (bkz. target_web alanının notu).
 void llvm_backend_set_target_web(int enable);
+// Android: create'ten ÖNCE kur (bkz. target_android alanının notu). Ayrıca
+// ext struct deger gecisi reddedilir (tek IR'den iki ABI).
+void llvm_backend_set_target_android(int enable);
+// Uretilen kod bir Windows hedefi icin mi (Win64 C ABI'si, _setjmpex)?
+// Host Windows VE hedef Android degil. Web'in Windows host'taki davranisi
+// degismedi (bkz. llvm_values.cpp vmvalue_abi_uses_sret).
+int codegen_hedef_windows(const LLVMBackend *backend);
 
 // Emit an object for an EXPLICIT target triple (Android cross-compile:
 // aarch64-linux-android34 / x86_64-linux-android34). Initializes both the
@@ -709,6 +760,14 @@ void llvm_backend_destroy(LLVMBackend *backend);
 void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node);
 void llvm_backend_optimize(LLVMBackend *backend);
 int llvm_backend_emit_object(LLVMBackend *backend, const char *filename);
+// Link satirindaki nesne listesi. Tek nesnede `obj_filename`in KENDISI
+// (eski komut bayt bayt ayni); bolumlu uretimde butun bolumler, sirayla,
+// tirnakli. Donen isaretci bir sonraki cagriya kadar gecerli.
+const char *llvm_backend_link_nesneleri(LLVMBackend *backend,
+                                         const char *obj_filename);
+// Bolumlu uretimin nesnelerini siler; `birak` (NULL olabilir) haric.
+// Tek nesnede bir sey yapmaz.
+void llvm_backend_ek_nesneleri_sil(LLVMBackend *backend, const char *birak);
 int llvm_backend_emit_ir_file(LLVMBackend *backend, const char *filename);
 
 // Plan 07 PR 2: open / close the LLVMDIBuilder bundle. Call init once
@@ -805,6 +864,10 @@ StructTypeEntry *find_struct_type(LLVMBackend *backend, const char *name);
 int struct_type_field_index(StructTypeEntry *st, const char *field_name);
 // `add_local_struct` adds a typed-struct local: `value` is an alloca to the
 // LLVM struct type, `struct_name` is the registered StructTypeEntry name.
+// P1.1: `Dusman[] d` — VMValue yuvasi + eleman struct adi.
+void add_local_struct_array(LLVMBackend *backend, const char *name,
+                            LLVMValueRef slot, const char *elem_struct);
+const char *get_local_struct_array_elem(LLVMBackend *backend, const char *name);
 void add_local_struct(LLVMBackend *backend, const char *name, LLVMValueRef alloca_ptr,
                       const char *struct_name);
 // Returns the struct_type_name of the local (or NULL if it's a regular

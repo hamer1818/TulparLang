@@ -1,14 +1,16 @@
 # TulparLang - Programming Language (Modern C++17 + LLVM Backend)
-# Supported platforms: Linux, macOS, Windows (native MSVC support)
+# Built and tested in CI: Linux x86_64, macOS arm64, Windows x86_64 via MSYS2
+# UCRT64 (MINGW64 until 2026-11-22; MSVC is not built or tested) — see docs/PLATFORM_SUPPORT.md
 # Minimum CMake version
 cmake_minimum_required(VERSION 3.14)
 
-# Project name and version - Now using modern C++17
-# This is the NEXT (unreleased) version; dev builds report "<version>-dev".
-# Keep it >= the latest git tag (currently v3.10.0) so `tulpar --version` and
-# `tulpar update --check` never report a dev build as older than the last
-# release. Bump here when cutting a release; CI overrides via -DTULPAR_VERSION.
-project(TulparLang VERSION 3.13.1 LANGUAGES C CXX)
+# Project name - Now using modern C++17
+# SURUM NUMARASI BURADA YOK (2026-10-02). `tulpar --version` dizgisi her
+# derlemede git etiketinden uretiliyor: cmake/TulparVersion.cmake +
+# asagidaki `tulpar_surum` hedefi. Eskiden burada `VERSION 3.13.1` yaziyordu
+# ve elle yukseltilmesi gerekiyordu; otomatik surum her birlesmede etiket
+# kesmeye baslayinca (v3.37.x) dal/yerel derlemeler hala "3.13.1-dev" diyordu.
+project(TulparLang LANGUAGES C CXX)
 
 # C++17 Standard (required for std::variant, std::optional, std::unique_ptr)
 set(CMAKE_CXX_STANDARD 17)
@@ -40,31 +42,6 @@ if(NOT LLVM_FOUND)
     find_package(LLVM REQUIRED)
 endif()
 
-# CAPRAZ DERLEME (Windows): MSYS2'nin include/ dizini LLVM basliklarini mingw
-# CRT basliklariyla ayni yerde tutuyor; oldugu gibi -I'ya konunca capraz
-# derleyicinin kendi CRT basliklariyla cakisiyor (redefinition of 'wcstod').
-# cmake/toolchain-mingw64.cmake yalniz llvm/ + llvm-c/ iceren ince bir dizin
-# hazirlar ve burada devreye girer. Yerel (capraz olmayan) derlemede bu
-# degisken bos, davranis ayni.
-if(TULPAR_WIN_LLVM_INCLUDE AND EXISTS "${TULPAR_WIN_LLVM_INCLUDE}")
-    set(LLVM_INCLUDE_DIRS "${TULPAR_WIN_LLVM_INCLUDE}")
-    message(STATUS "LLVM basliklari ince dizinden: ${LLVM_INCLUDE_DIRS}")
-    # Ithal hedefler (ZLIB::ZLIB, LibXml2::LibXml2, OpenSSL::*, zstd) kendi
-    # INTERFACE include'lariyla ayni TAM dizini geri getiriyor — ustelik
-    # `-isystem` olarak, yani CRT basliklarini ikinci kez. Hepsini ince dizine
-    # cevir. Fonksiyon, OpenSSL find'indan SONRA da cagrilir (asagida).
-    function(tulpar_win_slim_includes)
-        foreach(_t ZLIB::ZLIB LibXml2::LibXml2 OpenSSL::SSL OpenSSL::Crypto
-                   zstd::libzstd_shared zstd::libzstd_static)
-            if(TARGET ${_t})
-                set_target_properties(${_t} PROPERTIES
-                    INTERFACE_INCLUDE_DIRECTORIES "${TULPAR_WIN_LLVM_INCLUDE}")
-            endif()
-        endforeach()
-    endfunction()
-    tulpar_win_slim_includes()
-endif()
-
 message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION}")
 message(STATUS "LLVM_DIR: ${LLVM_DIR}")
 message(STATUS "LLVM_INCLUDE_DIRS: ${LLVM_INCLUDE_DIRS}")
@@ -86,14 +63,29 @@ add_compile_definitions(TULPAR_LLVM_MAJOR=${LLVM_VERSION_MAJOR})
 # Install:
 #   Linux:  apt install libssl-dev          (auto-detected)
 #   macOS:  brew install openssl            (auto-detected via brew prefix)
-#   MSYS2:  pacman -S mingw-w64-x86_64-openssl
-#           — build.bat passes -DOPENSSL_ROOT_DIR=C:/msys64/mingw64
+#   MSYS2:  pacman -S mingw-w64-ucrt-x86_64-openssl
+#           — build.bat passes -DOPENSSL_ROOT_DIR=C:/msys64/ucrt64
 #             so the auto-detect Just Works on the standard MSYS2 path.
 #             Override with -DOPENSSL_ROOT_DIR=... for non-default installs.
-find_package(OpenSSL QUIET)
-if(COMMAND tulpar_win_slim_includes)
-    tulpar_win_slim_includes()   # OpenSSL::* hedefleri simdi olustu
+#
+# macOS: yayin ikilisi Homebrew'un OpenSSL dylib'ine BAGLANMAMALI (v3.38.0'da
+# libssl.3.dylib / libcrypto.3.dylib'e bagliydi — cmake/MacOSTasinabilir.cmake
+# basligindaki olcum). Homebrew openssl@3 statik arsivleri de gonderiyor;
+# FindOpenSSL'e onlari sectir. Yalniz `tulpar` surucusunu etkiler —
+# kullanici programlarinin link satiri (aot_pipeline.cpp) ayri bir konu.
+option(TULPAR_MACOS_TASINABILIR
+       "macOS: tulpar yalniz sistem kitapliklarina baglansin (Homebrew dylib'i yok)" ON)
+if(APPLE AND TULPAR_MACOS_TASINABILIR)
+    set(OPENSSL_USE_STATIC_LIBS TRUE)
 endif()
+# Windows (2026-11-22, UCRT64 gocu): tulpar.exe OpenSSL'i STATIK alir. UCRT64'te OpenSSL 4.x geldi ve DLL adlari surum
+# tasiyor (libssl-4-x64.dll); eski `tulpar update` istemcileri DLL'leri ADLARIYLA indiriyor (update_cmd.cpp) ve yeni adi
+# bilmiyorlardi — dinamik kalsaydi eski surumden guncelleyen her Windows kullanicisi acilmayan bir tulpar.exe ile kalirdi.
+# Statik: ikilinin ithalatlari adi degismeyen uc DLL'e iner (libwinpthread-1, zlib1, libzstd).
+if(WIN32)
+    set(OPENSSL_USE_STATIC_LIBS TRUE)
+endif()
+find_package(OpenSSL QUIET)
 if(OpenSSL_FOUND)
     message(STATUS "OpenSSL: ${OPENSSL_VERSION} (TLS enabled)")
     add_compile_definitions(TULPAR_HAS_TLS=1)
@@ -107,12 +99,55 @@ if(OpenSSL_FOUND)
         message(STATUS "OpenSSL lib dir: ${TULPAR_OPENSSL_LIBDIR}")
         add_compile_definitions(TULPAR_OPENSSL_LIBDIR="${TULPAR_OPENSSL_LIBDIR}")
     endif()
+    # macOS: KULLANICI PROGRAMLARI da Homebrew'suz linklenmeli. Yukaridaki
+    # OPENSSL_USE_STATIC_LIBS yalniz `tulpar` surucusunu kurtariyordu;
+    # `tulpar build`'in link satiri `-L<openssl@3>/lib -lssl -lcrypto`
+    # tasiyor ve ld64 ayni dizinde .dylib'i .a'ya TERCIH EDIYOR — yani
+    # uretilen her ikili /opt/homebrew/opt/openssl@3/lib/libssl.3.dylib'e
+    # bagliydi, openssl@3 olmayan Mac'te ise link `ld: library 'ssl' not
+    # found` ile dusuyordu (olculdu 2026-10-05, macOS CI, tests/
+    # kullanici_ikili_bag.sh kapisi duzeltmesiz kirmizi). Cozum: OpenSSL'in
+    # statik arsivlerini libtulpar_runtime.a'nin ICINE katmak (libtool
+    # -static, asagida) ve surucunun link satirindan -lssl/-lcrypto ile
+    # OpenSSL -L'lerini dusurmek (TULPAR_TLS_IN_RUNTIME, aot_pipeline.cpp).
+    # Tek arsiv, tek dagitim dosyasi; kullaniciya gorunen bir sey yok.
+    # Secilmeyenler: libssl.a/libcrypto.a'yi pakete ayri eklemek (surucu
+    # exe dizininden bulurdu ama Homebrew'lu makinede -L sirasi yine
+    # dylib'i secebilir; iki dosya daha) ve Security.framework'e gecmek
+    # (TLS kodunun yeniden yazimi — olcmeden girilmez).
+    set(TULPAR_TLS_IN_RUNTIME OFF)
+    if(APPLE AND TULPAR_MACOS_TASINABILIR)
+        if(NOT OPENSSL_SSL_LIBRARY MATCHES "\\.a$" OR NOT OPENSSL_CRYPTO_LIBRARY MATCHES "\\.a$")
+            message(FATAL_ERROR "macOS tasinabilir: OpenSSL statik arsivi yok "
+                "(ssl='${OPENSSL_SSL_LIBRARY}', crypto='${OPENSSL_CRYPTO_LIBRARY}'). "
+                "`brew install openssl@3` statik .a dosyalarini da kurar; "
+                "ya da -DTULPAR_MACOS_TASINABILIR=OFF.")
+        endif()
+        find_program(TULPAR_LIBTOOL NAMES libtool)
+        if(NOT TULPAR_LIBTOOL)
+            message(FATAL_ERROR "macOS tasinabilir: libtool yok (Xcode Command Line Tools kurulu mu?)")
+        endif()
+        set(TULPAR_TLS_IN_RUNTIME ON)
+        add_compile_definitions(TULPAR_TLS_IN_RUNTIME=1)
+        message(STATUS "OpenSSL: statik arsivler libtulpar_runtime.a icine katilacak "
+            "(kullanici link satirinda -lssl/-lcrypto yok)")
+    endif()
 else()
     message(STATUS "OpenSSL: not found (TLS disabled — `https://` URLs will fail at runtime)")
 endif()
 
 include_directories(${LLVM_INCLUDE_DIRS})
-link_directories(${LLVM_LIBRARY_DIRS})
+# macOS'ta LLVM kitaplik dizini GENEL bir -L olmamali: AppleClang'in ortuk
+# `-lc++`'si once orada aranir ve Homebrew llvm@18'in lib/ dizinindeki libc++
+# libunwind'i yeniden disa aktariyor — ikili boylece
+# /opt/homebrew/opt/llvm@18/lib/libunwind.1.dylib'e baglaniyordu (CI, 2026-10-02:
+# "ld: warning: reexported library with install name '.../libunwind.1.dylib'
+# ... will be linked directly"). Statik bilesenler mutlak yolla linklenir,
+# -L'ye ihtiyaclari yok; paylasimli dylib yolunda -L asagida yalniz tulpar'a
+# verilir.
+if(NOT (APPLE AND TULPAR_MACOS_TASINABILIR))
+    link_directories(${LLVM_LIBRARY_DIRS})
+endif()
 if(LLVM_DEFINITIONS)
     # LLVM_DEFINITIONS is a single SPACE-SEPARATED STRING, not a CMake list.
     # Passing it straight to add_definitions() collapses every flag after the
@@ -195,6 +230,8 @@ set(COMMON_SOURCES
     src/common/localization.hpp
     src/common/diagnostics.cpp
     src/common/diagnostics.hpp
+    src/common/import_resolve.cpp
+    src/common/import_resolve.hpp
     src/common/http_fetch.cpp
     src/common/http_fetch.hpp
 )
@@ -225,7 +262,23 @@ set(AOT_SOURCES
     src/aot/llvm_values.hpp
     src/aot/aot_pipeline.cpp
     src/aot/aot_pipeline.hpp
+    # Derleme onbellegi: icerik adresli anahtar + calistirma deposu
+    # (aot_cache_env.inc: anahtar disi ortam degiskenleri, kapisi
+    # tests/onbellek_anahtari_kapisi.py).
+    src/aot/aot_cache.cpp
+    src/aot/aot_cache.hpp
+    src/aot/aot_cache_env.inc
+    src/aot/llvm_bolum.cpp
+    src/aot/llvm_bolum.hpp
 )
+# llvm_bolum.cpp LLVM'in C++ API'sini kullaniyor (tembel bitcode okuma, alias).
+# LLVM RTTI'siz derlendiyse (kaynaktan derlemenin varsayilani
+# LLVM_ENABLE_RTTI=OFF; Arch/Homebrew paketleri ON) bu dosya da RTTI'siz
+# derlenmeli; yoksa LLVM sinif sablonlarinin vtable'lari olmayan typeinfo
+# sembollerine baglanir ve link duser.
+if(NOT LLVM_ENABLE_RTTI AND NOT MSVC)
+    set_source_files_properties(src/aot/llvm_bolum.cpp PROPERTIES COMPILE_OPTIONS "-fno-rtti")
+endif()
 
 # Type Inference
 set(TYPEINFER_SOURCES
@@ -241,6 +294,8 @@ set(TYPEINFER_SOURCES
 set(RUNTIME_SOURCES
     src/vm/runtime_bindings.cpp
     src/vm/runtime_net.cpp
+    src/vm/runtime_db.cpp
+    src/vm/runtime_server.cpp
     src/vm/vm.cpp
     src/vm/vm.hpp
     src/vm/bytecode.cpp
@@ -284,6 +339,8 @@ set(PKG_SOURCES
     src/pkg/pkg_cli.hpp
     src/pkg/sha256.cpp
     src/pkg/sha256.hpp
+    src/pkg/imza.cpp
+    src/pkg/imza.hpp
     src/pkg/tpkg.cpp
     src/pkg/tpkg.hpp
 )
@@ -297,10 +354,22 @@ set(CLI_SOURCES
     src/cli/line_edit.hpp
     src/cli/typecheck_cmd.cpp
     src/cli/typecheck_cmd.hpp
+    src/cli/analyze_cmd.cpp
+    src/cli/analyze_cmd.hpp
     src/cli/doc_cmd.cpp
     src/cli/doc_cmd.hpp
+    src/cli/bindgen_cmd.cpp
+    src/cli/bindgen_cmd.hpp
     src/cli/debug_cmd.cpp
     src/cli/debug_cmd.hpp
+)
+
+# Yerel eklentiler (K303): `--ext` / TULPAR_EXT_PATH / tulpar.toml [ext]
+# ile bulunan tulpar-ext.json bildirimleri. Yalniz derleyicide; runtime'in
+# eklentiye dair tek parcasi runtime_bindings.cpp'deki tulpar_ext_* ABI'si.
+set(EXT_SOURCES
+    src/ext/extensions.cpp
+    src/ext/extensions.hpp
 )
 
 set(SQLITE_SOURCES
@@ -331,6 +400,7 @@ set(ALL_SOURCES
     ${FMT_SOURCES}
     ${PKG_SOURCES}
     ${CLI_SOURCES}
+    ${EXT_SOURCES}
     ${MAIN_SOURCES}
     ${SQLITE_SOURCES}
 )
@@ -340,28 +410,54 @@ add_executable(tulpar ${ALL_SOURCES})
 # Always enable AOT
 target_compile_definitions(tulpar PRIVATE TULPAR_AOT_ENABLED)
 
-# Embedded version string. Defaults to "<project_version>-dev" for local
-# builds; release CI overrides with `-DTULPAR_VERSION=v3.1.0` (the tag
-# name) so `tulpar --version` matches the GitHub release tag. Only tag
-# pushes create releases; main/PR builds use this default.
+# GOMULU SURUM DIZGISI — git etiketinden, HER DERLEMEDE (2026-10-02).
 #
-# ⚠️ ÖNBELLEKLİ. `project(VERSION ...)` yükseltilip AYNI build dizininde
-# yeniden derlenirse bu değer ESKİ kalır ve `tulpar version` yanlış sürüm
-# söyler — sessizce. Ölçüldü (2026-09-02, v3.13.1 keserken): 3.13.1'e
-# yükseltildikten sonra ikili hâlâ "3.13.0-dev" diyordu. CI'da görünmüyor
-# (her koşum temiz dizin, üstelik etiket -DTULPAR_VERSION ile eziyor).
-# Sürüm yükselttikten sonra YA build dizinini sil YA da
-# `cmake -S . -B <dir> -DTULPAR_VERSION=<yeni>-dev` ile ez.
-set(TULPAR_VERSION "${PROJECT_VERSION}-dev"
-    CACHE STRING "Embedded version string surfaced via tulpar --version")
-target_compile_definitions(tulpar
-    PRIVATE TULPAR_VERSION_STRING="${TULPAR_VERSION}")
+# `TULPAR_VERSION` bos (varsayilan) ise dizgi `git describe --tags --match
+# 'v[0-9]*' --dirty`: etiketin ustunde `v3.37.16`, sonrasinda
+# `v3.37.16-4-gabc1234[-dirty]`; etiket/git yoksa sayi uydurmadan
+# `0.0.0-dev[+g<sha>]`. Etiket derlemesinde yayin CI'i
+# `-DTULPAR_VERSION=<etiket>` gecer ve o aynen kullanilir (tulpar update
+# --check yayin etiketiyle birebir karsilastirir). Ayrintilar
+# cmake/TulparVersion.cmake'te; CI tools/surum_denetle.sh ile olcer.
+#
+# Neden yapilandirmada degil DERLEMEDE: eski deger bir CACHE degiskeniydi ve
+# ayni build dizininde ESKI kaliyordu (olculdu 2026-09-02: 3.13.1'e
+# yukseltildikten sonra ikili "3.13.0-dev" diyordu). `tulpar_surum` her
+# `cmake --build`ta kosar; dizgi degismediyse basliga dokunmaz, yani sik
+# derlemede yeniden derleme yok, commit/etiket degisince yalniz surumu
+# okuyan birimler derlenir.
+set(TULPAR_VERSION "" CACHE STRING
+    "Gomulu surum (bos = git describe; etiket derlemesinde etiket)")
+# Eski build dizinleri onbellekte eski varsayilani ("3.13.1-dev") tasiyor;
+# o bir override DEGIL — yoksa sayilmaz ve git'ten hesaplanir.
+if(TULPAR_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+-dev$")
+  message(STATUS "TULPAR_VERSION=${TULPAR_VERSION} eski onbellek varsayilani — yok sayildi (git describe)")
+  set(TULPAR_VERSION "" CACHE STRING
+      "Gomulu surum (bos = git describe; etiket derlemesinde etiket)" FORCE)
+endif()
+set(TULPAR_VERSION_HEADER "${CMAKE_BINARY_DIR}/generated/tulpar_version.h")
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated")
+set(_tulpar_surum_args
+    -DTULPAR_SOURCE_DIR=${CMAKE_SOURCE_DIR}
+    -DTULPAR_VERSION_OUT=${TULPAR_VERSION_HEADER}
+    -DTULPAR_VERSION_OVERRIDE=${TULPAR_VERSION}
+    -P ${CMAKE_SOURCE_DIR}/cmake/TulparVersion.cmake)
+# Yapilandirmada bir kez (baslik ilk derlemeden once var olsun + durum satiri).
+execute_process(COMMAND ${CMAKE_COMMAND} ${_tulpar_surum_args})
+add_custom_target(tulpar_surum
+    COMMAND ${CMAKE_COMMAND} ${_tulpar_surum_args}
+    BYPRODUCTS ${TULPAR_VERSION_HEADER}
+    COMMENT "Surum dizgisi (git describe)"
+    VERBATIM)
+add_dependencies(tulpar tulpar_surum)
+target_include_directories(tulpar PRIVATE "${CMAKE_BINARY_DIR}/generated")
+target_compile_definitions(tulpar PRIVATE TULPAR_HAVE_VERSION_HEADER=1)
 
 # LLVM Linking - Cross-platform support (x86_64 + AArch64)
 # WebAssembly components ride along on every arch: `tulpar build
 # --target=web` emits wasm32-unknown-emscripten objects from the same
 # driver (linked by em++ against the wasm/dist archives — see
-# wasm/build_tame_web.sh and the web path in aot_pipeline.cpp).
+# wasm/build_runtime_web.sh and the web path in aot_pipeline.cpp).
 # BOTH x86 and AArch64 backends are linked on every host since the
 # Android target (`tulpar build --target=android`): one driver emits
 # arm64-v8a (real devices) AND x86_64 (Android Studio emulator) objects
@@ -393,6 +489,9 @@ find_library(TULPAR_LLVM_STATIC_PROBE
 
 if(NOT TULPAR_LLVM_STATIC_PROBE)
     set(llvm_libs LLVM)
+    if(APPLE AND TULPAR_MACOS_TASINABILIR)
+        target_link_directories(tulpar PRIVATE ${LLVM_LIBRARY_DIRS})
+    endif()
     message(STATUS "LLVM: statik bilesenler yok — paylasimli dylib ile linkleniyor")
 else()
     llvm_map_components_to_libnames(llvm_libs
@@ -402,8 +501,32 @@ else()
         webassemblyasmparser webassemblycodegen webassemblydesc webassemblyinfo
         passes asmparser asmprinter
         target mc
+        bitreader bitwriter
     )
     message(STATUS "LLVM: statik bilesenlerle linkleniyor")
+endif()
+
+# MinGW: LLVM'in zlib / zstd bagimliliklarini STATIK arsive cevir (2026-11-22, UCRT64 gocu). Asagidaki
+# `-Wl,-Bstatic -lz -lzstd` bunu yapmiyordu: LLVMSupport'un INTERFACE_LINK_LIBRARIES'i ZLIB::ZLIB / zstd::libzstd_shared
+# hedeflerini tasiyor ve onlarin IMPORTED_LOCATION'i libz.dll.a / libzstd.dll.a — link satirina dogrudan bu yollar giriyor,
+# sembol oradan cozuluyor, -lz hic kullanilmiyordu. Sonuc: tulpar.exe zlib1.dll / libzstd.dll ithal etti. UCRT64'te zlib 1.4'un
+# DLL adi libz-1.dll oldu; eski `tulpar update` istemcileri yeni adi bilmedigi icin guncelleme ACILMAYAN bir tulpar
+# birakacakti. Kardes .a varsa hedef ona yonlendirilir; DLL kapisi (build.yml) sonucu olcer.
+if(MINGW)
+    foreach(_t ZLIB::ZLIB zstd::libzstd_shared zstd::libzstd_static)
+        if(TARGET ${_t})
+            foreach(_p IMPORTED_LOCATION IMPORTED_LOCATION_RELEASE IMPORTED_LOCATION_NOCONFIG IMPORTED_IMPLIB IMPORTED_IMPLIB_RELEASE)
+                get_target_property(_loc ${_t} ${_p})
+                if(_loc AND _loc MATCHES "\\.dll\\.a$")
+                    string(REGEX REPLACE "\\.dll\\.a$" ".a" _st "${_loc}")
+                    if(EXISTS "${_st}")
+                        set_target_properties(${_t} PROPERTIES ${_p} "${_st}")
+                        message(STATUS "MinGW statik: ${_t} ${_p} -> ${_st}")
+                    endif()
+                endif()
+            endforeach()
+        endif()
+    endforeach()
 endif()
 
 # Windows-specific linking requirements (applies to MSVC and MinGW)
@@ -417,6 +540,14 @@ endif()
 
 if(OpenSSL_FOUND)
     target_link_libraries(tulpar OpenSSL::SSL OpenSSL::Crypto)
+    if(WIN32)
+        if(NOT OPENSSL_SSL_LIBRARY MATCHES "\\.a$" OR NOT OPENSSL_CRYPTO_LIBRARY MATCHES "\\.a$")
+            message(FATAL_ERROR "Windows: OpenSSL statik arsivi yok (ssl='${OPENSSL_SSL_LIBRARY}', crypto='${OPENSSL_CRYPTO_LIBRARY}'); "
+                "MSYS2 mingw-w64-ucrt-x86_64-openssl libssl.a / libcrypto.a'yi kurar.")
+        endif()
+        # statik libcrypto: CertOpenSystemStoreW (crypt32), BCryptGenRandom (bcrypt), soket (ws2_32) — sistem kitapliklari SONDA
+        target_link_libraries(tulpar crypt32 bcrypt ws2_32)
+    endif()
 endif()
 
 # ============================================
@@ -428,6 +559,8 @@ add_library(tulpar_runtime STATIC
     src/common/http_fetch.cpp
     src/vm/runtime_bindings.cpp
     src/vm/runtime_net.cpp
+    src/vm/runtime_db.cpp
+    src/vm/runtime_server.cpp
     src/vm/vm.cpp
     src/vm/bytecode.cpp
     runtime/cJSON.c
@@ -445,6 +578,43 @@ target_include_directories(tulpar_runtime PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(tulpar_runtime PRIVATE TULPAR_RUNTIME_ONLY)
 if(OpenSSL_FOUND)
     target_link_libraries(tulpar_runtime PUBLIC OpenSSL::SSL OpenSSL::Crypto)
+endif()
+# macOS: OpenSSL statik arsivleri runtime arsivine KATILIYOR — gerekce
+# yukarida (TULPAR_TLS_IN_RUNTIME). Ninja/Make kurali arsivi her bağlamada
+# `rm -f` ile sifirdan kurar, bu adim her seferinde taze arsive uygulanir.
+# Boyut CI'da olculur ve "Prepare artifact" adiminda basilir.
+if(TULPAR_TLS_IN_RUNTIME)
+    add_custom_command(TARGET tulpar_runtime POST_BUILD
+        COMMAND "${TULPAR_LIBTOOL}" -static -no_warning_for_no_symbols
+                -o "$<TARGET_FILE:tulpar_runtime>.birlesik"
+                "$<TARGET_FILE:tulpar_runtime>"
+                "${OPENSSL_SSL_LIBRARY}" "${OPENSSL_CRYPTO_LIBRARY}"
+        COMMAND "${CMAKE_COMMAND}" -E rename
+                "$<TARGET_FILE:tulpar_runtime>.birlesik" "$<TARGET_FILE:tulpar_runtime>"
+        COMMENT "libtulpar_runtime.a: OpenSSL statik arsivleri katiliyor (macOS tasinabilir)"
+        VERBATIM)
+endif()
+
+# WINDOWS: SUREC UTF-8 KONUSSUN (Tuzaklar 7af). activeCodePage manifesti (Windows 10 1903+) olmadan argv, getenv ve A-API'ler
+# sistemin ANSI sayfasindan gelir, std::filesystem ve setlocale(".UTF8") sonrasi fopen ise UTF-8 bekler: C:/Users/Cagri
+# (c-cedilla, yumusak g) altinda derleme duser. Ayni manifest iki yere girer:
+#   * tulpar.exe — dil 0x409: GCC'nin kendiliginden ekledigi varsayilan manifesti (dil 0) ezer.
+#   * libtulpar_runtime.a — dil 0: tulpar'in linkledigi HER program alir (runtime_bindings.cpp sembolune basvurur), ama
+#     programin kendi manifesti varsa ld onunkini tutar.
+if(WIN32 AND NOT MSVC)
+    enable_language(RC)
+    set(_m "${CMAKE_SOURCE_DIR}/cmake/windows/utf8.manifest")
+    file(WRITE "${CMAKE_BINARY_DIR}/tulpar_utf8.rc" "LANGUAGE 9, 1\n1 24 \"${_m}\"\n")
+    file(WRITE "${CMAKE_BINARY_DIR}/program_utf8.rc" "LANGUAGE 0, 0\n1 24 \"${_m}\"\n")
+    target_sources(tulpar PRIVATE "${CMAKE_BINARY_DIR}/tulpar_utf8.rc")
+    set_source_files_properties("${CMAKE_BINARY_DIR}/tulpar_utf8.rc" PROPERTIES OBJECT_DEPENDS "${_m}")
+    set(_mo "${CMAKE_BINARY_DIR}/program_utf8.o")
+    add_custom_command(OUTPUT "${_mo}"
+        COMMAND "${CMAKE_RC_COMPILER}" -O coff "${CMAKE_BINARY_DIR}/program_utf8.rc" "${_mo}"
+        COMMAND "${CMAKE_OBJCOPY}" --add-symbol "tulpar_utf8_manifest=.rsrc:0,global" "${_mo}"
+        DEPENDS "${_m}" VERBATIM)
+    target_sources(tulpar_runtime PRIVATE "${_mo}")
+    set_source_files_properties("${_mo}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 endif()
 
 # Windows-specific settings for runtime (apply to both MSVC and MinGW)
@@ -464,77 +634,6 @@ if(WIN32)
             _CRT_SECURE_NO_WARNINGS
             _WINSOCK_DEPRECATED_NO_WARNINGS
         )
-    endif()
-endif()
-
-# ============================================
-# Tame — 2D game runtime (vendored raylib)
-# ============================================
-# libtulpar_tame.a = vendored raylib (lib/raylib/, zlib license) + the
-# aot_tm_* VMValue bindings (runtime/tame_bindings.cpp + tame_impl.c,
-# two-TU split so raylib.h never meets the runtime/windows headers).
-# It is a SEPARATE archive from libtulpar_runtime.a on purpose: the AOT
-# pipeline links it only when the program imports "tame" (see
-# tame_link_flags() in src/aot/aot_pipeline.cpp), so ordinary binaries
-# never gain a GL/window dependency.
-set(RAYLIB_DIR ${PROJECT_SOURCE_DIR}/lib/raylib)
-add_library(raylib_objs OBJECT
-    ${RAYLIB_DIR}/rcore.c
-    ${RAYLIB_DIR}/rshapes.c
-    ${RAYLIB_DIR}/rtextures.c
-    ${RAYLIB_DIR}/rtext.c
-    ${RAYLIB_DIR}/rmodels.c
-    ${RAYLIB_DIR}/raudio.c
-    ${RAYLIB_DIR}/utils.c
-    ${RAYLIB_DIR}/rglfw.c
-)
-target_include_directories(raylib_objs PRIVATE
-    ${RAYLIB_DIR}
-    ${RAYLIB_DIR}/external/glfw/include
-)
-target_compile_definitions(raylib_objs PRIVATE
-    PLATFORM_DESKTOP
-    GRAPHICS_API_OPENGL_33
-)
-if(WIN32)
-    target_compile_definitions(raylib_objs PRIVATE _GLFW_WIN32)
-elseif(APPLE)
-    target_compile_definitions(raylib_objs PRIVATE _GLFW_COCOA)
-    # rglfw.c pulls the Cocoa platform files in as Objective-C on macOS.
-    set_source_files_properties(${RAYLIB_DIR}/rglfw.c PROPERTIES
-        COMPILE_FLAGS "-x objective-c")
-else()
-    target_compile_definitions(raylib_objs PRIVATE _GLFW_X11)
-    # x11_compat vendors the X11 extension headers GLFW needs at compile
-    # time (Xrandr/Xinerama/Xcursor/XInput2 — MIT-licensed, ABI-stable) so
-    # the build works on hosts without the lib*-dev packages. It is listed
-    # after the raylib dirs, and system dirs still come last, so these
-    # shadow /usr/include copies — harmless, the headers are identical.
-    target_include_directories(raylib_objs PRIVATE ${RAYLIB_DIR}/x11_compat)
-endif()
-# Vendored 3rd-party — silence its warnings so they don't drown ours
-# (same treatment as the SQLite amalgamation above).
-if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(raylib_objs PRIVATE -w)
-elseif(MSVC)
-    target_compile_options(raylib_objs PRIVATE /w)
-endif()
-
-add_library(tulpar_tame STATIC
-    runtime/tame_impl.c
-    runtime/tame_bindings.cpp
-    $<TARGET_OBJECTS:raylib_objs>
-)
-target_include_directories(tulpar_tame PRIVATE
-    ${RAYLIB_DIR}
-    ${PROJECT_SOURCE_DIR}/src
-)
-target_compile_definitions(tulpar_tame PRIVATE TULPAR_RUNTIME_ONLY)
-if(WIN32)
-    target_compile_definitions(tulpar_tame PRIVATE PLATFORM_WINDOWS)
-    if(MSVC)
-        target_compile_options(tulpar_tame PRIVATE /utf-8 /wd4996 /wd4244 /wd4267)
-        target_compile_definitions(tulpar_tame PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
 endif()
 
@@ -570,23 +669,19 @@ elseif(WIN32)
     # touches them directly. -Wl,-Bstatic ... -Wl,-Bdynamic is scoped
     # so ws2_32 / kernel32 / advapi32 / etc. (Windows system libs that
     # only have import-lib form) keep being resolved dynamically.
-    #
-    # SIRA ONEMLI (olculdu 2026-09-18, capraz derlemede): bu kutuphaneler
-    # `target_link_options` ile verilince link satirinin BASINA giriyorlar,
-    # libstdc++'tan ONCE. GNU ld/lld bir arsivden yalnizca O ANA KADAR istenen
-    # sembolleri alir; libstdc++ winpthread'i SONRA istedigi icin sonuc
-    # "undefined reference to pthread_create / pthread_cond_wait /
-    # clock_gettime64" duvariydi. `target_link_libraries` ile verilince
-    # nesnelerden SONRA gelirler ve cozulurler.
     if(NOT MSVC)
-        # -Wl,--stack: PE varsayilani 1 MB, Linux 8 MB. Derleyicinin kendisi de
-        # ozyinelemeli (ayristirici + codegen); ayrica uretilen kullanici
-        # ikilileri de ayni sayiyi aliyor (AOT_LINK_LIB_FLAGS,
-        # src/aot/aot_pipeline.cpp) ki dilin davranisi platforma gore
-        # degismesin.
-        target_link_options(tulpar PRIVATE -static-libgcc -static-libstdc++ -Wl,--stack,8388608)
-        target_link_libraries(tulpar
-            -Wl,-Bstatic winpthread z zstd -Wl,-Bdynamic)
+        target_link_options(tulpar PRIVATE
+            -static
+            -static-libgcc
+            -static-libstdc++
+        )
+        # ESKI `-Wl,-Bstatic -lwinpthread -lz -lzstd -Wl,-Bdynamic` KALKTI (2026-11-22): -static ile birlikte sondaki -Bdynamic,
+        # GCC surucusunun EN SONA ekledigi -lstdc++ / -lpthread'i DINAMIGE ceviriyordu — UCRT64 CI'da tulpar.exe libstdc++-6.dll
+        # ve libwinpthread-1.dll ithal etti (statik arsivlerde __imp_ basvurusu YOKTU, olculdu). zlib/zstd yukarida hedef
+        # yonlendirmesiyle, gerisi -static ile statik.
+        # -static (2026-11-22): kalan MinGW DLL'leri de (libwinpthread-1) ikiliye; Windows'un kendi kitapliklarinin yalniz
+        # ithalat-arsivi bicimi var (libws2_32.a ...), onlar yine dinamik cozulur. Hedef: tulpar.exe YALNIZ sistem DLL'i ve
+        # UCRT API set'i ithal etsin — gelecekte bir MSYS2 paketinin DLL'i yeniden adlandirilsa da guncelleme kirilmasin.
     endif()
 
     # UTF-8 console support
@@ -615,53 +710,7 @@ endif()
 # ============================================
 install(TARGETS tulpar RUNTIME DESTINATION bin)
 install(TARGETS tulpar_runtime ARCHIVE DESTINATION lib)
-install(TARGETS tulpar_tame ARCHIVE DESTINATION lib)
 
-# libtulpar_engine.a = Tulpar Engine (engine/) koprusunun VMValue bindingleri
-# (runtime/engine_bindings.cpp, uretilmis: engine/tools/gen_engine_bindings.py).
-# `import "engine"` eden program bununla + engine/ arsivleriyle linklenir
-# (engine_link_flags(), src/aot/aot_pipeline.cpp); sirdan binary'ler dokunmaz.
-#
-# KOSUL `NOT MSVC` DEGIL `NOT WIN32`: MinGW de NOT MSVC'dir, yani eski kosul
-# Windows'un YALNIZ yarisini kapatiyordu ve capraz derleme motordan patliyordu.
-# Motor bugun POSIX'e bagli (dlfcn/unistd/pthread/mmap + SysV ABI fiber asm);
-# Windows portu ayri bir faz (docs: Windows plani Faz 4). O faz bitince bu
-# kosul geri alinacak.
-if(MINGW)
-    set(TULPAR_WIN_ENGINE_DEFAULT ON)
-else()
-    set(TULPAR_WIN_ENGINE_DEFAULT OFF)
-endif()
-option(TULPAR_WIN_ENGINE "Windows'ta engine/ agacini da derle" ${TULPAR_WIN_ENGINE_DEFAULT})
-
-# --- MOTOR ARTIK BIR SUBMODULE -------------------------------------------
-# engine/ ayri bir depo (github.com/hamer1818/tulpar-engine) ve buraya AYNI
-# yoldan baglaniyor. Yol degismedigi icin asagidaki her sey eskisi gibi
-# calisir — TEK bir kosulla: submodule baslatilmis olmali.
-#
-# Baslatilmamissa engine/ BOS BIR DIZIN olur ve `add_subdirectory` su hatayi
-# verir: "The source directory .../engine does not contain a CMakeLists.txt
-# file." Teknik olarak dogru ama "submodule" kelimesini hic gecmiyor — yani
-# insani yanlis yere baktiriyor. Asagidaki kontrol sebebi ADIYLA soyluyor.
-#
-# TULPAR_ENGINE: platformdan BAGIMSIZ kapatma anahtari. Eskiden yalniz
-# TULPAR_WIN_ENGINE vardi ve o da yalniz Windows'u etkiliyordu; Linux/macOS'ta
-# motoru derlemenin disinda birakmanin yolu YOKTU. Dil/stdlib uzerinde calisan
-# birinin 1090 dosyalik motoru klonlamasi gerekmesin diye ayrildi.
-set(TULPAR_ENGINE_DEFAULT ON)
-if(WIN32 AND NOT TULPAR_WIN_ENGINE)
-    set(TULPAR_ENGINE_DEFAULT OFF)
-endif()
-option(TULPAR_ENGINE "engine/ agacini derle (submodule gerekir)" ${TULPAR_ENGINE_DEFAULT})
-
-# Koprunun bagimliliklari motorla AYNI kosula bagli: ikisi ayrisirsa
-# `import "engine"` eden program derlenir ama LINK'te oluur ve sebep gorunmez.
-if(TULPAR_ENGINE)
-    add_library(tulpar_engine STATIC runtime/engine_bindings.cpp)
-    target_include_directories(tulpar_engine PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/engine)
-    target_compile_definitions(tulpar_engine PRIVATE TULPAR_RUNTIME_ONLY)
-    install(TARGETS tulpar_engine ARCHIVE DESTINATION lib)
-endif()
 
 install(DIRECTORY examples/
     DESTINATION share/tulpar/examples
@@ -677,45 +726,25 @@ install(FILES
     DESTINATION share/doc/tulpar
 )
 
+# macOS: LLVM bilesenlerinin link zincirindeki Homebrew dylib'leri (zstd,
+# libunwind) statige/libSystem'e cevir. Butun target_link_libraries'ten
+# SONRA kosmali. Gerekce ve olcum cmake/MacOSTasinabilir.cmake basliginda;
+# kapi tools/dinamik_bag_denetle.sh (CI macOS isi).
+if(APPLE AND TULPAR_MACOS_TASINABILIR)
+    include(${CMAKE_SOURCE_DIR}/cmake/MacOSTasinabilir.cmake)
+    tulpar_macos_tasinabilir(tulpar)
+endif()
+
 # ============================================
 # Build Info
 # ============================================
 message(STATUS "")
 message(STATUS "=== TulparLang Build Configuration ===")
-message(STATUS "Version: ${PROJECT_VERSION}")
-# ---------------------------------------------------------------------------
-# Tulpar Engine (Faz 0) — ayri agac, derleyiciye linklenmez. Artik AYRI BIR
-# DEPO: github.com/hamer1818/tulpar-engine, `engine/` yoluna submodule olarak
-# bagli (`git submodule update --init --recursive`). Katman mimarisi ve faz
-# planlari motor deposunun kendi belgelerinde: `engine/docs/PLAN.md`.
-#
-# WINDOWS'TA VARSAYILAN OLARAK ATLANIR (MSVC de MinGW de). Eski kosul
-# `NOT MSVC` idi ve MinGW'yi kapsamiyordu: capraz derlemede motor derlenmeye
-# calisip patliyordu. Motor POSIX'e bagli dogdu (dlfcn/unistd/pthread/mmap +
-# SysV ABI fiber asm) ve Windows portu surmekte.
-#
-# `-DTULPAR_WIN_ENGINE=OFF` motoru Windows derlemesinin DISINDA birakir
-# (yalniz dil + stdlib istendiginde; derleme suresini kisaltir).
-# ---------------------------------------------------------------------------
-# MinGW'de VARSAYILAN ACIK: port tamamlandi ve engine_tests Windows'ta
-# 469/469 geciyor (79 gorunur atlama: Vulkan/ses cihazi). MSVC'de KAPALI —
-# motorun Windows yolu GCC'ye ozgudur (fiber gecisi GNU asm sozdiziminde).
-
-if(TULPAR_ENGINE AND NOT EXISTS "${PROJECT_SOURCE_DIR}/engine/CMakeLists.txt")
-    message(FATAL_ERROR
-        "engine/ submodule'u baslatilmamis (engine/CMakeLists.txt yok).\n"
-        "  Cozum:  git submodule update --init --recursive\n"
-        "  Ya da motorsuz derlemek icin:  -DTULPAR_ENGINE=OFF\n"
-        "  (motorsuz derlemede `import \"engine\"` eden programlar linklenemez)")
-endif()
-
-if(TULPAR_ENGINE)
-    add_subdirectory(engine)
-else()
-    # SESSIZ KALMIYOR: motorsuz bir tulpar.exe disaridan ayirt edilemez;
-    # `import "engine"` eden program link zamaninda oluyor ve sebep gorunmez.
-    message(STATUS "Tulpar Engine: KAPALI (-DTULPAR_ENGINE=OFF) — `import \"engine\"` calismayacak")
-endif()
+file(STRINGS "${TULPAR_VERSION_HEADER}" _tulpar_surum_satiri REGEX "TULPAR_VERSION_STRING")
+message(STATUS "Version: ${_tulpar_surum_satiri}")
+# Tulpar Engine (oyun motoru) 2026-09-20'de AYRI DEPOYA tasindi:
+# https://github.com/hamer1818/tulpar-engine
+# Bu depo yalniz dili derler; motor ne alt dizin ne hedef olarak burada degil.
 
 message(STATUS "Build Type: ${CMAKE_BUILD_TYPE}")
 message(STATUS "LLVM Version: ${LLVM_PACKAGE_VERSION}")

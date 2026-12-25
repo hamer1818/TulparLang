@@ -19,7 +19,7 @@ typedef enum {
 
 // Web hedefi anahtarı (`tulpar build --target=web`): 1 verilirse sonraki
 // aot_compile* çağrıları wasm32-unknown-emscripten objesi üretir ve em++
-// ile wasm/dist arşivlerine (build_tame_web.sh) linkler — çıktı
+// ile wasm/dist arşivine (build_runtime_web.sh) linkler — çıktı
 // <out>.html + .js + .wasm. VMValue çağrı ABI'sini de değiştirir (sret;
 // bkz. llvm_values.cpp), o yüzden codegen başlamadan önce çağrılmalıdır.
 void aot_set_target_web(int enable);
@@ -27,6 +27,14 @@ void aot_set_target_web(int enable);
 // `tulpar script.tpr a b` çağrısındaki fazladan argümanlar (kabuk için
 // alıntılanmış tek dize). Program bunları `args()` ile okuyor.
 void aot_set_run_args(const char *quoted);
+// Son `aot_compile_and_run_silent*` koşusunda programın çıkış kodu (kabuk
+// kuralıyla: normal çıkışta 0..255, sinyalle ölümde 128+sinyal). Sürücü
+// AOT_RAN_NONZERO'da bunu döndürür — eskiden her kodu 1'e düzlüyordu.
+int aot_last_run_exit_code(void);
+// `tulpar build --sanitize=address` (K166): ÜRETİLEN kodu AddressSanitizer
+// ile enstrümante et (her fonksiyona `sanitize_address` + LLVM `asan`
+// geçişi) ve `-fsanitize=address` ile linkle. Yalnız yerel hedef. 0 = kapalı.
+void aot_set_sanitize_address(int enable);
 // `tulpar build --target=android`: emit arm64-v8a + x86_64 objects, link
 // them with the NDK toolchain into per-ABI libtulpargame.so files and
 // write an APK staging dir (<out>_apk/). Packaging into a signed .apk is
@@ -70,6 +78,17 @@ AOTResult aot_compile_and_run(const char *source);
 AOTResult aot_compile_and_run_silent(const char *source);
 AOTResult aot_compile_and_run_silent_with_filename(const char *source,
                                                    const char *source_filename);
+
+// Derleme onbellegi (src/aot/aot_cache.cpp) icin: yerel baglamanin surucusu
+// (TULPAR_CC ya da varsayilan) ve `-L"dizin" ` arama dizinleri — link
+// satirini kuran fonksiyonlarin AYNISI; anahtar ikisinden turetiliyor.
+#include <string>
+const char *aot_cache_link_driver(void);
+std::string aot_cache_link_search_dirs(void);
+// Ciktinin ust dizinini (yoksa) kurar; derlemeden ONCE cagrilabilir —
+// onbellek stderr yakalamasi "dizin olusturuldu" satirini tani diye
+// saklamasin. Basarisizsa yolu adiyla basar ve false doner.
+bool aot_ensure_output_parent_dir(const char *output_name);
 
 // Check-only: parse + codegen the source for diagnostic purposes only,
 // without optimising, emitting an object file, or linking. Intended for

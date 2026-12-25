@@ -1,9 +1,5 @@
-lib/arcade.tpr :: Type Error: Argument 1 of 'call': expected str, got int at line 452
-lib/arcade.tpr :: Type Error: Argument 1 of 'call': expected str, got int at line 1565
-lib/arcade.tpr :: Type Error: Argument 1 of 'call': expected str, got int at line 1747
-lib/arcade.tpr :: Type Error: Argument 1 of 'call': expected str, got int at line 1882
-lib/scene3d.tpr :: Type Error: Argument 1 of 'call': expected str, got int at line 1342
-lib/scene3d.tpr :: Type Error: Argument 1 of 'call': expected str, got int at line 4521
-lib/scene3d.tpr :: Type Error: Argument 1 of 'call': expected str, got int at line 6309
-lib/scene3d.tpr :: Type Error: Argument 1 of 'call': expected str, got int at line 6432
-lib/scene3d.tpr :: Type Error: Argument 1 of 'call': expected str, got int at line 6503
+tests/native_sayilar.test.tpr :: Type Error: Type mismatch in assignment to 'g_dizi': expected arrayFloat, got arrayInt at line 127
+tests/native_sayilar.test.tpr :: Type Error: Argument 1 of 'topla': expected arrayFloat, got arrayInt at line 170
+tests/native_sayilar.test.tpr :: Type Error: Argument 1 of 'doldur': expected arrayFloat, got arrayInt at line 172
+tests/native_sayilar.test.tpr :: Type Error: Argument 1 of 'topla': expected arrayFloat, got arrayInt at line 173
+tests/native_sayilar.test.tpr :: Type Error: Element type mismatch: array holds float, assigned str at line 207

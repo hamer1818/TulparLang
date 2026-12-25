@@ -16,18 +16,26 @@
 
 ## What is TulparLang?
 
-**TulparLang** is an open-source, statically-typed, ahead-of-time compiled
-programming language built on **LLVM** (18 through 22). It pairs
+**TulparLang** is an open-source, ahead-of-time compiled programming
+language built on **LLVM** (18 through 22), with static type checking:
+annotated code is checked at compile time and lowered to native types,
+while unannotated parameters and `json` values stay dynamically typed
+(boxed) at run time. It pairs
 Python-shaped syntax with native binary performance. On a nine-language microbenchmark suite
 where every language reads its workload size from the environment and
-the outputs are verified to match, Tulpar AOT **beats C on `fib`
-(2.7× vs `gcc -O3 -march=native -flto`) and ties it on `sieve` and
+the outputs are verified to match, Tulpar AOT **beats C on `fib`**
+(by a margin that grows with `n` — a point on a curve, not a constant:
+2.7× vs `gcc -O3 -march=native -flto` in the flag-matrix run, 4× vs
+`gcc -O2` at n=32 in `benchmarks/fair/RESULTS.md`) and ties it on `sieve` and
 `intloop`**, while C takes `arrayiter` and `strcat` once given equal
 flags and the same integer-formatting routine. See
 [Performance](#performance) for the flag matrix and the follow-up
 attribution run. On a localhost JSON-API
-micro-benchmark the `listen_async` Wings listener serves **~1.9× the
-throughput of Node.js' built-in `http`**. It ships with a
+micro-benchmark (2026-05, 4 connections) the `listen_async` Wings listener
+served **~1.9× the throughput of Node.js' built-in `http`**; a 2026-09-28
+re-measurement with a native load generator and 50 connections puts a
+single-threaded Wings at 1.3× single-process Node and a Wings worker pool
+at 0.8× Node cluster (details under [Performance](#performance)). It ships with a
 batteries-included standard library so you can build a production
 HTTP/HTTPS API without installing a single external dependency.
 
@@ -78,9 +86,20 @@ location (`%LOCALAPPDATA%\Programs\Tulpar` on Windows, `~/.local/bin`
 on Linux/macOS), and wire up `PATH`. No admin rights needed. Run
 `tulpar update` later to upgrade in place.
 
-Prefer the GUI? Download `tulpar-setup-windows-x64.exe` from the
+Prefer a GUI? Download `tulpar-setup-windows-x64.exe` from the
 [latest release](https://github.com/hamer1818/TulparLang/releases/latest)
-— per-user install, Start Menu entry, Add/Remove Programs entry.
+— per-user install, no admin prompt, `PATH` wired up, Start Menu and
+Add/Remove Programs entries. Or take `tulpar-windows-x64.zip` for a
+portable folder: unzip anywhere, run `tulpar.exe` from inside it, nothing
+is written outside. Both are self-contained — CI checks on every build that
+the binary imports nothing beyond Windows system DLLs and the MinGW ones
+shipped alongside it. One caveat on Windows: compiling a program (`tulpar
+file.tpr`, `tulpar build`) links through `clang++`, which the packages do
+not ship — install it from an MSYS2 **UCRT64** shell
+(`pacman -S mingw-w64-ucrt-x86_64-clang`) and put `ucrt64\bin` on `PATH`. Since 2026-11-22 the Windows
+build is UCRT (MSYS2 retired MINGW64); a MINGW64 (msvcrt) `clang++` would mix two C runtimes, so `tulpar` checks the
+driver before linking and tells you (`TULPAR_CRT_DENETIMI=0` skips the check).
+`tulpar version`, `fmt`, `typecheck`, `pkg` and `--lsp` work without it.
 
 ### Verifying releases
 
@@ -238,10 +257,13 @@ with SHA-256 checksums so re-installs are byte-stable.
 ## Why TulparLang
 
 - **Native speed.** LLVM AOT compilation, in C's performance class on
-  integer kernels: 2.7× C on `fib`, tied on `sieve` and `intloop`, and
-  far ahead of Node/Python/Java/C# throughout. On a localhost JSON-API microbenchmark the `listen_async`
-  Wings listener is **1.91× Node.js' `http`** and **2.91× CPython's
-  `ThreadingHTTPServer`** in throughput. See
+  integer kernels and scalar floating point: ahead of C on `fib` (the
+  margin grows with `n`), tied on `sieve`, `intloop` and `mandelbrot`, and
+  far ahead of Node/Python/Java/C# there. Float-array code is the
+  exception — still boxed, 11–27× C (`nbody`, `matmul`). On a localhost
+  JSON-API microbenchmark (2026-05) the `listen_async` Wings listener was
+  **1.91× Node.js' `http`** and **2.91× CPython's `ThreadingHTTPServer`**;
+  the 2026-09-28 re-measurement below is more modest. See
   [Performance](#performance) and
   [benchmarks/fair/README.md](benchmarks/fair/README.md) for the
   methodology.
@@ -372,14 +394,18 @@ Two further disclosures the numbers alone don't carry:
 #### What this suite does *not* establish
 
 Five integer/string kernels on one machine cannot support "fastest
-language". Not covered: floating point and SIMD (matmul, n-body,
-mandelbrot), allocation pressure and hash-map/JSON workloads — which is
-where the arena model's costs would actually appear — pointer chasing,
-sorting, multi-threaded scaling, RSS, and sustained-load p99 latency.
-The defensible reading is: Tulpar is **in C's performance class on
-integer kernels** and decisively ahead of Node/Python/Java/C#. Its flat
-loop and recursion codegen is C-class, not above it; the one verified
-win over C is `fib`.
+language". Floating point is now measured in the same harness
+([`benchmarks/fair/RESULTS.md`](benchmarks/fair/RESULTS.md)) and splits
+in two: scalar FP is C-class (`mandelbrot` 158.4 vs C 158.6 ms, ≈1.00×),
+float arrays are not (`nbody` 11.6× C, `matmul` 26.6× C) because
+`float[]` elements are still boxed. Not covered: SIMD, allocation
+pressure and hash-map/JSON workloads — which is where the arena model's
+costs would actually appear — pointer chasing, sorting, multi-threaded
+scaling, RSS, and sustained-load p99 latency. The defensible reading is:
+Tulpar is **in C's performance class on integer kernels and scalar FP**,
+an order of magnitude behind on float arrays, and decisively ahead of
+Node/Python/Java/C# on the integer side. Its flat loop and recursion
+codegen is C-class, not above it; the one verified win over C is `fib`.
 
 #### How these numbers are kept honest
 
@@ -424,6 +450,16 @@ closed form and "won" without executing them. The suite in
 > _Baked from local benchmark run (best of 5). Last run: **2026-05-21T08:23:24Z** UTC · commit [`d91f184`](../../commit/d91f184c4447c2607d73dca070c704faaf87fbf3) · runner `Windows` · `developer machine` (16 CPUs). Methodology + Local Run instructions: [benchmarks/CI.md](benchmarks/CI.md)._
 <!-- BENCH:META END -->
 
+
+> ⚠ **These tables are from 2026-05-21** (Windows dev machine, Python
+> client, 4/16 connections, single run — the pre-audit harness in
+> [benchmarks/CI.md](benchmarks/CI.md)). A 2026-09-28 re-measurement on
+> Linux (Ryzen 7 9800X3D, native `benchmarks/loadtest.c`, 50 keep-alive
+> connections, turn-paired, node v26.10.0) could **not** reproduce the
+> 1.6–2.8× lead: `listen_evented` vs single-process Node **1.29–1.32×**
+> (275k / 208k RPS), `listen_pool` vs Node `cluster` **0.81–0.83×**
+> (1.01M / 1.23M RPS — Node ahead across cores). See
+> [benchmarks/WINGS_STRESS.md](benchmarks/WINGS_STRESS.md).
 
 3000 GETs across 4 keep-alive connections, single localhost loop. Same
 JSON handler running on every server.
@@ -509,10 +545,38 @@ tulpar doc <file.tpr>         # Markdown reference generator
 tulpar debug <file.tpr>       # DAP server (VS Code debugger)
 tulpar --lsp                  # Language server (editor integration)
 
+tulpar cache [info|clean|dir] # Compile cache (see below)
+
 tulpar version                # Show installed version
 tulpar update [--check]       # Self-update from tulparlang.dev
+tulpar update --android       # + Android build kit (APK/AAB scripts, runtime archives)
 tulpar --help                 # Show command reference
 ```
+
+**Compile cache.** Running or building the same program again with
+identical inputs skips compilation: `tulpar app.tpr` runs the cached binary
+directly (a 28-line wings program 576 → 6.9 ms, hello world 48 → 4.4 ms;
+Ryzen 7 9800X3D, Linux, 2026-10-05). The key is content-addressed — the
+source and every transitively imported module's *content*, `tulpar.toml`,
+extension manifests/modules/archives, the runtime archive, the link driver,
+the compiler binary itself and every `TULPAR_*` variable the compiler could
+read — so `touch` alone never misses and a changed input never hits.
+Binaries live in `~/.cache/tulpar` (`$XDG_CACHE_HOME`; macOS
+`~/Library/Caches/tulpar`; Windows `%LOCALAPPDATA%\tulpar\cache`;
+`TULPAR_CACHE_DIR` overrides), capped at 512 MB with LRU eviction
+(`TULPAR_CACHE_MAX_MB`). `TULPAR_AOT_NOCACHE=1` disables it,
+`tulpar cache clean` empties it, `TULPAR_CACHE_RAPOR=1` prints each
+hit/miss decision. Web/Android targets, `--debug` and `--sanitize` builds
+always compile.
+
+`tulpar debug` is a bridge to **gdb** (MI3), so gdb must be on `PATH`:
+your distro's package on Linux (`apt install gdb`, `pacman -S gdb`),
+`pacman -S mingw-w64-ucrt-x86_64-gdb` in an MSYS2 UCRT64 shell on Windows.
+There is no lldb backend yet — on Apple Silicon build with
+`tulpar --debug build x.tpr x` and use `lldb ./x` directly. Without gdb,
+`launch` fails with that install hint instead of hanging. Values show decoded
+(`"Hamza"`, `[1, 2, 3]`, `{"k": 7}`) through an embedded gdb pretty-printer; for a
+plain gdb session, `tulpar debug --gdb-script > t.py` and `(gdb) source t.py`.
 
 CLI output language follows the system locale — Turkish on TR
 machines, English everywhere else. Override with `TULPAR_LANG=tr` or
@@ -530,12 +594,15 @@ OpenSSL (enables `https://` for the HTTP client and `wings_tls`).
 ./build.sh
 ```
 
-**Windows (MSYS2 MinGW64):**
+**Windows (MSYS2 UCRT64 shell):**
 
-```powershell
-.\build.ps1
-# or: build.bat
+```bash
+pacman -S mingw-w64-ucrt-x86_64-{gcc,clang,cmake,ninja,llvm,zlib,zstd,libxml2,openssl}
+./build.sh
 ```
+
+(There is no `build.ps1` / `build.bat`; CI's `build-windows` job builds the
+same way.)
 
 **Direct CMake (incremental):**
 
@@ -544,7 +611,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
-`build.sh` and `build.ps1` wipe the build directory each time. For
+`build.sh` wipes the build directory each time. For
 incremental rebuilds during development, use CMake directly. The
 output is a `tulpar` (`tulpar.exe` on Windows) copied to the repo root
 plus `libtulpar_runtime.a` linked by AOT-compiled user binaries.
@@ -571,12 +638,30 @@ json user = {
 };
 print(user.address.city);  // dot access works
 
-// Custom types
+// Custom types — int/bool/float fields are unboxed (native LLVM structs)
 type Person {
     str name;
     int age;
 }
 Person p = { name: "Ali", age: 25 };
+struct Vec3 { float x; float y; float z; }
+Vec3 v = { x: 1.5, y: 0, z: -2 };   // {double, double, double}, zero heap
+
+// Typed struct arrays — elements stored contiguously, unboxed
+struct Enemy { int id; int hp; float x; float z; }
+Enemy[] enemies = [];
+push(enemies, Enemy_new(1, 0.0, 0.0));
+enemies[0].hp = enemies[0].hp - 34;   // pointer + GEP, no key lookup
+
+// Multiple return values — a synthesized unboxed struct under the hood
+func polar(float x, float y): (float, float) { return sqrt(x*x + y*y), atan2(y, x); }
+float r, theta = polar(3.0, 4.0);
+r, theta = polar(1.0, 0.0);
+
+// Enums — named integer constants, folded at parse time (zero runtime cost)
+enum Screen { MENU, GAME, PAUSED = 5, SETTINGS }   // 0, 1, 5, 6
+Screen s = Screen.MENU;                             // Screen is an int
+str label = match s { Screen.MENU => "menu", _ => "other" };
 
 // Control flow
 for (int i = 0; i < 10; i++) { print(i); }
@@ -590,16 +675,25 @@ try {
     cleanup();
 }
 
-// Threading
+// Threading — the argument and the return value are deep-copied across the
+// thread boundary; shared mutable globals need a mutex or an atomic.
 int mu = mutex_create();
+int hits = 0;
 func worker(json arg) {
     mutex_lock(mu);
     // critical section
     mutex_unlock(mu);
+    atomic_add(hits, 1);          // lock-free counter
 }
+@thread_local int scratch = 0;    // one copy per thread, no locking needed
 int t = thread_create(worker, 42);
 thread_detach(t);
 ```
+
+Unsynchronized sharing is undefined: increments get lost and a write in one
+thread may never become visible to a loop in another. The memory-model
+sentence (mutex / `"release"`–`"acquire"` / `"seq_cst"`) lives in
+[docs/mindmap/Concurrency.md](docs/mindmap/Concurrency.md).
 
 Full guide at <https://tulparlang.dev/guide/syntax/> · single-page
 language reference at <https://tulparlang.dev/reference/language/>.
@@ -644,8 +738,8 @@ Native built-ins (no `import` needed):
 | Wings helpers   | `wings_openapi`, `wings_metrics_prom`, `wings_cookies`, `log_info`, `log_error`, `wings_current_fd`, `wings_sse_headers`, `wings_sse_event`, `wings_ws_upgrade`, `wings_ws_send_text`, `wings_ws_send_close`, `wings_ws_send_pong`, `wings_ws_send_frame`, `wings_ws_recv_frame`, `wings_ws_accept_key` |
 | Crypto / encode | `sha1`, `sha1_hex`, `sha256`, `base64_encode`, `base64_decode`                |
 | Database        | `db_open`, `db_execute`, `db_query`, `db_close` (vendored SQLite3)            |
-| Threading       | `thread_create`, `thread_detach`, `thread_join`, `mutex_create`, `mutex_lock`, `mutex_unlock`, `mutex_destroy` |
-| Memory arena    | `arena_save`, `arena_restore` (per-request bounded memory)                    |
+| Threading       | `thread_create`, `thread_detach`, `thread_join`, `mutex_create`, `mutex_lock`, `mutex_unlock`, `mutex_destroy`, `atomic_load`, `atomic_store`, `atomic_add`, `atomic_sub`, `atomic_xchg`, `atomic_cas`, `@thread_local` |
+| Memory arena    | `arena_save`, `arena_restore`, `arena_drop`, `@frame`, `persist`, `mem_stats` (per-request bounded memory; see [docs/mindmap/Memory Model.md](docs/mindmap/Memory%20Model.md)) |
 
 ## Architecture
 

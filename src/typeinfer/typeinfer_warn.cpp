@@ -5,6 +5,8 @@
 #include "../lexer/lexer.hpp"
 #include "../parser/parser.hpp"
 #include "typeinfer.hpp"
+#include "../common/import_resolve.hpp"
+#include <string>
 
 #include <cstdlib>
 #include <cstring>
@@ -29,6 +31,12 @@ int typeinfer_emit_warnings(const char *source, const char *source_filename) {
   // against the std::variant ASTNode produced by Parser. Parsing twice
   // costs microseconds on typical user files and keeps this module a
   // pure additive overlay — no AST refactor required.
+  // Sessizlik SOZCUKLEMEDEN once: sozcukleyici hatasi da AOT yolunda dosya
+  // adiyla yeniden basiliyor; burada basmak ikinci kopyaydi (oyun geri
+  // bildirimi #4).
+  parser_set_quiet(1);  // Suppress pretty-render — the AOT path re-parses
+                        // and emits the same diagnostics with proper
+                        // filename context.
   Lexer lexer(source);
   std::vector<Token> tokens;
   while (true) {
@@ -39,9 +47,16 @@ int typeinfer_emit_warnings(const char *source, const char *source_filename) {
   }
 
   std::unique_ptr<ASTNode> ast;
-  parser_set_quiet(1);  // Suppress pretty-render — the AOT path re-parses
-                        // and emits the same diagnostics with proper
-                        // filename context.
+  // Ayristiricinin import on taramasi ana dosyanin dizininden cozsun
+  // (oyun geri bildirimi #6); sonra eski degere don.
+  const std::string onceki_dizin = tulpar_parser_get_import_dir();
+  tulpar_parser_set_import_dir(
+      tulpar::imports::dir_of(source_filename ? source_filename : ""));
+  struct DizinGeri {
+    std::string d;
+    ~DizinGeri() { tulpar_parser_set_import_dir(d); }
+  } dizin_geri{onceki_dizin};
+  tulpar_parser_begin_program();  // tuple imza tablosu modullere miras (#7)
   try {
     Parser parser(std::move(tokens));
     ast = parser.parse();

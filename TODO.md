@@ -9,216 +9,15 @@ oradaki "Faz 11+ backlog" bölümü bu listenin gerekçeli uzun hâli.
 [CHANGELOG.md](CHANGELOG.md) ise ne değiştiğini anlatır. Burada **yalnız açık
 işler** durur; biten madde buradan silinip STATUS/CHANGELOG'a geçer.
 
-Sıra öneriyle yazıldı: önce oyunu "bozuk" gösteren şeyler, sonra görüntü,
-sonra dil/altyapı borcu.
+Sıra öneriyle yazıldı: önce dil/derleyici borcu, sonra altyapı.
 
 ---
 
-## 0 — Sahne editörü (görsel oyun yapımı)
+## 0–2 — Sahne editörü, oyun yapımı, görsel — KALDIRILDI (2026-11-30)
 
-Hedef: isteyen herkes arayüzden, hızlıca oyun yapabilsin. Beş faz; ilk ikisi
-bitti.
-
-Mimari kararlar ve gerekçeleri:
-- **Editör MASAÜSTÜ bir uygulama** (`./TameEngine`, motorun kendisiyle aynı ikili
-  yığın). Başta "tarayıcıda çalışsın" planlanmıştı — gerekçe kurulum
-  gerektirmemesi ve headless Chrome ile doğrulanabilmesiydi — ama editör
-  motorun İÇİNDE Tulpar ile yazılınca web sürümü ayrı bir uygulama değil,
-  AYNI kodun wasm'a derlenmiş hâli oluyor. Bu, JS tarafında bir taklit
-  yazmaktan kesinlikle daha iyi: aynalayan bir izleyici zamanla sapar.
-  Bedeli görsel doğrulamanın kullanıcıya kalması (Xvfb kurulu değil).
-- **Görüntü penceresi GERÇEK motor** — sahne bir render texture'a çiziliyor ve
-  panele yerleştiriliyor, yani editördeki görüntü oyunun gördüğünün aynısı.
-- **Kaynak doğruluk tek dosyada:** üretilen `.tpr` içinde editörün sahip
-  olduğu işaretli bölge + kanonik JSON yorumu. Tek dosya, tam gidiş-dönüş,
-  ekstra çalışma zamanı makinesi yok.
-
-- [x] **Faz 1 — Sahne biçimi.** ✅ 2026-08-24 — JSON sahne (dünya + varlıklar),
-      `sahne_yukle3d`/`sahne_json3d`/`sahne_dosya3d`/`sahne_kaydet3d`, `bul3d`.
-      Kendi sayı yazıcısı (`toString(120.0)` = "1.2e+02", üretilen Tulpar
-      kodunda geçersiz). Gidiş-dönüş testi kamera mesafesinde birikimli bir
-      kayma buldu. Detay: CHANGELOG.
-
-- [x] **Faz 2 — Davranışlar + kurallar.** ✅ 2026-08-24 — move/chase/patrol/
-      spin/bob/shoot ve hit/cleared kuralları. `examples/scene3d_data_game.tpr`
-      tek satır oynanış kodu içermiyor. Yan ürün: katı-katı temas kancalarının
-      hiç atmadığı motor hatası bulundu ve düzeltildi. Detay: CHANGELOG.
-
-- [x] **Faz 3 — Editör kipi (motor içinde).** ✅ 2026-08-24 — TAB ile açılıyor
-      (oyun donuyor), serbest uçuş kamerası, fareyle seçme, ızgaraya oturan
-      sürükleme, ölçek/döndürme, sil/çoğalt/zemine-otur, F5 ile sahneyi JSON'a
-      geri yazma. Işın matematiği saf ve fov TANIMINDAN sınanıyor. Detay:
-      CHANGELOG.
-
-- [x] **Tam editör arayüzü.** ✅ 2026-08-24 — araç çubuğu (Oynat / kip / ızgara /
-      geri-ileri / kaydet), hiyerarşi paneli (canlı varlık listesi + ekleme
-      düğmeleri), inspector (etiket, şekil, konum/boyut/yaw, renk, katılık,
-      can, davranış listesi + ekle/sil, çoğalt/sil). Anlık-kip widget seti;
-      sayı alanları hem sürüklenip hem yazılabiliyor. Detay: CHANGELOG.
-
-- [x] **Editör bağımsız uygulama oldu.** ✅ 2026-08-24 — `./editor`; menü şeridi,
-      araç çubuğu (OYNAT–DUR ortada), hiyerarşi | sahne görünümü | özellikler,
-      konsol, durum çubuğu. Sahne görünümü render texture. TAB kaplaması
-      kaldırıldı. Detay: CHANGELOG.
-
-- [x] **Editör komut satırından dosya açıyor.** ✅ 2026-08-24 —
-      `./editor benim_sahnem.json`; olmayan dosya yeni sahne demek. Dile
-      `args()` eklendi (üretilen `main` artık argc/argv alıyor). Bir
-      `tulpar editor` alt komutu hâlâ yapılabilir ama artık zorunlu değil.
-
-- [x] **Editörün Unity/Unreal parçaları tamam.** ✅ 2026-08-24 — prefab dahil.
-      (Hiyerarşide sürükle-bırak sıralama BİLEREK yapılmadı: bu motorda
-      varlık sırasının oynanışa etkisi yok, yani sıralama kullanıcıya bir şey
-      kazandırmıyor — arama/filtre o ihtiyacı zaten karşılıyor.)
-      (Eksen tutamakları, dünya ayarları, varlık adı, konsol, kural
-      düzenleyici, panel kaydırma, arayüz ölçeği, standart kısayollar, F ile
-      çerçeveleme, hover vurgulama, kaydedilmemiş değişiklik uyarısı, yön
-      göstergesi, sağ tık menüsü, araç ipuçları, arama, çoklu seçim, bölge
-      düzenleme ✅ 2026-08-24.)
-
-- [x] **Tetikleyici bölgeler sahne biçiminde.** ✅ 2026-08-24 — `"zones"`
-      alanı; editörde hiyerarşi girdisi + özellik paneli + sağ tık ile ekleme.
-      Kancaları biçimde taşınmıyor (kod) ama yeniden yüklemede korunuyor.
-
-- [x] **`chr` builtin'i geldi.** ✅ 2026-08-24 — `ord`un tersi; editörün ASCII
-      tablosu silindi.
-
-- [~] **Faz 4/5 — JS köprüsü ve web kabuğu: GEREKSİZ KALDI.** Özgün plan
-      editörü JS'te yazmak ve wasm'a bir komut köprüsüyle bağlamaktı. Editör
-      motorun İÇİNDE Tulpar ile yazılınca web sürümü ayrı bir uygulama değil,
-      AYNI kodun wasm'a derlenmiş hâli oluyor — köprüye de JS panellerine de
-      gerek yok. Kalan gerçek iş aşağıda.
-
-- [x] **Editör web'de çalışıyor.** ✅ 2026-08-25 — üç engel de kapandı.
-      (a) font: `assets/ui.ttf`, `fonts/ui.ttf`, `ui.ttf` aday listesinin
-      BAŞINA girdi, yani `TULPAR_WEB_ASSETS=<dizin>` ile paketlenen font
-      bulunuyor; bulunamazsa konsol web'e özgü çareyi söylüyor.
-      (b) dosya: `scene_save3d`/`scene_file3d` web'de localStorage'a gidiyor
-      ("sahne:<yol>"), menü şeridine yalnız web'de görünen **İNDİR** düğmesi
-      eklendi (`scene_export3d` → tarayıcı indirmesi).
-      (c) `args()`: örnek web'de komut satırını hiç yoklamıyor, sabit ada
-      düşüyor ve "depo kökünden çalıştır" mesajını vermiyor.
-
-      Ölçüm: headless Chrome, iki ardışık sayfa yüklemesi — ilki 2 varlık
-      kaydediyor, ikincisi geri okuyor; indirme CDP ile doğrulandı (dosya
-      adı ve içerik birebir). GÖRSEL denetim yapılmadı.
-
-      Kurulum:
-      ```
-      mkdir -p assets && cp <bir>.ttf assets/ui.ttf
-      TULPAR_WEB_ASSETS=assets tulpar build --target=web \
-          examples/scene3d_editor.tpr -o editor
-      ```
-
-- [x] **Kod üretimi.** ✅ 2026-08-24 — `sahne_kod3d()` + `scene3d_export.tpr`.
-      Üretilen şey tek bir `kur()` FONKSİYONU (tam program değil) ki denklik
-      ölçülebilsin. `build.sh suites` üretilen kodu derleyip çalıştırıyor ve
-      kurduğu sahneyi kaynakla karşılaştırıyor.
-
-- [x] **`wasm/dist` arşivleri tazelendi.** ✅ 2026-08-24 — web hedefi bağlanıyor
-      (`scene3d_data_game` .html/.js/.wasm üretiyor). `android/dist` duruyor
-      ama NDK bu makinede kurulu değil, yani doğrulanamadı.
-
-- [x] **scene3d programlarında optimizasyon atlanıyordu.** ✅ 2026-08-24 —
-      teşhis: LLVM 22'de iki ayrı kusur; O2+ `loop-idiom-recognize` yanlış
-      mangle edilmiş `llvm.memset` üretiyor, O1 `InstCombine.foldOpIntoPhi`
-      boxed-karşılaştırma merge'ünden tipsiz phi çıkarıyor. İkisi de bizim
-      IR'imizde değil (modül optimizasyondan ÖNCE doğruluyor). Çözüm:
-      InstCombine ve döngü geçişleri olmayan MUHAFAZAKÂR bir son basamak
-      eklendi. Ölçüm: hesap ağırlıklı 3B yükte 3690 ms → 3270 ms (%12).
-      LLVM yukarı sürümlerinde kusurlar düzelirse O3 kendiliğinden seçilir.
-
-## 1 — Oyun yapımı (3B oyunun eksik hissettiren yerleri)
-
-- [x] **Düşman yol bulma.** ✅ 2026-08-06 — `chase3d` artık engelden kaçınıyor
-      (varsayılan AÇIK; `chase_direct3d()` ile eski davranış). Şişirilmiş kutu
-      ışın testi + tarafa bağlanma. Yerel minimum sınırı belgelendi: tek başına
-      U biçimli tuzaktan çıkamaz. Detay: CHANGELOG.
-
-- [x] **Kayıt/yükleme 3B'ye bağlandı.** ✅ 2026-08-06 — rekor + bölüm ilerlemesi
-      kalıcı (`kayit_ac3d()` ile OPT-IN, çünkü diske yazıyor). Anahtar sahne
-      başlığından türüyor; `next_level3d` bölümü "bitti" işaretliyor,
-      `goto_level3d` (serbest atlama) işaretlemiyor. Detay: CHANGELOG.
-
-- [x] **Tetikleyici bölge geldi.** ✅ 2026-08-11 — `bolge3d`/`bolge_kure3d` +
-      `girince3d`/`cikinca3d`/`icindeyken3d`. Giriş/çıkış KENARI hesaplanıyor
-      (taklitte kanca her karede atıyordu) ve bölge entity değil. Tek atım,
-      taşınabilirlik, ayıklama çizimi. Yanında `heal3d`/`iyilestir3d`: şifa
-      hpmax'ı aşmıyor ve dokunulmazlık penceresine YAZMIYOR — `damage3d(-n)`
-      ile şifa vermek oyuncuyu bir de hasara bağışık yapıyordu. Örnek:
-      `scene3d_arena` ortasındaki şifa pedi. Detay: CHANGELOG.
-
-- [x] **Gamepad `scene3d`'ye bağlandı.** ✅ 2026-08-13 — sol çubuk hareket
-      (ANALOG: `move3d` artık büyüklüğü koruyor), sağ çubuk bakış, A zıpla,
-      START duraklat, menülerde imleç + A/B. Okuma `_read_gamepad3()` içinde
-      hapsedildi (dokunmatikle aynı desen) ki motor penceresiz test
-      edilebilir kalsın. Detay: CHANGELOG.
-
-- [x] **Animasyon harmanlaması geldi.** ✅ 2026-08-25 — `tm3_anim_blend`
-      (`anim_harmanla()`/`anim_blend()`) iki pozu ağırlıkla karıştırıyor;
-      motor ağırlığı hızdan türetip zamana yayıyor (`anim_gecis_hizi3d`,
-      varsayılan 0.125 sn). Kendi iskelet kodumuz YOK: tek karelik geçici bir
-      `ModelAnimation` kurulup raylib'in kendi skinning yolundan geçiliyor.
-      Geçiş DOĞRUSAL — üstel yumuşatmada ağırlık uca hiç varmaz, yani "boşta"
-      pozu sonsuza kadar biraz koşu taşırdı (test bunu ölçüyor).
-      Örnek: `examples/scene3d_karakter.tpr` (robot.glb, scene3d).
-
-- [x] **`anim3d` artık N klip biliyor.** ✅ 2026-08-25 — geçiş (a, b, w)
-      üçlüsü üzerinden yürüyor; "iki klip" hiç özel değildi, yalnız hedefi
-      hesaplayan kural iki seçenekliydi.
-      `animasyon_sec3d(i, klip)` / `anim_set3d` klibi oyunun seçmesini
-      sağlıyor, `anim_auto3d` hızdan türeyen locomotion'a döndürüyor,
-      `anim_now3d` görünen klibi veriyor.
-      Makinenin üç dalı ayrı ayrı ölçülüyor: aynı hedef geçişi SIFIRLAMAZ
-      (sıfırlasaydı ağırlık hiç ilerlemez, "harmanlama hiç çalışmıyor" gibi
-      görünürdü), yarıda GERİ dönüş geçişi ters çevirir (w = 1-w) sıfırdan
-      başlatmaz, üçüncü klibe geçiş BASKIN pozdan başlar.
-      Dört bozma denendi, dördü de yakalandı.
-
----
-
-## 2 — Görsel
-
-- [x] **Arazi katman boyama geldi.** ✅ 2026-08-13 — yükseklik çim→toprak→kar,
-      eğim kaya. Renk mesh'in TEPE NOKTALARINA yazılıyor (arazi sıradan bir
-      model olarak kalıyor). Işık shader'ında `texelColor *= fragColor`
-      gerekti: stok raylib ışık shader'ı tepe rengini fragment'a taşıyıp
-      kullanmıyordu. `arazi_dogal3d(tepe)` tek satırlık palet,
-      `arazi_katmani3d(x,z)` oyun mantığına keskin cevap. Detay: CHANGELOG.
-
-- [x] **Gündüz-gece döngüsü geldi.** ✅ 2026-08-13 — `gunduz_gece3d(saniye)`,
-      `saati_ayarla3d`, `saati_dondur3d`, `gunun_saati3d`, `gece_mi3d`.
-      Gökyüzü + güneş rengi/yönü + ortam ışığı + sis rengi birlikte değişiyor;
-      gölgeler bedava dönüyor (gölge haritası güneşin yönünden türüyor).
-      Tamamen Tulpar tarafında — tek satır C eklenmedi. Detay: CHANGELOG.
-
-- [x] **Su yüzeyi geldi.** ✅ 2026-08-14 — `su3d(y)` dünya çapında yatay düzlem,
-      `su_altinda3d(id)` sorgusu, yüzme fiziği (azalmış yerçekimi + sürtünme +
-      `zipla3` = yüzme vuruşu, zemin gerektirmez). Su EN SONDA çiziliyor: opak
-      cisimlerden önce çizilirse derinlik tamponu altındaki her şeyi eler ve su
-      düz bir levhaya döner. Kaldırma kuvveti (yüzdürme) bilerek modellenmedi.
-      Detay: CHANGELOG.
-
-- [x] **Suda kaldırma kuvveti geldi.** ✅ 2026-08-24 — `yuz_davranis3d(id,
-      guc, derinlik)`. Dünya ayarı değil DAVRANIŞ (yüzmek cismin özelliği),
-      yani serileşiyor ve editörden eklenebiliyor. Detay: CHANGELOG.
-
-- [x] **Prosedürel bulutlar geldi.** ✅ 2026-08-24 — `bulut3d(kapsama)`.
-      Yıldızlarla aynı çözüm (gökyüzü shader'ı), gündüz-gece ile sönüyor,
-      `scene3d_terrain` örneğinde açık. Detay: CHANGELOG.
-
-- [x] **Parçacıklarda dönme ve doku atlası geldi.** ✅ 2026-08-25 —
-      `tm3_billboard_pro` (döndürülebilir + atlas kareli billboard) ve
-      `tm3_atlas_grid`. Izgara ÇİZİMİN değil DOKUNUN özelliği: her karede
-      söylenseydi 12 argümanlık bir builtin gerekirdi (tavan 8).
-      Parçacıklar `parcacik_doku3d(doku, sutun, satir)` ile flipbook oynatıyor
-      (ömür ilerledikçe kare ilerliyor, son karede KALIYOR — sarsaydı patlama
-      ölürken yeniden başlardı) ve `parcacik_donme3d(derece_sn)` ile dönüyor.
-      **Dönme varsayılan KAPALI**: dokusuz parçacık dolu bir karedir, dönünce
-      silueti de döner — varsayılanı açmak yayınlanmış oyunların görünüşünü
-      haber vermeden değiştirirdi. Regresyon testi bunu koruyor.
-      Örnek: `scene3d_karakter.tpr` (zıplayınca toz pufu; `smoke.png` 4×4
-      atlası bu depoda üretildi).
+Bu üç bölüm eski tame/arcade/scene3d hattının ve TameEngine editörünün işleriydi
+(hepsi bitmişti). Hat depodan kaldırıldı; oyun motoru tulpar-engine deposunda.
+Geçmiş: `git log -- TODO.md`, karar: `docs/mindmap/Decisions.md`.
 
 ---
 
@@ -282,10 +81,17 @@ boşluklar; backlog'da yoklardı.
       zamanında çöp üretiyordu (ölçüldü: 140276196302865). Artık hata.
       Fixture'lar: typeinfer fail/07, fail/08, pass/07.
 
-- [x] **typeinfer fixture'ları artık MESAJI da denetliyor.** ✅ 2026-08-25 —
+- [x] **typeinfer fixture'ları artık MESAJI da denetliyor.** ✅ 2026-08-25
+      (o gün 19 fail fikstürünün 11'inde; 2026-09-27'den beri 19/19 ve
+      `run.sh` EXPECT'siz fikstürü reddediyor — #357) —
       `// EXPECT: <parça>` satırları. Yalnız çıkış koduna bakmak yetmiyordu:
       fonksiyon referansı tanısını kasten bozan iki deneme, YANLIŞ ama yine de
       sıfırdan farklı çıkış veren bir hata sayesinde fixture'lardan kaçtı.
+      ⚠ Kapsam 2026-09-27'ye kadar 11/19'du: 01-05 ve 11-13 EXPECT'siz, yani
+      yanlış sebeple reddedilse de yeşildi. Şimdi 19/19 ve `run.sh`
+      EXPECT'siz fail fikstürünü KENDİSİ kırmızı sayıyor. Yan bulgu: CRLF'li
+      fikstürde beklenen metin sonda CR taşıyor ve hiç eşleşmiyordu — `run.sh`
+      artık CR'yi atıyor.
 
 - [x] **Argüman sınırında `bool`→`int` geldi.** ✅ 2026-08-25 — çağrılan
       tarafın parametre önsözü artık bildirimle AYNI yardımcıyı çağırıyor
@@ -371,13 +177,16 @@ boşluklar; backlog'da yoklardı.
       `aot_tm_is_web_ptr`, `aot_tm3_anim_blend_ptr`,
       `aot_tm3_billboard_pro_ptr`, `aot_tm_sound_pan_ptr`) HİÇBİRİ yok.
 
-      Tazelemek NDK istiyor ve bu makinede NDK YOK: `~/Android/android-ndk-*`,
-      `ndk-build`, `sdkmanager` — üçü de arandı, hiçbiri bulunamadı,
-      `TULPAR_ANDROID_NDK` boş. Yani bu, yapılmamış bir iş değil, bu makinede
-      yapılamayan bir iş; artık her `build.sh suites` koşumunda tazeleme
-      komutuyla birlikte bildiriliyor. Dosyalar gitignore'lu derleme çıktısı
-      olduğu için silinmedi — kullanıcının başka bir makineden senkronlaması
-      mümkün.
+      ~~Tazelemek NDK istiyor ve bu makinede NDK YOK~~ — BAYATTI: makinede
+      `~/Android/Sdk/ndk/` altında iki NDK var (27.1, 30.0) ve betik onları
+      2026-09 başından beri buluyor. ✅ 2026-09-27: arşivler (web 22 sn,
+      android ~90 sn) yeniden üretildi, `dist_archive_audit.py` rc=0 — önceki
+      hâlde codegen'in çağırdığı 6 çekirdek sembol (aot_persist_escape,
+      aot_sarr_new, ...) YOKTU, yani her web/android derlemesi link'te
+      ölüyordu. Kalıcı çözüm: CI'nın Linux işi artık iki arşivi de kaynaktan
+      üretiyor ve denetimi `TULPAR_DIST_ZORUNLU=1` ile koşuyor (eksik sembol
+      android'de de HATA, arşivin hiç bulunmaması da HATA); Android derleme
+      dumanı da orada gerçek NDK linki yapıyor.
 
 - [x] **`lib/test.tpr` artık BÜTÜN hataları gösteriyor.** ✅ 2026-08-24 —
       mesaj eziliyordu, yani ilk kırılan iddia (asıl sebebi söyleyen o)
@@ -422,9 +231,11 @@ boşluklar; backlog'da yoklardı.
       düzeltildi ve "Tarayıcıda" bölümü yazıldı.
       Belgelerdeki **197 API adının hepsi motora karşı doğrulandı** — uydurma
       ad yok. Site derleniyor (72 sayfa).
-      Yerel dalda commit edildi (`f955252`); **push YAPILMADI**.
+      Yerel dalda commit edildi (`f955252`); o gün **push YAPILMADI** —
+      2026-09-11'de tulpar-lang-web PR #18 ile birleşti ve yayında.
 
-- [ ] **`tulpar-lang-web` dal birleştirme kararı KULLANICININ.** Yerel dal
+- [x] **`tulpar-lang-web` dal birleştirme kararı** — KAPANDI: PR #18
+      (2026-09-11) birleşti, `games/*` master'da. Aşağısı o günün notu. Yerel dal
       `docs/debugger-and-tls`, `origin/master`'ın atası değil ve ikisi
       AYRIŞIK içerik taşıyor: master'da `games/{arcade,tame,build,quickstart}`
       var, bu dalda yok; bu dalda `games/{overview,scene3d,editor}` var,
@@ -442,6 +253,9 @@ boşluklar; backlog'da yoklardı.
       — koşucu yalnız `examples/*.tpr` üzerinde geziyordu, yani ikizler
       kaynaktan ayrışsa (yeniden adlandırılmış API, kaldırılmış builtin)
       kimse görmezdi. Artık hepsi compile-only olarak koşuyor.
+      **Güncelleme 2026-09-28:** YANLIŞ — 2026-09-22'den beri `GRAFIK_DESEN`
+      tame/arcade/scene3d import eden örnekleri atlıyor; `examples/en/`'in
+      30 dosyasının 30'u derlenmiyor.
 
       İkizleri yazarken İngilizce API adlarının bir kısmını yanlış tahmin
       ettim (`zone3d`, `self3`, `title3d`…); gerçekte hepsi VAR ama başka
@@ -449,7 +263,9 @@ boşluklar; backlog'da yoklardı.
       tutulmuş — eksik olan yalnız ikizlerdi.
 
 - [x] **Windows shim'leri: KARAR VERİLDİ, iş yok.** Natif Windows 3.13.0'da
-      bırakıldı; `PLATFORM_WINDOWS` dalları BİLEREK yerinde. Bunu bir görev
+      bırakıldı, 2026-09-21/22'de geri geldi (#340/#341) — shim'ler artık
+      `build-windows` CI işinde derlenip koşuyor, aşağıdaki "bakımsız ve test
+      edilmemiş" o günün durumu. `PLATFORM_WINDOWS` dalları BİLEREK yerinde. Bunu bir görev
       olarak taşımak yanlış — CLAUDE.md kararı zaten kayıtlı: sökmek
       soketler/thread'ler/dl/yollar boyunca büyük ve riskli bir refactor,
       desteklenen platformlarda görünür bir kazancı yok, durmasının maliyeti

@@ -51,7 +51,9 @@ func t_int_yuva() {
     v = v * 2;
     assert_eq_int(v / 4, 2);
     assert_eq_int(toInt(1e300), toInt(-1e300));
-    assert_eq_int(mod(7, 0), 0);
+    int sifir = 0; bool atti = false;
+    try { int m = mod(7, sifir); print(m); } catch (e) { atti = true; }
+    assert(atti, "mod(7, 0) yakalanabilir hata");
     assert_eq_int(mod(7, -1), 0);
     assert_eq_int(abs(-4), 4);
 }
@@ -208,6 +210,23 @@ func t_hatalar() {
     assert(a[2] == 1.0, "digerleri saglam");
 }
 
+// `: int` + yalniz int parametre = native ABI yolu (ayri deyim ureticisi).
+float g_kesir = 1.5;
+func nat_topla(int a, int b): int { return a + b; }
+func nat_yaz(int i): int { g_kesir = i; return 1; }
+func nat_oku(int i): int { int k = g_kesir * i; return k; }
+
+func t_native_abi() {
+    assert_eq_int(nat_topla(5), 5);
+    int e = nat_topla(5) + 1;
+    assert_eq_int(e, 6);
+    g_kesir = 1.5;
+    assert_eq_int(nat_oku(2), 3);
+    nat_yaz(3);
+    assert(g_kesir == 3.0, "native fonksiyondan float global'e yazma");
+    assert(g_kesir / 2 == 1.5, "global float kaldi");
+}
+
 func t_ic_ice() {
     int n = 8;
     float[] a = array_fill(n * n, 0.0);
@@ -236,5 +255,6 @@ test("float dizi", "t_float_dizi");
 test("int depolu dizi", "t_int_depolu");
 test("takma ad", "t_takma_ad");
 test("hatalar", "t_hatalar");
+test("native abi", "t_native_abi");
 test("ic ice dongu", "t_ic_ice");
 test_summary();

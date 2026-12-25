@@ -1,6 +1,8 @@
 #include "lexer.hpp"
 #include "../common/localization.hpp"
+#include "../common/diagnostics.hpp"
 #include <cctype>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,6 +12,31 @@
 // DEGISMEDI, cunku akislari baska bir birim de cekiyor — yine de
 // kullanilmayan bir bagimliligi tasimanin anlami yok.
 #include <unordered_map>
+
+// Sozcukleyici tanisi (oyun geri bildirimi #4, 2026-10-08). Eskiden her hata
+// yalniz `... at line 3, col 12` diyordu — cok dosyali programda HANGI
+// dosyanin 3. satiri oldugu yazmiyordu — ve typeinfer'in sessiz on gecisi
+// (ayni dosyayi AOT'den once sozcukluyor) ikinci bir kopya basiyordu. Dosya
+// adi ve sessizlik ayristiricinin tani baglamindan geliyor
+// (parser_set_diagnostic_context / parser_set_quiet -> diagnostics.hpp);
+// mesajin ilk satiri ayni kaldi (`tests/fmt_audit.py` onu sayiyor).
+static void lexer_report(int line, int col, const char *fmt, ...) {
+    if (tulpar::diag_quiet()) return;
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (tulpar::diag_sink_active()) {
+        size_t n = strlen(buf);
+        while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
+        tulpar::diag_sink_push(line, col, 1, "error", buf, nullptr);
+        return;
+    }
+    fputs(buf, stderr);
+    const char *f = tulpar::diag_file();
+    if (f && *f) fprintf(stderr, "  --> %s:%d:%d\n", f, line, col);
+}
 
 // ============================================================================
 // Keyword Mapping Table (Turkish-first with English/ASCII aliases)
@@ -88,6 +115,7 @@ static const std::unordered_map<std::string, TulparTokenType>& get_keyword_map()
         // Functions - Turkish (primary)
         {"fonksiyon", TOKEN_FUNC},
         {"tip", TOKEN_TYPE_KW},
+        {"sayım", TOKEN_ENUM},
         {"değişken", TOKEN_VAR},
         {"taşı", TOKEN_MOVE},
         
@@ -99,14 +127,22 @@ static const std::unordered_map<std::string, TulparTokenType>& get_keyword_map()
         // codegen). This keeps the surface ergonomic without forking the
         // declaration semantics.
         {"struct", TOKEN_TYPE_KW},
+        // `enum Ekran { MENU, OYUN }` — adlandirilmis tamsayi sabitleri
+        // (P0.2, 2026-09-21). Nitelikli erisim `Ekran.MENU` AYRISTIRICIDA
+        // IntLiteral'e katlanir; codegen ve typeinfer bu anahtar kelimeyi
+        // hic gormez. Ad cakismasi taramasi (yukaridaki `sabit` dersi):
+        // `enum`, `sayim`, `sayım` hicbir .tpr'de tanimlayici degil
+        // (`grep -rnw --include='*.tpr'`, 2026-09-21, iki depo).
+        {"enum", TOKEN_ENUM},
         {"var", TOKEN_VAR},
         // `const x` — DEGERI degil BAGLAMAYI sabitler: `const int n = 5;`
         // sonrasinda `n = 6;` bir AYRISTIRMA HATASIDIR. Derin degismezlik
         // YOK: `const` bir dizinin icerigini dondurmaz.
         //
         // TURKCE TAKMA AD YOK ve bu bir ihmal DEGIL, olcum: `sabit`
-        // denendi ve `tests/engine_bridge.test.tpr` ANINDA dustu — orada
-        // `int sabit = -1;` diye bir DEGISKEN var. Yani `sabit`i anahtar
+        // denendi ve o gunun bir paketi (motor koprusu testi, simdi
+        // tulpar-engine deposunda) ANINDA dustu — orada
+        // `int sabit = -1;` diye bir DEGISKEN vardi. Yani `sabit`i anahtar
         // kelime yapmak calisan bir testi kiriyor. Bu, deponun bilinen
         // tuzagi (`move`/`don` ayni sekilde adlari calmisti); yeni bir
         // anahtar kelime eklerken once `grep -rn --include='*.tpr'`
@@ -120,6 +156,7 @@ static const std::unordered_map<std::string, TulparTokenType>& get_keyword_map()
         // Functions - ASCII Turkish (aliases)
         {"degisken", TOKEN_VAR},
         {"tasi", TOKEN_MOVE},
+        {"sayim", TOKEN_ENUM},
         
         // Legacy Turkish aliases (backward compat)
         {"işlev", TOKEN_FUNC},
@@ -280,7 +317,7 @@ void Lexer::skip_block_comment() {
         }
         
         // Not terminated
-        fprintf(stderr,
+        lexer_report(start_line, start_col,
                 tulpar::i18n::tr_for_en("Lexer Error: Block comment not terminated (started at line %d, col %d)\n"),
                 start_line, start_col);
     }
@@ -308,7 +345,7 @@ static int digit_value_in_base(char c, int base) {
 // sayiyi bitirip ardindan bir TANIMLAYICI okuyordu ve kullanici
 // "Expected ')' after condition" gibi ilgisiz bir mesaj goruyordu.
 // Ozellikle `1u` onemli: GLSL/C'deki isaretsiz sonek ve Tulpar'da isaretsiz
-// tip YOK (motor deposu: docs/FAZ8.md T3) — sessizce `1` saymak yanlis bir zihin
+// tip YOK (tulpar-engine: docs/FAZ8.md T3) — sessizce `1` saymak yanlis bir zihin
 // modeli kurardi, bu yuzden ACIK hata.
 //
 // Yanlis pozitif riski yok: Tulpar'da "sayi hemen ardindan tanimlayici"
@@ -316,7 +353,7 @@ static int digit_value_in_base(char c, int base) {
 // packages/ icinde tek ornek cikmadi; `camera3d`/`sha1` gibi adlar HARFLE
 // basladigi icin bu yola hic girmiyor).
 static Token number_suffix_error(int line, int column) {
-    fprintf(stderr,
+    lexer_report(line, column,
             tulpar::i18n::tr_en(
                 "Sozcukleyici Hatasi: sayidan hemen sonra harf gelemez — "
                 "sayi soneki (`1u`, `2f`) desteklenmiyor (satir %d, sutun %d)\n",
@@ -374,7 +411,7 @@ Token Lexer::read_number() {
             advance();
         }
         if (digits == 0) {
-            fprintf(stderr,
+            lexer_report(start_line, start_column,
                     tulpar::i18n::tr_en(
                         "Sozcukleyici Hatasi: '0%c' onekinden sonra basamak "
                         "yok (satir %d, sutun %d)\n",
@@ -385,7 +422,7 @@ Token Lexer::read_number() {
                          start_line, start_column);
         }
         if (overflow) {
-            fprintf(stderr,
+            lexer_report(start_line, start_column,
                     tulpar::i18n::tr_en(
                         "Sozcukleyici Hatasi: tabanli sayi 64 bite sigmiyor "
                         "(satir %d, sutun %d)\n",
@@ -488,6 +525,34 @@ Token Lexer::read_string() {
                 case '\\': buffer += '\\'; break;
                 case '"': buffer += '"'; break;
                 case 'e': buffer += '\x1b'; break; // ESC — ANSI escape sequences
+                case 'b': buffer += '\b'; break;   // geri silme (0x08) — eskiden duz 'b' okunuyordu
+                case 'f': buffer += '\f'; break;
+                case 'v': buffer += '\v'; break;
+                case 'a': buffer += '\a'; break;
+                case 'u': {
+                    // \uXXXX ya da \u{X..XXXXXX}: kod noktasi -> UTF-8. Gecersizse duz 'u'.
+                    unsigned cp = 0; int cnt = 0;
+                    const bool brace = peek() == '{';
+                    if (brace) advance();
+                    while (cnt < (brace ? 6 : 4)) {
+                        char q = peek();
+                        int d;
+                        if (q >= '0' && q <= '9') d = q - '0';
+                        else if (q >= 'a' && q <= 'f') d = q - 'a' + 10;
+                        else if (q >= 'A' && q <= 'F') d = q - 'A' + 10;
+                        else break;
+                        advance();
+                        cp = cp * 16 + (unsigned)d;
+                        cnt++;
+                    }
+                    if (brace && peek() == '}') advance();
+                    if (cnt == 0 || cp > 0x10FFFF) { buffer += 'u'; break; }
+                    if (cp < 0x80) buffer += (char)cp;
+                    else if (cp < 0x800) { buffer += (char)(0xC0 | (cp >> 6)); buffer += (char)(0x80 | (cp & 0x3F)); }
+                    else if (cp < 0x10000) { buffer += (char)(0xE0 | (cp >> 12)); buffer += (char)(0x80 | ((cp >> 6) & 0x3F)); buffer += (char)(0x80 | (cp & 0x3F)); }
+                    else { buffer += (char)(0xF0 | (cp >> 18)); buffer += (char)(0x80 | ((cp >> 12) & 0x3F)); buffer += (char)(0x80 | ((cp >> 6) & 0x3F)); buffer += (char)(0x80 | (cp & 0x3F)); }
+                    break;
+                }
                 case 'x': case 'X': {
                     // \xHH — up to two hex digits (e.g. "\x1b" == ESC).
                     int val = 0, cnt = 0;
@@ -804,8 +869,11 @@ Token Lexer::next_token() {
             case '&': return Token(TOKEN_BIT_AND, value, start_line, start_column);
             case '^': return Token(TOKEN_BIT_XOR, value, start_line, start_column);
             case '~': return Token(TOKEN_BIT_NOT, value, start_line, start_column);
+            // Fonksiyon niteligi (K038/K041): `@frame func ...`. Yalniz
+            // ayristirici `func` onunde kabul ediyor; baska yerde hata.
+            case '@': return Token(TOKEN_AT, value, start_line, start_column);
             default:
-                fprintf(stderr, tulpar::i18n::tr_for_en("Lexer Error: Unknown character '%c' at line %d, col %d\n"),
+                lexer_report(start_line, start_column, tulpar::i18n::tr_for_en("Lexer Error: Unknown character '%c' at line %d, col %d\n"),
                         ch, start_line, start_column);
                 return Token(TOKEN_ERROR, value, start_line, start_column);
         }

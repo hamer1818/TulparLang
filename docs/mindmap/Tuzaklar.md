@@ -398,6 +398,30 @@ ayrıca yukarıdaki grep'e SIGPIPE attırıp çıktıya "write error: Broken pip
 satırları da ekliyordu. **Düzeltildi:** önce `^\s*FAIL` satırları (awk ile,
 SIGPIPE'sız), genel gürültü yalnız FAIL satırı HİÇ yoksa yedek olarak.
 
+**Altıncı yalan biçimi: `pipefail` + `echo "$out" | grep -q` — eşleşme VARKEN
+kırmızı.** Aynı SIGPIPE, bu sefer kararın kendisinde. `grep -q` eşleşmeyi
+bulunca okumayı bırakıp çıkıyor; `echo` hâlâ yazıyorsa SIGPIPE (141) alıyor ve
+`set -o pipefail` borunun durumunu 141 yapıyor. Sonuç **belirlenimsiz**:
+eşleşme olduğu hâlde koşul yanlış → sahte kırmızı; `! echo | grep -q`
+biçiminde (çıktıda OLMAMASI gereken bir şey) ise sahte **YEŞİL**. Ölçüldü
+(2026-10-05, Linux x86_64, bash 5.3, eşleşme ilk satırda, 200 tekrar): çıktı
+3,9 / 6,4 / 24 KB → 0/200; 39 KB → 1/200; 49 KB → 12/200; 64 KB → 190/200;
+73 KB ve üstü → 200/200. `grep -q … <<<"$out"` ve `[[ $out == *…* ]]` her
+boyutta 0/200. Eşik pipe tamponuna bağlı (Linux 64 KB, macOS 16 KB'tan
+başlıyor) — yani aynı test yerelde yeşil, CI'da ara sıra kırmızı. Yerelde
+2026-10-05'te bir sahte kırmızı görüldü, önceki turlarda CI'da da; `int_golge.sh`
+`cat a b | grep -q` biçimini daha önce tek başına düzeltmişti ama kalıp 19
+dosyada (39 satır) yaşıyordu. Aynı mekanizma `grep -m N` ve `| head` için de
+geçerli (çıkışı erken olan her okuyucu). **Düzeltildi:** 19 dosyada boru
+here-string'e çevrildi (`perf_ipucu.sh`'deki `grep -A1 | grep -q` iki
+aşamaya, `dinamik_bag_denetle.sh`'deki `printf | grep -qxF` `<<<"$(printf …)"`e).
+**Kapı:** `tests/pipefail_grep_kapisi.sh` (`build.sh suites`'in başında):
+`set …o pipefail` içeren her betikte ve iş akışı YAML'lerinde yorum dışı
+`| grep … -q|-m|--quiet` satırını kırmızı yapar; pozitif kontrolü her koşumda
+kasıtlı kalıplı iki örnek dosyayı kırmızı, düzeltilmiş/yorum/pipefail'siz iki
+örneği yeşil görmezse kapının kendisi düşer. Düzeltme öncesi ağaçta kırmızı
+(19 dosya, 39 satır), sonrası temiz.
+
 ## 3. Penceresiz ölçüm boşa çıkıyor
 `text_width()` / `font_width()` **pencere yokken 0 döner** → her yerleşim
 karşılaştırması `0 <= sınır` olur ve **her metin "sığıyor" görünür**.
@@ -549,6 +573,22 @@ Hata aylarca durdu ve ancak TameEngine paketleme adımı macOS'ta **ilk kez bir
 sınamak değildir. Yayınlanan her platformda **en az bir uçtan uca iş** koşmalı
 (bir `tulpar build` + çalıştır yeter).
 
+## 3g. Windows (MSYS2) — üç kabuk tuzağı, üçü de ölçüldü (2026-09-21)
+
+Windows CI geri gelince ilk koşumlar üç ayrı sebepten kırmızı döndü; üçü de kodun değil,
+KABUĞUN davranışıydı ve Linux'ta taklit edilemiyor:
+1. **MSYS2 `OS` değişkenini `MINGW64_NT-*` yapıyor.** `uname -s` / `$OS`'a bakan betikler
+   `Windows_NT` beklerken bunu görüyor; `build.sh` platformu `MINGW*|MSYS*|CYGWIN*` ile
+   tanıyor, yeni betik de öyle tanımalı.
+2. **cmd.exe `.\` öneki ister, `./` değil.** Sürücü üretilen ikiliyi `system()` ile
+   çalıştırdığında (cmd.exe) yol `./prog` ise bulunamaz.
+3. **cmd.exe tek tırnağı alıntılamaz.** POSIX `'yol/dosya.json'` yazımı programa
+   tırnaklarıyla birlikte ulaşıyordu (`sahne bulunamadi: 'examples/...'`). Argümanlar
+   Windows'ta çift tırnak + CRT kuralıyla alıntılanıyor (`src/main.cpp`); kapı
+   `tests/args_gecis.sh`.
+Ders: bir platform uzun süre ölçülmezse, orada ilk kırılan şey çoğu zaman dil değil
+çevre olur (bkz. §3e).
+
 ## 3f. `LLVMConstNamedStruct` tip uyuşmazlığını SESSİZCE `undef` yapıyor
 Bu, bir performans işinden çıktı ama asıl ders C API'sinin kendisiyle ilgili.
 
@@ -628,16 +668,19 @@ koşar. Görsel/oynanış testini **kullanıcı yapar**.
   "kaç bölüm oynanabilir" aynı şey değil.
 
 ## 6. Dil ve codegen tuzakları
-- **Yerel değişken GLOBAL'i gölgeliyor** (açık codegen hatası) → probe/test
-  yazarken benzersiz ad kullan.
+- ~~**Yerel değişken GLOBAL'i gölgeliyor** (açık codegen hatası)~~ — DÜZELDİ
+  (2026-08-06); nöbetçi `tests/global_shadow.test.tpr` (yeniden ölçüldü
+  2026-09-28: `int g=5; func h(){ int g=1; return g; }` → h()=1, g=5).
 - **Aynı adlı iki fonksiyon**: derleyici uyarmıyor, biri sessizce ölüyor.
   `bolum_git3d` iki kez tanımlıydı; sonra `_ed_capture3` (0 argümanlı eski
   hâli + yeni 1 argümanlı) aynı tuzağa düştü — belirtisi "düzeltmem hiç
   çalışmıyor" oldu. Koruma çalışıyor: `t_no_duplicate_function_names`
   kaynağı okuyup ADI VEREREK kırmızıya dönüyor. **Yeni yardımcıya ad
   verirken önce `grep "func <ad>("`.**
-- **`%` yok** → `mod()`/`fmod()`. **`/` bir operand float ise float bölme.**
-- **Çoklu dönüş yok** → sonuç global ile döner (`_dk_rect3`, `_ed_ray3`).
+- ~~`%` yok~~ — VAR (`7 % 3` → 1); `mod()`/`fmod()` da duruyor. **`/` bir operand
+  float ise float bölme.**
+- ~~Çoklu dönüş yok~~ — VAR (P0.1, 2026-09-21: `func f(): (int, int)`, `a, b = f()`);
+  eski kodda sonucun global ile döndüğü yerler (`_dk_rect3`, `_ed_ray3`) o günden kalma.
 - Ayrılmış kelimeler: `len`, `tip`, `icinde`, `don`, `dene`, `move`, `metin`,
   `tekrar` — yerel değişken adı olarak kullanma.
 - `toString(30.0)` bir ara `"3e+01"` veriyordu (düzeltildi) — üretilen Tulpar
@@ -659,17 +702,19 @@ derlemesi `undefined symbol` ile ölüyor — ama masaüstü build'i, süitler v
   tazelenebilir), Android'de UYARI (NDK vendored değil — düzeltilemeyen bir
   kırmızı, kırmızıyı görmezden gelmeyi öğretir).
 - **Yeni binding eklerken:** beş noktayı bağladıktan sonra
-  `wasm/build_tame_web.sh` (ve NDK varsa `android/build_tame_android.sh`)
-  çalıştır, yoksa o hedefi kırmış olursun.
+  `wasm/build_runtime_web.sh` (ve NDK varsa `android/build_runtime_android.sh`;
+  2026-11-30'a kadar adları `build_tame_*` idi) çalıştır, yoksa o hedefi kırmış olursun.
 
 **Derleme YOLU da denetlenmiyordu.** Arşiv sembolleri tamam olsa bile
 manifest yazımı / PIC reloc / link bayrakları / NDK bulma kırık olabilir.
 Android hedefi "Temmuz'da emülatörde doğrulandı" diye duruyordu ve o günden
 bugüne İKİ ayrı kırık sessizce birikti — masaüstü build'i, 59 süit ve tüm
 örnekler bu süre boyunca yeşildi, çünkü hiçbiri o hedefi derlemiyordu.
-`build.sh suites` artık NDK varsa bir scene3d oyununu Android'e derleyip iki
-ABI + manifest üretildiğini denetliyor (~36 sn; scene3d seçildi çünkü tame'i
-de içeriyor, tek derleme iki arşivi birden sınıyor). NDK yoksa atlanıyor.
+`build.sh suites` artık NDK varsa bir programı Android'e derleyip iki
+ABI + manifest üretildiğini denetliyor. 2026-11-30'a kadar bu bir scene3d
+oyunuydu (tame arşivini de sınasın diye); tame hattı kalkınca düz bir `print`
+programı oldu — runtime arşivini ve NativeActivity kabuğunu
+(`libtulpar_android_kabuk.a`) birlikte sınıyor. NDK yoksa atlanıyor.
 `TULPAR_NO_ANDROID_SMOKE=1` kapatır.
 
 **Yan tuzak: paket kimliği herkeste AYNIYDI.** `tulpar.toml` yazmayan her
@@ -683,7 +728,7 @@ güncellenmez, yanına ikinci kopya kurulur.
 
 **Yan tuzak: NDK araması İKİ yerde yazılıydı** — sürücüde
 (`aot_pipeline.cpp`, derlemeyi yapan) ve betikte
-(`build_tame_android.sh`, arşivleri üreten). İkisi de yalnız
+(bugünkü `build_runtime_android.sh`, arşivleri üreten). İkisi de yalnız
 `~/Android/android-ndk-*`'a bakıyordu; Android Studio ise NDK'yı SDK'nın
 içine (`~/Android/Sdk/ndk/<sürüm>`) kuruyor. Sonuç: makinede çalışır bir NDK
 dururken ikisi de "NDK bulunamadı" diyordu ve Android hedefi kullanılamıyordu.
@@ -1107,7 +1152,13 @@ değil, o fonksiyonun dar ve tek olmasında. Bir gün "indeks varsa yeter"
 diye gevşetilirse hiçbir test kırmayacak — bunu bilerek kabul ediyoruz.
 
 **Gelecek iş:** `tulpar build --sanitize` (üretilen IR'a ASan geçişi)
-bu sınıfı kapatırdı. Şu an yok.
+bu sınıfı kapatırdı. ~~Şu an yok.~~ **Geldi (2026-09-27, K166):**
+`tulpar build --sanitize=address` optimizasyondan SONRA her fonksiyona
+`sanitize_address` koyup LLVM `asan` geçişini koşturuyor ve
+`-fsanitize=address` ile linkliyor; sızıntı denetimi varsayılan kapalı
+(arena + ölümsüz kalıcılar LSan'a sızıntı görünür, `ASAN_OPTIONS=detect_leaks=1`
+açar). Kapı: `tests/sanitize_smoke.sh`. Runtime arşivi hâlâ
+enstrümante DEĞİL (onun için `tests/run_asan.sh`).
 
 ## 6p. Koşmayan kod, taşınabilirlik hatalarını SAKLAR
 
@@ -1283,8 +1334,14 @@ Sonuç: 13 → 6 paylaşımlı nesne, boş program 1,15 → 0,76 ms, fib
 5,08 → 4,54. İkili boyutu değişmedi.
 
 **Kural:** çalışma zamanına dışarıdan bir kütüphaneye dokunan kod
-eklerken onu ayrı bir TU'ya koy. Aynı sorun SQLite için hâlâ duruyor —
-her ikili 636 KB SQLite taşıyor (boyut; hız değil, statik).
+eklerken onu ayrı bir TU'ya koy. ~~Aynı sorun SQLite için hâlâ duruyor~~ —
+**SQLite de ayrıldı (K214, 2026-09-27):** `src/vm/runtime_db.cpp`. Beklenen
+"636 KB" değil **1,57 MB** çıktı: `print(1)` ikilisi 3 005 736 → 1 437 680
+bayt (text 2,66 → 1,19 MB; ikilideki 293 `sqlite3_*` sembolü 0'a indi).
+SQLite'ın kendi sembolleri 653 KB'tı; geri kalanı onun çektiği libc/libm
+ve statik bağımlılıklar. Açılış değişmedi (0,251 → 0,243 ms, 400 tur).
+Geri dönüşü `tests/source_gates.py` "sqlite ayri birimde" kapısı yakalıyor:
+`runtime_bindings.cpp`'de `sqlite3_*`/`sqlite3 *`/`sqlite3.h` kırmızı.
 
 ### `-static-libstdc++` önce BIRAKILDI, sonra ALINDI — okuma sırası önemli
 İlk ölçüm şunu dedi: açılıştan 0,26 ms kazandırıyor ama ikili 2,1 → 3,8 MB
@@ -1514,16 +1571,24 @@ geçtiği KAPSAMI** de sürmek gerekiyor. Bir dilde aynı ifade, bulunduğu
 kapsama göre başka kod üretir.
 
 ## 7. Derleme / gömülü lib
-- `lib/*.tpr` **derleme zamanında gömülüyor** → değişikliği görmek için
-  `cmake -S . -B build-linux` **RECONFIGURE** şart; yalnız `--build` yetmez.
+- `lib/*.tpr` **yapılandırma zamanında gömülüyor**. 2026-09-27'ye kadar
+  `cmake --build` bu dosyaları izlemiyordu: derleme "başarılı" bitiyor, ikili
+  ESKİ stdlib'i taşıyor, düzeltme "işe yaramamış" görünüyordu (reconfigure
+  şarttı). Artık her gömülü dosya `CMAKE_CONFIGURE_DEPENDS`'te — `--build`
+  yeter. Kapı `tests/gomulu_stdlib_tazelik.py` bunu `suites`'in İLK adımında
+  iki ayakla ölçüyor (derleme sistemi bağımlılığı + ikilide içerik), yani
+  bayat bir `./tulpar` ile paket koşmuyor. Ders: "derleme yeşil" ile "ikili bu
+  kaynağı taşıyor" ayrı iddialar; ikincisini ölçen yoksa birincisi yalan
+  söyleyebilir.
 - Kökteki bayat `.a` arşivleri taze derlemeyi gölgeler.
 - Koşumları paralel çalıştırma: hepsi CWD'ye `a.out` yazar.
 - `./build.sh test` + `suites` aynı anda ~18 GB RAM'e çıkabiliyor → OOM ile
   öldürülebilir; adımları AYRI komutlarda çalıştır.
 
-## 8. Sessiz veri kaybı — [[Editor]]'de tam liste
+## 8. Sessiz veri kaybı — eski TameEngine editöründen
 Belirti hep aynı: hata yok, ekranda bir şey görünmüyor, dosya sessizce
-yanlış. Dokuz ayrı örneği [[Editor]]'de tabloda. Ortak kök: **bir işlemin
+yanlış. Dokuz ayrı örneği eski Editor notundaki tabloda (editör ve not
+2026-11-30'da kaldırıldı; `git log -- docs/mindmap/Editor.md`). Ortak kök: **bir işlemin
 neyi koruyup neyi atacağı belirsiz bırakılmış.**
 
 **Alt sınıf: PARALEL DİZİ alan listesi İKİ yerde.** Bölgeyi silmek her
@@ -1582,10 +1647,11 @@ dil tamamen kullanılamaz haldeydi.
 
 **Neden geç fark edildi.** Yerel geliştirme Linux; suites, örnekler ve
 typeinfer'in üçü de Linux'ta koşuyor ve **hepsi yeşildi**. CI'da macOS işi
-var ama testleri koşmuyor (bkz. CLAUDE.md) — tek işlevsel adımı
-`AOT end-to-end smoke`. Hatayı yakalayan tek şey o adım oldu (PR #310).
-Yani **macOS'un tüm güvencesi tek bir smoke adımı**; onu zayıflatmak, bu
-sınıf hataların doğrudan main'e girmesi demek.
+var ama o gün testleri koşmuyordu — tek işlevsel adımı
+`AOT end-to-end smoke` idi. Hatayı yakalayan tek şey o adım oldu (PR #310).
+O gün **macOS'un tüm güvencesi tek bir smoke adımıydı**; onu zayıflatmak, bu
+sınıf hataların doğrudan main'e girmesi demekti. *(Güncel: macOS işi artık
+`build.sh suites`'i de koşuyor — "Language suites (arm64)", bkz. §6p.)*.
 
 **Kural.** Yeni bir bağlantı bayrağı eklerken önce şunu sor: *bu GNU'ya mı
 özgü?* Öyleyse `#elif PLATFORM_LINUX` dalına koy. Taşıyıcı `#else` dalı
@@ -1770,6 +1836,228 @@ tüketMESİ gereken bir kontrol şekli.
 
 İlgili: [[Testing]] · FINDINGS R11.
 
+## 7e. Modülde bildirilen tip ana programdakiyle AYNI yoldan geçmiyordu
+
+`struct` yalnız **ana programda** kayda giriyordu (`register_struct_type`,
+Pass 0.0). `import` edilen modülün `struct`ı hiçbir geçide girmiyordu; hata
+vermedi, **sessizce kutulu yola** düştü. Ölçülen (RTX 5080 / Ryzen 9800X3D,
+2026-09-25): kitaplıktaki `func v3(...): Vec3` her çağrıda serbest
+bırakılmayan bir VM_OBJECT döndürüyordu — 10M tur **~1000 ms / 4,58 GiB
+VmHWM**, aynı struct ana programda **38 ms / 2,5 MiB**. Motor kitaplığı
+(`engine.tpr`) yorumunda "Vec3 kutusuz" diyordu; değildi. Modülde `D[] ds`
+ise hiç derlenmiyordu. Belirti "yavaş" ve "bellek büyüyor"du, hata değil.
+
+**Kural:** ana program için yazılmış her ön geçit (tip kaydı, global ileri
+bildirimi) import yolunda da var mı, sor. İki kopya vardı ve yalnız ana
+programınki güncelleniyordu (P0.3/P1.1 tipli struct global'i ve struct
+dizisi global'i ana programa eklendi, modüle hiç eklenmedi). Artık tek
+yardımcı (`predeclare_top_level_global`) ikisine de hizmet ediyor; modül
+tipleri ana programın globallerinden ÖNCE kaydediliyor
+(`prescan_import_types`), aynı ad farklı yerleşimle gelirse derleme hatası.
+
+**İkinci ders — düzeltme gizli bir hatayı açığa çıkardı:** tipli struct yerelini
+**genel değer bağlamında** kullanmak (tipsiz parametre, `var`) belleği 16
+baytlık VMValue diye okuyordu — ana programda da (ölçüldü). Kimse görmemişti
+çünkü tipli struct kullanan kod hep tipli parametre yazıyordu. Modül tipleri
+kutusuz olunca `lib/scene3d.tpr`'nin `_bh_is_path3(b)`'si bu yola girdi ve
+654 testlik (CI'dan 2026-09-22'de çıkarılmış) paket çöktü. Paket bu yüzden
+elle, eski ve yeni derleyiciyle koşturuldu; **CI'da olmayan kütüphaneyi
+değiştiren bir derleyici düzeltmesi, o kütüphanenin eski paketini elle koşmadan
+bitmiş sayılmaz.**
+
+Nöbetçi: `tests/struct_import.test.tpr` + `tests/struct_import_hatalari.sh`.
+
+## 7f. Bariyer TEK yolda yazılıydı — aynı global'e yazan öbür yollar onu hiç görmedi
+
+Checkpoint (`arena_save` … `arena_drop`) içinde global'e yazılan değer,
+geri sarma onu serbest bırakmadan önce **kalıcılaştırılmalı**. Derleyici bunu
+düz atamada (`g = v`) satır içi yapıyordu. Aynı global'e yazan **dört yol
+daha** vardı ve hiçbiri bariyerden geçmiyordu (motor sondası, 2026-09-25,
+TulparLang 3eee948):
+
+| yol | belirti (yaz → geri sar → çöpla → oku) |
+|---|---|
+| `g += "COP"` (`AST_COMPOUND_ASSIGN`) | `"COPCOPCOP"` yerine `"0"`; ikinci karede `aot_string_concat_fast` içinde SEGV — dizginin `chars` işaretçisi çöpün baytları (`0x…504f4350` = "COP") |
+| `D[] g; g = [];` (struct dizisi yeniden kurma) | `g[0].x` 0 / -1; ASan: `heap-use-after-free`, serbest bırakan `aot_arena_rewind_to` |
+| `D[] g` global'ine düz atama | `is_global_var` onu **yerel** sayıyordu: Pass 0.1 struct dizisi global'ini küresel kapsama da kaydediyor, fonksiyon "kapsamda bulundu → yerel gölgeliyor" diyordu |
+| üst düzey `str g = "a" + b;` checkpoint içinde | çöp (`"COPCOPCOPCOPCOP-0"`) |
+
+Ve bir runtime deliği: `aot_persist` `OBJ_STRUCT_ARRAY`'i **olduğu gibi**
+döndürüyordu, oysa `aot_sarr_new` başlığı bölgeye kaydediyor. Yani barrier
+çalışsa bile (`push(kalici, yerel_dizi)` → `wb_persist_escape` →
+`aot_persist`) "kalıcı" kopya aynı ölü tutamaçtı.
+
+**Neden kimse görmedi:** `tests/autopersist.test.tpr` yazdıktan sonra
+arenayı **çöplemeden** okuyordu. Serbest bırakılan bellek henüz ezilmemişse
+sarkan işaretçi doğru veriyi okur — test yeşil, hiçbir şey ölçmüyor (1.
+sınıf). Yeni kalıp: yaz → geri sar → **arena + malloc parçalarını yeniden
+kullandıracak kadar ayır** → oku.
+
+**Kural:** bir değişmezi (burada "global'e giden değer kalıcıdır") bir
+çağrı sitesine satır içi yazma. Aynı hedefe yazan her yolu say
+(`AST_ASSIGNMENT`, `AST_COMPOUND_ASSIGN`, `++/--`, eleman yazması, üst düzey
+`VAR_DECL`, struct dizisi yeniden kurma) ve hepsini tek yardımcıdan geçir.
+Artık `emit_global_store_barrier` o yardımcı; `build.sh suites`'in
+`ap.isobj` IR bekçisi de onu ölçüyor.
+
+**Kalıcılaştırma kuralı (bilinçli, iki giriş):**
+- `aot_persist_global` (düz/bileşik atama): dizgi ve struct dizisi **yalnız
+  geçiciyse** kopyalanır; dizi/json **her zaman** derin kopya (tarihsel anlam:
+  `g = h; push(h, 1)` g'yi değiştirmez — yerellerde değiştirir; bu tutarsızlık
+  bilinçli olarak korunuyor, değişecekse karar olarak).
+- `aot_persist_escape` (üst düzey bildirim): yalnız geçiciyse kopya;
+  bildirim eskiden de paylaşıyordu (`json b = a;`).
+
+**Sızıntı — neden eski değer serbest bırakılamıyor (LEAK 3):** AOT yolu
+okumada/saklamada referans saymıyor (`arc_release` hiç çağrılmıyor, bkz.
+[[Concurrency]]). Kalıcılaştırılmış eski değere başka canlı referanslar
+kalabiliyor: `str onceki = g;` (yerel), `push(gecmis, g)` (yazma bariyeri
+kalıcı değeri kopyalamaz, **paylaştırır**), `h = g` (struct dizisi tutamacı),
+fonksiyon argümanı/dönüşü. Üzerine yazarken eskisini `free` etmek bunların
+hepsini sarkıtır. Ölçülen (Ryzen 7 9800X3D, Linux 7.2.7, 2026-09-25; 1M
+atama, her biri kendi checkpoint'inde, VmHWM farkı 200k→1M / 800k):
+
+| yük (kare başına) | önce | sonra |
+|---|---:|---:|
+| `g = "menu"` (kalıcı literal) | 79,9 B | **0** |
+| `g = "skor: " + toString(i)` | 80,1 B | 80,1 B (kalan) |
+| `g = {"a": i, "b": "x"}` (json) | 384,1 B | 384,2 B (kalan) |
+| `g = []` + 2 push (`P[]` global'i) | 143,9 B **ve yanlış sonuç** (`len(g)` 0) | 240,1 B (kalan; başlık 96 + 8 kapasiteli veri 144) |
+| kare-yerel `P[] y = []` + 2 push | 144,1 B | **0** (`region_free_one` artık `data`'yı da bırakıyor) |
+
+Kalan sızıntıdan kaçınmanın yolu oyun kodunda: kare başına yeniden atamak
+yerine init'te bir kez kurup yerinde güncellemek (alan yazması, `d[i].x = …`).
+
+**Kapanış — KAPANDI (K129, 2026-09-27):** `aot_persist` `OBJ_CLOSURE`'u
+olduğu gibi döndürüyordu. Başlık kalıcı malloc ama `env` dizisi checkpoint
+içinde kurulduysa bölgede: kare içinde global'e konan lambda geri sarmadan
+sonra yakaladığı değeri kaybediyordu (ölçüldü: `"yakalandi-71"` yerine
+`"<object>"`; çöple doldurulunca "Dizi indeksi sınır dışında"). Çözüm
+**kopya değil, yerinde kalıcılaştırma**: ortam bölge kümesinden çıkarılıyor
+(geri sarma döngüsü `g_region_set.erase`'in dönüşüne bakıp onu atlıyor),
+geçici yuva değerleri kalıcılaşıyor, üst ortam zinciri (yuva 0) yürünüyor.
+Paylaşılan yakalama korunuyor (aynı çerçevenin kapanışları ve çerçevenin
+kendisi aynı diziye bakmaya devam ediyor) ve döngü ziyaret kümesi
+istemeden kırılıyor (ortam kümeden işlenmeden ÖNCE çıkıyor; ikinci ziyarette
+`erase` 0). Kalıcı kaba konan kapanış için bariyer de değişti: bir DEĞER
+olarak kapanış, ortamı geçiciyse geçicidir (`value_is_transient`).
+
+Aynı turun yan dersi: bu kolu önce `obj_is_transient`'in içine koydum. O
+fonksiyon her push/set'in KAP denetimi; GCC onu satır içi açmayı bıraktı ve
+geçici diziye push 5.2 → 7.5 ns, kare ölçüsü 182 → 285 ns oldu. Değer
+denetimi ayrı fonksiyonda (yalnız kalıcı kaba yazarken koşuyor), kap denetimi
+eskisi gibi — ölçü tabana döndü. **Sıcak yardımcıya "küçük bir kol" eklemek
+satır içi açma kararını değiştirebilir: önce/sonra ölçmeden birleştirme.**
+
+Ayrı ve AÇIK: lambda içinden yakalanan bir kapanışı ÇAĞIRMAK (`u = (k) =>
+t(k)`, `t` yakalanmış) checkpoint olmadan da "Hatalı parametre sayısı.
+Beklenen: <çöp>" fırlatıyor (2026-09-27; codegen, `tests/` kapsamıyor).
+
+**Tasarım gereği güvensiz:** kareler arasında yaşayan YEREL değişken (ör.
+kare döngüsünün dışındaki bir `str son = …` ya da döngü taşıyan yerel)
+bariyer görmez — yereller kalıcılaştırılmıyor. Kareyi aşacak değer global'e
+ya da kalıcı bir kaba konmalı.
+
+Nöbetçi: `tests/arena_kalicilik.test.tpr` (11 HATA + 4 NÖBET; düzeltmeden
+önceki derleyiciyle 11 HATA'nın 11'i kırmızı; K129 ile +6 kapanış HATA'sı, eski runtime'la 6'sı da kırmızı).
+
+## 7g. `call()` tümü-int fonksiyonu yanlış ABI ile çağırır — sessizce `null`
+
+Tümü-int imzalı `func f(int x): int` yerel (i64) ABI'li hızlı yola giriyor:
+kutulu `t_f` **üretilmiyor**, dışa açılan sembol çıplak `f` (ölçüldü 2026-09-25,
+`nm`: `T tipli`, `T t_tipli2` …). `call("f", 7)` önce önbelleğe (kayıtlı değil),
+sonra `dlsym("t_f")`'ye (yok), en son `dlsym("f")`'ye bakıyor ve **o bulunuyor**:
+`i64 f(i64)` bir `void(VMValue*, VMValue*)` gibi çağrılıyor. Sonuç yuvası hiç
+yazılmıyor, dönüş `null`; tanı yok, çıkış kodu 0:
+
+```tulpar
+func tipli(int x): int { return x * 3; }
+print(tipli(7));          // 21
+print(call("tipli", 7));  // null  — sessiz
+```
+
+`func f(int x)` (dönüş tipsiz) kutulu kalıyor ve `call()` ile doğru çalışıyor.
+**Durum: açık** (düzeltilmedi). `aot_func_lookup` (gömen için C yüzü) bu yüzden
+çıplak ada hiç düşmüyor — `tests/fonksiyon_arama.sh` çıplak sembolün var
+olduğunu ve aramanın onu DÖNDÜRMEDİĞİNİ birlikte ölçüyor. Kalıcı çözüm ya
+tümü-int fonksiyona da kutulu sarmalayıcı üretmek ya da `call()`'ın çıplak
+ad yedeğini kaldırmak — ikincisinden önce o yedeğe bilerek dayanan bir
+kullanım var mı ölçülmeli (bu turda bakılmadı).
+
+## 7h. Windows'ta fiber içinde İLK dokunulan yıkıcılı `thread_local` — çökme başka yerde görünür
+
+Async hata izi (K156, 2026-09-28) red kökenlerini `thread_local
+std::vector<ObjPromise*>`'de tutuyordu. İlk `push_back` bir coroutine'in —
+Windows'ta bir **fiber**'ın — `catch` yolunda oluyordu. Linux (ucontext / el
+yazımı geçiş) ve macOS yeşil; Windows CI'da async paketi **3 koşumda 3 kez**
+çöktü, her seferinde FARKLI yerde (bir koşumda `unutulan.tpr`, ötekilerde
+"reject re-raises on await"). Yerleştirilen VEH izi (vectored exception
+handler: kod, adres, son işaretçi, geri izleme): `c0000005` okuma yığının
+TABANININ ötesinde + `c00000fd` yığın taşması, `longjmp`'ın SEH geri
+sarımında (ntdll); `g_current` ana yığındayken dolu — yani durum bozuk.
+
+Kaplar `thread_local` **işaretçinin** arkasına (yığında, trivially
+destructible) alınınca Windows yeşil (iki bağımsız koşum). Mekanizma
+**çıkarım, ölçülmedi**: MinGW'de yıkıcılı bir `thread_local`'ın yıkıcı kaydı
+ilk erişimin olduğu fiber'a bağlanıyor ve `DeleteFiber`'da koşuyor — kap,
+thread hâlâ kullanırken yıkılıyor, sonraki yazma serbest belleğe gidiyor.
+
+**Neden sinsi:** hata ilk erişimde değil, fiber silindikten SONRA ve alakasız
+bir yolda (longjmp geri sarımı) patlıyor; bisect'te (#389/#390 taslakları) K112
+ve K233 dalları temiz, K156 kirliydi — yani kusurlu satır "koken listesine
+push" gibi masum görünüyordu.
+
+**Kural:** `runtime/tulpar_async.cpp`'de coroutine içinden dokunulabilen
+yıkıcılı `thread_local` NESNE yok; thread başına durum `SchedState`'te,
+`thread_local SchedState *` arkasında. Coroutine içinde ilk kez dokunulabilecek
+her yeni kap oraya girer. (Tek istisna `StackPool`: yalnız zamanlayıcı
+bağlamında — `resume()` — dokunuluyor ve Windows fiber yolunda hiç derlenmiyor.)
+
+## 7i. `try` gövdesinde değişip fırlatılan YEREL eski değerine döner (setjmp)
+
+**DÜZELTİLDİ 2026-10-01** (bulundu aynı gün, üst düzey main-yereli işinde).
+`try` → `setjmp`, `throw` → `longjmp`. C'deki gibi: `setjmp` ile `longjmp`
+arasında değişen volatile OLMAYAN yerel `longjmp`'tan sonra **belirsiz**;
+pratikte `setjmp` anındaki değer:
+
+```tulpar
+func f(): int {
+    int k = 0;
+    try { k = 5; throw "x"; } catch (e) { }
+    return k;          // 0 döndürüyordu, 5 değil (eski ve yeni derleyici)
+}
+```
+
+Döngüdeki sayaç da aynıydı (`for` içinde `k = k + 1; if (...) throw` → 0).
+**Mekanizma (IR'da görüldü):** `setjmp` bildirimi `returns_twice` taşıyor —
+ama bu yalnız birkaç makine düzeyi geçişi frenliyor. SROA/mem2reg alloca'yı
+yine yazmaca alıyor; `throw`dan önceki saklamanın yolu `unreachable`a çıktığı
+için ölü saklama sayılıp siliniyor, `catch` tarafı `setjmp` anındaki değeri
+görüyor. Fonksiyonun tamamı sabite katlanabiliyor (`f` → `ret 0`).
+
+**Sinsi tarafı:** derleme uyarısı yok, sonuç "makul" bir sayı (başlangıç
+değeri). `catch` içinde YAZILAN yerel doğruydu (longjmp'tan sonra yazılıyor).
+Global'de (bellekte) sorun yoktu — o yüzden #431'in main-yereli terfisi üst
+düzey `try` adlarını global bırakıyordu (kısıt düzeltmeyle kalktı).
+
+**Düzeltme** (`llvm_backend.cpp`, `try_volatile_finalize`): clang'ın C
+programcısından istediği şeyin aynısı, derleyici tarafından. Try gövdesi
+blokları kodlama anında kaydediliyor; modül bitince gövdede YAZILIP gövdenin
+DIŞINDA da kullanılan alloca'ların bütün yükleme/saklamaları `volatile`,
+mem* özleri volatile bayraklı, alloca'yı alan çağrı `noinline` (satır içi
+açılan çağrının saklaması volatile olmazdı — struct sonuç yuvası). Gövdede
+doğup gövdede ölen yerel (try içindeki `for` sayacı) etkilenmiyor.
+Değerlendirilen alternatif — alloca'yı bir kez kaçırmak (adresini bir
+global'e yazmak; bütün çağrılar bariyer olur, çağrısız döngüde yazmaç serbest)
+— ölçüldü ve daha yavaştı (try mikro ölçümleri 207/272 ms yerine 244/311 ms).
+
+**Kapılar:** `tests/try_yerel.test.tpr` (13 anlam testi: iç içe, döngüde
+try, int/float/str/bool/struct/dizi, finally, çağrılan fonksiyonda throw,
+tümü-int imza, öz-yineleme, lambda; eski derleyiciyle 0/13) ve
+`tests/try_yerel.sh` (IR: yalnız gerekli yerel volatile; pozitif kontrol
+`TULPAR_NO_TRY_VOLATILE=1` → hata geri geliyor). `tests/main_yerel.sh` üst
+düzey yolu sınıyor.
+
 ## 6ş. Döngü sınırı `n` mi `len(a)` mı — aynı iş, 3,5 kat fark
 
 40M elemanlık lineer okuma:
@@ -1800,1185 +2088,639 @@ Nöbetçi: `benchmarks/fair/shapes.py` — dört erişim şekli, C tabanıyla,
 çıktı mutabakatlı; "en pahalı şekil oku-yaz" sıralamasını kilitliyor
 (S11 kararının dayanağı).
 
+## 7i. Sıcak döngü bayt bayt aynı, program %2 yavaş — hizalama, kod değil
+
+> **Not:** bu, iki ayrı "7i"nin İKİNCİSİ (ilki yukarıda: `try` gövdesinde
+> değişen yerel, setjmp). Numara değiştirilmedi — commit ve kaynak
+> yorumlarındaki "Tuzaklar 7i" atıfları kırılmasın. Atıfta hangisi
+> kastedildiği başlıktan anlaşılır: "hizalama" ya da "setjmp".
+
+Float dizi PR'ı (2026-10-01) elekte (`sieve`, 5M) tutarlı bir gerileme
+gösterdi: 40 tur dönüşümlü A/B, taban **7,56** → yeni **7,69** ms (en iyi),
+ortanca 7,69 → 7,86. Değişiklik eleğin döngüsüne dokunmuyordu; `objdump` iki
+ikilinin iç ve dış döngüsünü **komut komut aynı** gösterdi, yalnız adresler
+16 bayt kaymıştı (soğuk yazma yolundaki yeni dal). Ayrıştırma:
+
+| ikili | iç döngü adresi (mod 64) | ms (en iyi) |
+|---|---|---|
+| taban | 0x10 | 7,54–7,61 |
+| taban + 2 satır önek | 0x00 | 7,48 |
+| yeni | **0x20** | 7,69–7,76 |
+| yeni + 2 satır önek | **0x20** | 7,65 |
+| yeni + 1 satır önek | 0x30 | 7,57 (taban 7,60) |
+| yeni + farklı önek | 0x10 | 7,53 (taban 7,56) |
+| taban derleyici + YENİ runtime arşivi | 0x10 | 7,58 (taban 7,54) |
+
+Yani "gerileme" iç döngünün 64 baytlık çizgide 0x20'ye düşmesi; aynı derleyici
+kaynağın önüne bir satır eklenince farkı sıfırlıyor, runtime değişikliği
+tek başına etkisiz. **Kural:** %1–3'lük bir farkı "gerileme" diye yazmadan önce
+(1) sıcak döngünün makine kodunu iki ikilide karşılaştır, (2) aynı derleyiciyle
+kaynağa zararsız bir önek koyup hizalamayı kaydır. Kod aynı ve fark hizalamayla
+gelip gidiyorsa ölçülen şey derleyici değil yerleşimdir — ve ters yönde de
+geçerli: hizalama şansıyla gelen %2 "kazanç" da kazanç değildir.
+
+## 7j. `assert_eq_str(dizi, dizi)` hiçbir şey ölçmüyordu — `toString(<dizi>)` hep `<object>`
+
+> **Düzeltildi (2026-10-02).** `toString`, `print` ve `"..." + x`
+> birleştirmesi artık TEK bir biçimleyiciden geçiyor
+> (`runtime_bindings.cpp`, `aot_value_repr`) ve kabın İÇERİĞİNİ yazıyor:
+> dizi `[1, 2.5, "a", true, null]` (kap içindeki dizgi tırnaklı ve kaçışlı,
+> sayı `print(<sayı>)` ile aynı), json nesnesi `{"k": [1, 2]}`, struct
+> dizisi `[P { x: 1, y: 2.5 }]` (`print(<struct>)` biçimi), tuple
+> `(3, 1.5)`, kendini içeren kap `[1, [...]]`. Yani `assert_eq_str(a, b)`
+> iki diziyi artık gerçekten karşılaştırıyor. Kırmızıya dönen eski test
+> çıkmadı: `assert_eq_str`e kap giren çağrılar sayıldı (2026-10-02, bütün
+> paketler, geçici sayaçla) ve yeni testler dışında hepsi `toJson` dizgisiydi
+> — kör karşılaştırmalar (`int_golge`, `float_dizi`) zaten eleman eleman
+> karşılaştırmaya çevrilmişti. Kapılar: `tests/deger_metni.test.tpr` (toString,
+> taban derleyicide 10/10 kırmızı) ve `tests/deger_metni.sh` (print, süreç
+> dışından; taban derleyicide 17 maddenin 15'i kırmızı). Aşağıdaki kural
+> yine geçerli: bir eşitlik yardımcısını bir kez bilerek FARKLI girdiyle
+> kırmızıya çevir.
+>
+> **İkinci tur (2026-10-02): TEK KURAL.** Bir değerin metni, onu nerede
+> görürsen gör, `print(<o değer>)`in metni. Struct ALANI, tuple elemanı,
+> kap elemanı dahil: float en kısa geri dönen gösterim
+> (`aot_format_float`), bool `true/false`, int ondalık. İlk turda struct
+> alanı eski biçimde kalmıştı — float `%g` (6 anlamlı hane), bool `0/1` —
+> ve `print(p)` "y: 0.3" derken `print(p.y)` `0.30000000000000004`
+> basıyordu; struct, tuttuğundan BAŞKA bir sayı gösteriyordu (tekil float'ın
+> 2026-09-05'te düzeltilen hatasının aynısı). Kuralın ayrıntıları:
+> - **f32 alan okunduğu double ile** yazılır: `f32 a = 0.1` →
+>   `0.10000000149011612`. Tulpar'da f32 skaler yok; `q.a` okununca zaten
+>   bu double ve `q.a == 0.1` false. Struct metni "0.1" deseydi program
+>   gördüğünden başka bir şey gösterirdi.
+> - **Üç struct metin yolu tek fonksiyona indi** (`repr_struct_slots`):
+>   `print(p)` (eskiden codegen alan başına `printf` üretiyordu —
+>   `aot_struct_print`), `toString(p)` (`aot_struct_format`), struct dizisi
+>   elemanı. `"..." + p`, `t"{p}"` ve `sb_append(sb, p)` struct'ı
+>   kutulayıp json nesnesi gibi `{"x": 1, ...}` yazıyordu — artık
+>   `toString(p)` metni.
+> - **NaN / sonsuz platformdan bağımsız:** `nan` (işaretsiz), `inf`,
+>   `-inf`. Eskiden `printf`e kalıyordu: x86_64'te çalışma anında `0.0/0.0`
+>   İŞARET BİTLİ NaN üretir (glibc `-nan`), AArch64'te işaretsiz (`nan`),
+>   MSVCRT `-nan(ind)` / `1.#INF` — aynı program Linux'ta `-nan`, macOS'ta
+>   `nan` basıyordu. `-0.0` `-0` kalır (işaret bir bilgi).
+> - **JSON ayrı sözleşme:** `toJson` NaN/sonsuzu `null` yazar (RFC 8259'da
+>   yoklar; JS'nin `JSON.stringify`ı gibi). Eskiden `[-nan,inf]` — geçersiz
+>   JSON. Bool zaten `true/false`, float aynı en kısa gösterim.
+> - **Kutulu struct (dinamik dizideki `[p]`, `str` alanlı struct) de
+>   `P { x: 1 }` yazılır** (2026-10-02, üçüncü tur; ilk iki turda `{"x": 1}`
+>   idi — kutulanınca tip adı taşınmıyordu). Ad, `Obj` başlığının
+>   kullanılmayan dolgu baytında (`Obj::struct_tag`, 1..255 → runtime
+>   tablosu): nesne başına **0 bayt**. Ölçülen alternatif (ObjObject'e
+>   `const char *` alan): 2M kutulu struct'ta RSS 707 → 739 MB (+%4,4;
+>   malloc 48 → 64 B'lik parça), bu yüzden seçilmedi. Etiket yalnız TAZE
+>   nesneye yazılır (kutulama, `S s = {...}`, `S s;`, `return {...}`) —
+>   `S t = j;` paylaşılan json'u yeniden adlandırmaz. JSON (`toJson`) adı
+>   taşımaz. **Tuzak:** o bayt eskiden hiç yazılmıyordu ve arena geri
+>   sarmadan sonra SIFIR DEĞİL — ObjObject kuran her yol onu sıfırlamalı
+>   (kopyalayan taşır). `tests/kutulu_struct_adi.test.tpr` "arena artığı"
+>   testi arenayı 0x01 ile doldurup `fromJson` ile nesne kurduruyor;
+>   `parse_json_object`'teki sıfırlama silinince `{"b": P { c: 2 }}` basıp
+>   kırmızı (ölçüldü).
+> - Hata ayıklayıcı (`tools/gdb/tulpar_printers.py`, DAP) aynı kuralı Python'da
+>   tekrarlıyor (`fmt_float`, `aot_format_float`'ın birebir kopyası): eskiden
+>   `f = 1.0` (program `1`), `null` için `void`, kutusuz `float[]` için bit
+>   deseni int gösteriyordu.
+> Yan bulgu (aynı turda): parser float literalini `std::stod` ile okuyordu;
+> stod ERANGE'de atıyor, yakalayıcı 0.0 yazıyordu — `1e400` ve `5e-324`
+> SIFIR'dı. Artık `strtod` (`inf` / alt normal). Kapılar genişledi:
+> `tests/deger_metni.sh` 37 madde (6d0dc633 derleyicisinde 17'si kırmızı,
+> Linux x86_64'te `-nan` dahil), `tests/deger_metni.test.tpr` 14 test (6'sı
+> kırmızı). Bu turda değişen eski testler: `f32_alan`, `repr_c`,
+> `struct_native`, `deger_metni` (bool alan `0/1` → `true/false`).
+
+`lib/test.tpr`'deki `assert_eq_str` iki tarafı `toString` ile dizgiye çevirip
+karşılaştırıyor. Dizide bu çeviri İÇERİK üretmiyordu: `int[]`, `float[]`,
+`array` ve `json` dizisi için `toString` **`<object>`** döndürüyordu (`print`
+de `<array>` basıyordu; ölçüldü 2026-10-01). Yani iki dizi — içerikleri ne
+olursa olsun — her zaman "eşit"ti.
+
+Nasıl görüldü: int dizi döngü sürümünün testi (`tests/int_golge.test.tpr`)
+matmul'ü bir ikizle `assert_eq_str(c, kc)` ile karşılaştırıyordu. Deopt
+(i32'ye sığmayan yazmada genel sürüme geçiş) **sabote edilmiş** derleyiciyle
+paket YEŞİL kaldı; aynı programın çıktısını süreç dışından karşılaştıran
+`tests/int_golge.sh` ise kırmızıydı. `print(c[80])` ile `print(kc[80])`
+farklı, `toString(c) == toString(kc)` `true`.
+
+Etki: dizi karşılaştırması bu yardımcıyla yapılan her test bir şey ölçmüyor
+— `tests/float_dizi.test.tpr` dahil (matmul, push/remove_at, nbody biçimi,
+takma ad senaryolarının dizi karşılaştırmaları). **Kural:** diziyi eleman
+eleman karşılaştır (`int_golge.test.tpr`'deki `ayni_dizi`); bir eşitlik
+yardımcısı yazınca bir kez bilerek FARKLI iki girdiyle kırmızıya döndüğünü
+gör (Tuzaklar 7a'nın aynısı: testin kendisi yanlışsa güvenle yanlış sonuç).
+
+## 7k. Yakalama analizi yalnız TANIMLAYICIYA bakıyordu — çağrı adı yakalanmadı, kodgen başka fonksiyonun alloca'sını okudu
+
+`func t() { var f = yap(10); var g = (y) => f(y) * 2; print(g(1)); }` →
+SIGSEGV ya da `Hatali parametre sayisi. Beklenen: <çöp>` (ölçüldü
+2026-10-02). `collect_free_variables` (`llvm_backend.cpp`) serbest adları
+yalnız `AST_IDENTIFIER` düğümlerinden topluyordu; `f(y)` ise adı
+`AST_FUNCTION_CALL.name`'de taşıyan bir **çağrı**. `f` yakalanmadı, ama
+çağrı kodgeni `get_local_var("f")` ile yereli aradı — ve lambdanın kapsam
+zinciri dış fonksiyonun kapsamına **uzandığı** için bulduğu şey dış
+fonksiyonun alloca'sıydı. Başka bir LLVM fonksiyonunun yığın yuvası, lambda
+koşarken çoktan çöp.
+
+Üst düzeyde sorun yoktu (`f` gerçek bir global, yakalama gerekmiyor); bu
+yüzden mevcut kapanış testlerinin hepsi yeşildi — hepsi ya tanımlayıcı
+okuyordu ya üst düzeydeydi. **Kural:** ad toplayan bir AST gezgini yazarken
+adın taşındığı **bütün** düğüm türlerini say (`AST_IDENTIFIER`,
+çağrı adı, …); ve kapsam zinciri fonksiyon sınırını aşıyorsa "bulundu"
+"bu fonksiyonda geçerli" demek değil. Kapı:
+`tests/kapanis_cagri_yakalama.test.tpr` (eski derleyicide süreç çöküyor).
+
+## 7l. macOS: çalıştırılmış ikilinin YERİNDE üzerine yazılması — belirlenimsiz `Killed: 9`
+
+macOS CI "Package TameEngine" adımında `./tulpar build` 3 ms içinde `Killed: 9`
+ile düştü; aynı ağaç yeniden koşturulunca yeşil (2026-10-02). Adım
+`cp build/tulpar tulpar` yapıyordu — hedef vardı, çünkü bir önceki adım
+("Language suites") aynı dosyayı koymuş ve **yüzlerce kez çalıştırmıştı**.
+`cp` var olan hedefi `O_TRUNC` ile açar: **aynı inode**, yeni içerik. macOS
+çekirdeği çalıştırılmış bir Mach-O'nun kod imzası durumunu vnode'da önbellekler;
+içerik değişince imza geçersiz sayılır ve bir sonraki `exec` SIGKILL alır
+(Go #42684 ile aynı sınıf — Go'nun linker'ı da bu yüzden geçici ada yazıp
+`rename` eder). Belirlenimsizliğin kaynağı vnode'un önbellekte kalıp
+kalmaması (bellek basıncı): bir koşumda ölür, ötekinde geçer. Linux'ta aynı
+`cp` zararsızdır, o yüzden Linux'ta geliştirip macOS'ta görmek kolay.
+
+**Kural:** çalıştırılmış/çalıştırılabilecek bir ikiliyi kopyalarken hedefi önce
+sil (`rm -f h && cp k h`) ya da geçici ada yazıp `mv` et — ikisi de yeni inode.
+`build.yml`deki her kopya ve `build.sh`in `cp tulpar ../tulpar`ı böyle.
+macOS işindeki "Yerinde kopya olcumu" adımı mekanizmayı `stat -f %i` ile
+kanıtlar (yerinde `cp` inode'u korur, `mv` değiştirir; yeni inode'lu kopya
+kesin koşar) ve yerinde kopyanın koşum sonucunu özete yazar — iddia etmez.
+İlk ölçüm (PR #463, 2026-10-05): yerinde `cp` inode 2972936 → 2972936 (aynı),
+o koşumda sonraki exec rc=0 (öldürülmedi — belirlenimsiz olduğu için beklenen);
+`mv` ile 2972936 → 2972938, rc=0.
+`tulpar update`in `atomic_replace`i zaten `rename` kullanıyor; sorun yalnız
+betiklerdeki elle `cp`lerdeydi.
+
+## 7m. "Sürücü taşınabilir" ≠ "sürücünün ÜRETTİĞİ taşınabilir"
+
+#462 `tulpar-macos-universal`ı Homebrew'suz açılır yaptı ve
+`tools/dinamik_bag_denetle.sh` ile kilitledi. Ama `tulpar build`in link satırı
+`-L/opt/homebrew/opt/openssl@3/lib -lssl -lcrypto` taşıyordu ve ld64 aynı
+dizinde `.dylib`i `.a`ya **tercih eder**: üretilen her kullanıcı ikilisi
+`libssl.3.dylib`e bağlıydı; openssl@3 olmayan Mac'te ise `-L` eklenmiyor ve
+link `ld: library 'ssl' not found` ile düşüyordu. Sürücü kapısı yeşilken
+kullanıcıya görünen ürün bozuktu, çünkü kapı yalnız sürücüye bakıyordu.
+
+**Kural:** bir derleyicinin taşınabilirliğini ölçerken **çıktısını** da ölç —
+derle, linkle, çalıştır, çıktının bağımlılıklarını denetle; bağımlılık
+sağlayıcısı (Homebrew) **görünürken** de ölç, çünkü tuzak orada (dylib
+tercihi). `tests/kullanici_ikili_bag.sh` bunu yapar; pozitif kontrolü geçici
+dizindeki bir kitaplığa bağlanan ikilinin kırmızı görülmesi. Düzeltme: OpenSSL
+statik arşivleri `libtulpar_runtime.a`nın içinde (`libtool -static`,
+`TULPAR_TLS_IN_RUNTIME`) — link satırında `-lssl` hiç yok, tercih edilecek
+dylib de yok.
+
+Aynı ölçüm İKİNCİ bir bağ gösterdi, kapı yazılmadan kimsenin aklında değildi:
+CI'da `brew link llvm@18` yapıldığı için PATH'teki `clang++` Homebrew'unkiydi
+ve ürettiği ikili `/opt/homebrew/opt/llvm@18/lib/libunwind.1.dylib`e de
+bağlanıyordu. Bağımlılık yalnız kitaplıktan değil **link sürücüsünden** de
+gelir. macOS'ta varsayılan sürücü artık `/usr/bin/clang++` (Apple);
+`TULPAR_CC` ezer.
+
+## 7n. Önbellek anahtarı bir girdiyi görmüyorsa ölçüm yalan söyler
+
+`tulpar build`in önbelleği mtime'a bakıyordu: çıktı kaynaktan, yerel
+import'lardan, eklenti dosyalarından ve sürücüden yeniyse "Cache hit". Bir
+ajan bir sabotajı ölçerken `TULPAR_NO_FVER=1` açtı, önbellek ESKİ ikiliyi
+döndürdü ve sabotaj "yakalanmadı" yerine **yeşil** göründü (2026-10-05).
+Tekrarlandı: aynı çıktıya `TULPAR_NO_FVER=1` ile ikinci `build` "Cache hit"
+dedi, ikili özeti `fc76f8ac…` iki kipte de; taze `TULPAR_NO_FVER=1` derlemesi
+`24dabaa2…` (IR'de `fv.el` 4 → 0). Paket-yerel kardeş import
+(`tulpar_modules/paket/ic.tpr`) değişince de "Cache hit" ve eski çıktı (100,
+doğrusu 200). Depodaki ~20 A/B kapısı (`tests/*.sh`) bu yüzden
+`TULPAR_AOT_NOCACHE=1`i **hatırlamak zorundaydı**; unutan kapı ölçtüğü
+anahtarın iki kolunda aynı ikiliyi koştururdu — [[Tuzaklar#1]] sınıfı,
+ama kaynağı test değil araç.
+
+Belirti sinsi: bayat isabet hiçbir uyarı basmaz, yeni kod "işe yaramamış"
+görünür ve hata yanlış yerde aranır. Mtime "girdi değişti mi?" sorusunun
+yalnız bir kısmını cevaplar: ortam değişkenini, runtime arşivini, araç
+zincirini, `touch -r` ile geri alınmış içeriği ve çözüm kuralının seçtiği
+dosyanın KENDİSİNİ (hangi aday kazandı) görmez.
+
+**Kural:** önbellek anahtarı çıktıyı belirleyen HER girdinin içerik özeti
+olmalı ve şüphede **güvenli yöne** yanılmalı: fazladan girdi gereksiz ıska
+(ucuz), eksik girdi bayat ikili (pahalı, sessiz). Somut olarak
+(`src/aot/aot_cache.hpp`): derleyicinin görebileceği her `TULPAR_*` anahtarda;
+dışarıda kalan yalnız açıkça listelenmiş sınıflar (`aot_cache_env.inc`) ve
+onlar için bir kapı (`tests/onbellek_anahtari_kapisi.py`: listedeki bir ad
+derleyici tarafında okunursa kırmızı). Çözüm kuralı iki yerde yaşıyorsa
+(kodgen + önbellek tarayıcısı) ikinciye güvenme: kodgen okuduğu her dosyayı
+bildirsin (`note_input`), anahtarda olmayan bir okuma sonucu önbelleğe
+YAZDIRMASIN — kural ayrışırsa bedel bayat ikili değil ıska olur. Ve
+mekanizmanın pozitif kontrolü: tarama kasıtlı atlanınca
+(`TULPAR_CACHE_SINAMA=tarama-yok`) öz denetim gerçekten devreye giriyor mu
+(`tests/onbellek.sh`).
+
+## 7o. Aynı IR, FARKLI makine kodu — kod üretimini bölmek "zararsız" değil
+
+Bölümlü (paralel) nesne üretimi (`src/aot/llvm_bolum.cpp`, 2026-10-05) "IR'a
+dokunmuyoruz, yalnız nesneyi parçalara ayırıyoruz" fikriyle başladı ve testlerin
+hepsi her adımda YEŞİLDİ. Yine de üç ayrı mekanizma makine kodunu sessizce
+değiştiriyordu; üçünü de yalnız **tek nesne ile bölümlü ikiliyi karşılaştıran**
+kapı (`tests/bolumlu_emit.sh`) gösterdi:
+
+1. **Kullanım listesi (use-list) sırası.** Bitcode'a yazıp okumak IR'ı korur ama
+   değerlerin kullanım SIRASINI korumaz; kod üretiminin bazı kararları o sıraya
+   bakıyor. `ShouldPreserveUseListOrder` olmadan `tests/loop_versioning.test.tpr`
+   ikilisinin `.text`'i 64 bayt kısa çıktı (kayma yüzünden ~52 bin komut satırı
+   farklı); korununca bayt bayt aynı. Bedeli ~4 ms.
+2. **`dso_local`: tanım ile bildirim aynı sınıflandırılmaz** (TargetMachine::
+   shouldAssumeDSOLocal). ELF'te yalnız açık bayrak sayılır — bildirimi elle
+   `dso_local` yapmak erişimi GOTPCREL'den mutlak adrese çevirir (nbody `.text`
+   428 komut KISALDI: "daha hızlı" görünen ama tek nesneyle aynı olmayan kod).
+   Mach-O ve COFF'ta tersi: güçlü tanım yerel, bildirim değil — işaretlenmezse
+   öbür bölümlerden erişim GOT (`adrp+ldr`) / `.refptr` dolaylılığına döner
+   (arm64'te +127, MinGW'de +125 komut). Kural nesne biçimine göre.
+3. **Ölü sabit kullanıcıları.** `setInitializer(nullptr)` eski ilklendirici
+   sabiti yok etmez; sabit bağlamda yaşar ve gösterdiği globali "kullanılıyor"
+   tutar (motor örneği: `@sarr.names` → `@sarr.fn`). `removeDeadConstantUsers()`.
+   Buna yakın: kullanılmayan GİZLİ bildirim bile nesneye `.hidden` yazdırır ve
+   tipsiz (NOTYPE) bir tanımsız sembol bırakır — değişken TLS ise ld.bfd "TLS
+   reference mismatches non-TLS reference" der.
+
+**Kural:** "çalışma hızını değiştirmez" diyen bir derleyici dönüşümü, testlerin
+yeşil olmasıyla değil **son makine kodunun karşılaştırılmasıyla** kanıtlanır:
+her fonksiyon aynı adreste mi, komut akışı aynı mı, veri aynı mı. Yerelde
+kurulamayan hedefler (Mach-O, COFF) için de nesne düzeyinde ölç: aynı `.ll`'i
+`TargetMachine` ile o hedefe tek nesne ve bölümlü yaz, fonksiyon fonksiyon
+karşılaştır (2026-10-05 böyle yapıldı; madde 2'nin Mach-O/COFF yarısını yalnız
+bu ölçüm gösterdi). Kalan tek fark fonksiyonlar arası hizalama DOLGUSU: bölüm
+sınırında NOP'u birleştirici değil linker yazıyor — adresler aynı, yürütülmeyen
+baytlar farklı (Tuzaklar 7i'nin tersi: burada yerleşim aynı, dolgu baytı değil).
+
+## 7p. MSYS2'de `kill` yerel `.exe`'nin "ağacını" bayat ebeveyn PID'iyle kuruyor
+
+Windows CI "Ornekler" adımı bir kez `Process completed with exit code 3840` ile
+kesildi (PR #470, iş 111891244750; yeniden koşunca geçti). İki bilgi parçası:
+
+1. **3840'ı çöz.** Cygwin/MSYS2 süreci normal çıkınca Cygwin-dışı ebeveyn kodun
+   kendisini görür; **sinyalle ölünce `sinyal << 8`** (msys2-runtime
+   `pinfo::exit` durum baytlarını çeviriyor). 0x0F00 → sinyal 15: adımın dış
+   kabuğu SIGTERM ile öldü — test başarısızlığı değil. `tools/win_sinyal_kodu.ps1`
+   bunu her koşumda ölçüyor (`exit 3` → 3, `kill -TERM $$` → 3840).
+2. **Göndereni bul.** Adımda SIGTERM gönderen tek yer `build.sh`'in sunucu
+   smoke'unu durduran `kill -TERM`. Yerel (Cygwin olmayan) bir `.exe`'ye giden
+   sinyal onu başlatan saplamada `exit_process_tree()`'ye düşer
+   (`winsup/cygwin/include/cygwin/exit_process.h`): "çocuklar" Windows'un
+   `th32ParentProcessID` alanından toplanır, MSYS2 süreci olan ve kendi grubunun
+   lideri olan çocuğa `kill(pid, sig)` gider. Alan sürecin YARATILDIĞI andaki
+   ebeveyn PID'idir; ebeveyn ölünce PID yeniden kullanılabilir ve kod yaratılma
+   zamanını karşılaştırmıyor. Ebeveyni ölmüş HERHANGİ bir süreç o PID'i yeniden
+   almış smoke ikilisinin "çocuğu" sayılır ve yürüyüş onun altına iner: yoldaki
+   MSYS2 grup lideri SIGTERM, yerel süreç `TerminateProcess` yer. Yetim kalan
+   süreçlerden biri tam o anda smoke'ta olan `wings_features_api` idi.
+3. **Önkoşulu ölç.** `tools/win_ebeveyn_izi.sh` (Ornekler adımında her koşum):
+   dış kabuğun kendi ebeveyni canlı (`cmd.exe`), ama zincir `Runner.Worker ←
+   Runner.Listener ← … ← wininit.exe ← 724 ÖLÜ, PID başka bir süreçte` diye
+   bitiyor — PID 724'ü alan bir smoke ikilisine `kill` bütün runner ağacını
+   "çocuk" sayar. `timeout` süreçleri de grup lideri ve ebeveynleri ölü
+   (PR #473 CI, 2026-10-06). İlk tahmin "dış kabuğun ebeveyni bayat" idi;
+   ölçüm onu yalanladı, zincirin üst ucu doğruladı.
+
+**Kural:** MSYS2'de yerel bir Windows sürecini durdururken `kill` yerine Windows
+PID'iyle (`/proc/<pid>/winpid`) `taskkill /F` — `/T` YOK, ağaç yürüyüşü yok
+(`build.sh` `smoke_durdur`; görüntü adı eşleşmezse eski yola dönüp `[tani]`
+basar). Belirlenimsiz bir CI kesintisinde önce çıkış kodunu platformun
+kodlamasıyla çöz: "3840" bir test kodu değil, bir sinyaldi.
+
+## 7q. "Değilse 64-bit" dalı — yeni bir depo işareti eski kodda tamsayı okunur
+
+Kutusuz dizinin `idata`'sı önce yalnız tamsayıydı; `ARR_ELEM_F64` (2026-10-01)
+ve `ARR_ELEM_STR` (2026-10-06, `split`'in `ObjString *` tablosu) eklendi. Kod
+tabanındaki okuyucuların çoğu şu kalıptaydı:
+
+```c
+if (eb == 32) i32 ... else if (eb == ARR_ELEM_F64) double ... else i64
+```
+
+ve tamsayı sınavı `eb != ARR_ELEM_F64` idi. Dördüncü bir işaret bu kalıbın
+SON dalına düşer: dizgi işaretçisi tamsayı olarak okunur, yazılır, döndürülür
+— hiçbir şey çökmez, değerler `140566780551184` olur. Ölçüldü: dizgi deposunda
+`push(<int>)`, codegen'in bekçili yazması, şekil doldurma (döngü sürümü) ve
+`pop` dört ayrı yerden bunu yapıyordu (`tests/dizgi_dizisi_deposu.test.tpr`
+sabotajları).
+
+**Kural:** (1) Kutusuz okuma TEK yerde (`arr_unboxed_get`, vm.hpp) — yeni bir
+işaret oraya ve `arr_debox`'a eklenir; yerinde `?:` zinciri yazma. (2)
+"Tamsayı mı" sınavı NEGATİF olarak yazılmaz (`!= F64`); işaretler tamsayı
+için POZİTİF (32/64), geri kalan her şey negatif: `eb > 0`. (3) Yeni depo
+türü eklenince `elem_bits`/`idata` geçen HER satırı oku (runtime + codegen
+GEP'leri `objp, 5/6`) ve "son dal" varsayanı say — sayı küçük çıkar, ama
+birini atlamak sessizdir.
+
+İlgili A/B tuzağı: taban derleyiciyi depo içinden koşmak eski codegen'i yeni
+`./build-linux/libtulpar_runtime.a` ile bağlar (arşiv exe dizinindekinden
+yeniyse önce aranıyor) — eski codegen yeni depoyu okuyamaz ve "taban
+derleyicide de kırmızı" görünür. Taban ölçümü repo dışında, kendi arşiviyle.
+
+## 7r. Hızlı yol 64-bit karşılaştırır, yavaş yol `(int)` keser — `a[2^32 + 1]` sessizce `a[1]`
+
+Bulunuşu (2026-10-06): şekil önbelleği işinde okuma yavaş yolunun anlamına
+bakılırken. Satır içi dizi erişimi indeksi `i <u count` ile **64 bitte**
+sınıyor; tutmazsa `vm_get_element`e düşüyor. O da `vm_array_get(arr,
+(int)AS_INT(index))` yazıyordu: 4294967297 → 1. Sonuç: sınır dışı hatası
+YERİNE başka bir elemana erişim — okuma `a[1]`i döndürüyor, YAZMA `a[1]`i
+değiştiriyordu (ölçüldü: `int[] a = [7, 8, 9]; a[4294967297] = 5;` →
+`a[1] == 5`, hata yok). Aynı kesme dizgi indeksinde (`s[2^32]` → `s[0]`),
+`ord`, `substring` ve `arena_restore/drop` tutamacında vardı. Hiçbir test
+yakalamıyordu: sınır dışı testleri hep KÜÇÜK indeksle (`a[5]`, `a[-1]`)
+yazılmıştı ve onlar kesmeden zarar görmüyor.
+
+**Kural:** (1) İki yollu bir işlemde (satır içi hızlı + runtime yavaş) iki yol
+aynı TİP genişliğinde karar vermeli — biri 64, öteki 32 bitte karar veriyorsa
+fark tam sınırın ötesinde, testlerin bakmadığı yerde. (2) 64-bit değeri
+indekse indirmek KESMEYLE değil DOYURMAYLA (`idx_doyur`, runtime_bindings.cpp):
+uzunluklar ≤ INT32_MAX olduğu için doyurulmuş değer her sınır sınavında gerçek
+değerle aynı sonucu verir. (3) Sınır dışı testine 2^32 + k ve −2^32 + k
+ekle — `tests/dizi_indeksi_64.test.tpr`; eski derleyicide "expected 8 got 99"
+(sessiz yazma) ile kırmızı.
+
+## 7s. Yorum satırı öneki yerleşimi DEĞİŞTİRMEZ — "8 yerleşimde ölçtüm" tekrar ölçümüdür
+
+Yerleşim duyarlılığını (Tuzaklar 7i) ayırmak için kaynağın başına önek satırı
+eklenip her düzeyde ölçülüyor. Önek **yorum** (`// onek 3`) ise derleyici aynı
+ikiliyi üretir — debug bilgisi yokken satır numarası hiçbir yere girmiyor.
+Ölçüldü 2026-10-06: `parse` ve `callfn`'in 0/1/3 yorum önekli ikilileri `cmp`
+ile bayt bayt aynı. O "dağılım" aynı programın tekrarıydı; düzeyler arasındaki
+fark (callfn aynı ikilide 75,0 / 81,6) makinenin gürültüsü — yerleşim değil.
+
+**Kural:** önek KOD olmalı ve ikililerin farklı olduğu `cmp` ile gösterilmeli:
+`int onek_i = toInt(env("ONEK_YOK")) + i;` `main`'i büyütür, sonraki her şey
+kayar (callfn'de gerçekten 4 ayrı düzey: 64 / 77 / 100 / 120 ms). Ölçümü
+yazarken "önek yorum mu kod mu" ve "ikililer farklı mı" birlikte yazılır.
+
+## 7t. Tanı bağlamını tek katmanda düzeltmek — öbür katman kök dosyanın adını basmaya devam eder
+
+K056 (2026-09-27) içe aktarılan modülün AYRIŞTIRMA hatasını modülün adıyla
+bastırdı ve madde "düzeltildi" sayıldı. Aynı modülün KODGEN hatası
+(tanımsız çağrı, en sık hata) on gün daha kök dosyanın adıyla ve kök
+dosyanın o numaralı satırının metniyle basıldı; sözcükleyici hatası hiç dosya
+adı taşımıyordu. İlk gerçek çok dosyalı oyun bunu hemen buldu
+(`savas.tpr`'deki hata `oyun.tpr:311` + oyun.tpr'nin 311. satırı — satır
+numarası doğru olduğu için alıntı "makul" görünüyor ve göz masum satırda
+hata arıyor). LSP'de de aynısı: tanı kök belgenin aynı numaralı satırına
+düşüyordu.
+
+Kök neden yapısal: tanı bağlamı her katmanda AYRI bir global (ayrıştırıcının
+`g_parser_source_*`, kodgenin `backend->source_*`, sözcükleyicide hiç yok,
+LSP kaydında dosya alanı yok). Birini düzeltmek ötekileri düzeltmiyor ve
+testi yalnız düzeltilen katmanı sürüyordu.
+
+**Kural:** "X'in konumu yanlış" türü bir hatayı kapatırken aynı girdinin
+BÜTÜN tanı üreticilerini (sözcükleyici, ayrıştırıcı, typeinfer, kodgen, LSP)
+aynı test dosyasında sür; satır numarası iki dosyada aynı olmayan bir düzen
+kur (modülün 6. satırı hatalı, kök dosyanın 6. satırı farklı metinli) ki
+alıntı yanlış dosyadan gelirse ele versin. Kapı: `tests/modul_tani_konumu.sh`.
+
+## 7u. Bir kural dört yerde elle yazılmış — kopyalar ayrışır, en sessizi önbellek
+
+`import` çözüm sırası kodgende (`import_load_module`), önbellek anahtarının
+tarayıcısında (`resolve_import`), typeinfer'de (`load_import_source`) ve
+ayrıştırıcının ön tarama yükleyicisinde ayrı ayrı yazılıydı. 2026-10-08'de
+ayrışmıştı bile: typeinfer'in kopyasında "içe aktaranın dizini" adımı hiç
+yoktu (iç içe modülün imzaları çalışma dizinindeki AYNI ADLI başka bir
+dosyadan okunabilirdi). Kural değişince (oyun geri bildirimi #6: önce içe
+aktaranın dizini) en tehlikeli kopya önbelleğinki: kodgen yeni dosyayı derler,
+anahtar eski kuralın seçtiği dosyanın özetini taşır, ana dosyanın yanındaki
+modül değişince ISABET — bayat ikili. Öz denetim (`note_input`) bunu
+belirsizlik anında yakalıyor ama yakalamadığı an ölçüldü: yanındaki dosya
+silinip (eski kuralla aynı dosya, öz denetim geçer, yayımlanır) geri
+gelince isabet ve eski çıktı (98, doğrusu 3).
+
+**Kural:** aynı kararı veren iki kod yolu varsa ikisi de AYNI fonksiyonu
+çağırsın (`src/common/import_resolve.hpp`); "aynı sırayı izler" diyen bir yorum
+kopyayı korumaz. Önbellek kapısı (`tests/onbellek.sh`) kuralın her dalında
+(yeni kazanır / geri dönüş / geri gelir / gölgelenen silinir) iska-isabet
+bekler; anahtar tarayıcısına eski kuralı veren sabotajda kırmızı.
+
+## 7v. Test açığı SABİTLİYORDU — ve SIGPIPE ancak bir sabotajda göründü (2026-11-25)
+
+hamza.tr taşıma işinde (`TULPAR_ISLERI.md`) aynı günde dört ders:
+
+1. **Test, açığı "doğru davranış" diye kilitlemişti.** `wings_features`'ın
+   "rate limit buckets" testi farklı `X-Forwarded-For` değerinin AYRI kova
+   açmasını bekliyordu — yani istemcinin kendi yazdığı başlıkla sınırı
+   aşabilmesini. Düzeltme (`client_ip`: TCP eşi, `X-Real-IP` yalnız özel eşten)
+   bu testi kırdı. Kırılan test her zaman "düzeltmeyi geri al" demek değildir;
+   önce testin NEYİ sabitlediğini oku.
+2. **SIGPIPE hiç ele alınmıyordu.** Kapanmış sokete ikinci yazma POSIX'te süreci
+   öldürür; Wings tek `send` yaptığı için yıllarca görünmedi. SMTP kapısının
+   bir sabotaj koşusunda istemci çıkış kodu 141 ile öldü — kapının asıl
+   ölçtüğü şeyle ilgisiz bir yerden. `tulpar_net_ignore_sigpipe()` her
+   soket/TLS açılışında; ağsız programlarda `| head` davranışı aynı.
+   Kapı: `tests/sigpipe_kapisi.sh`.
+3. **Eksik json anahtarı `typeof` ile `int` okunur.** `typeof(claims["exp"])`
+   yoksa `"int"` (değer 0) — "exp zorunlu" denetimi "süresi dolmuş" diye
+   reddediyordu: doğru sonuç, yanlış neden; bir sonraki değişiklikte yanlış
+   sonuca döner. Varlık için `_wings_has_key`.
+4. **Paylaşılan diziyi C'den okumak onu DEĞİŞTİRİR.** `arr_items()` kutusuz
+   depoyu kutuya açıyor (`arr_debox`) — `listen_pool`'un N işçisinin aynı
+   anda okuduğu bir yapılandırma dizisini runtime'a geçirmek yarış. Gövde
+   sınırı tablosu bu yüzden değişmez bir DİZGİ (`"1048576;/api/upload=…"`).
+
+Ayrıca: istek başına başlık (CORS izinli liste) + `cached_get`'in sabitlenmiş
+baytları = ilk istekçinin origin'i herkese gider; sabotajla ölçüldü, liste
+kipinde önbellek kapalı. Ve SMTP'de base64 gövde nokta doldurmayı hiç
+sınamıyordu (gövdede `.` ile başlayan satır olmuyor) — sabotaj yeşil kaldı,
+ham ileti senaryosu eklendi.
+
+## 7x. fork→exec penceresinde `/proc/<pid>` ÇOCUĞU değil, ebeveynin KOPYASINI gösterir (2026-11-26)
+`tests/arena_contract_smoke.py` çocuğun zirve RSS'ini `/proc/<pid>/status` VmHWM'i 5 ms'de bir
+yoklayarak ölçüyordu. `Popen` önce **fork** eder: exec tamamlanana kadar o pid'in belleği
+fork edilmiş **python**'un kopyası (~15 MB). Tek başına koşunca pencere mikrosaniye, yoklama onu
+hiç görmüyor; `build.sh suites` yükü altında pencere uzuyor ve ilk okuma python'un 15 MB'ını
+yakalıyor — VmHWM'in maksimumu alındığı için de değer orada kalıyordu. Sonuç: drop/restore kolları
+"15 MB", oran 3.8x < 4.0 eşik, kapı kırmızı — kodda hiçbir değişiklik yokken. (`getrusage`'ın
+`ru_maxrss`'i de aynı sebeple yanıltır: fork öncesi kopyayı sayar.) Düzeltme: yalnız
+`/proc/<pid>/exe` ikilinin kendisi olduktan sonraki okumalar sayılır.
+
+**Ders:** "yük altında bazen düşüyor" bir ölçüm hatasının imzası olabilir; HEAD'de ve eski
+sürümde aynı ölçümü yap (ikisi de aynı çıktı), sonra ölçeni ölç.
+
+## 7w. ARC sayacı arenayı DURDURMAZ — "retain ettim" ≠ "yaşıyor" (2026-11-26)
+`tulpar_async.cpp` görevin argümanlarını ve promise değerini `arc_retain_vmvalue`
+ile tutuyordu ve bu "görev bitene kadar yaşar" gibi okunuyordu. Değil: AOT yolu
+`arc_release` hiç çağırmıyor, checkpoint geri sarması (`aot_arena_rewind_to`) sayaca
+**hiç bakmıyor** — bölge kabı `free`, arena dizgisi geri sarılır. Checkpoint içinde
+başlatılıp `arena_drop`'tan sonra çalışan (ya da bitip sonra beklenen) görev serbest
+belleği okudu: normal kipte **sessizce `0`**, çökme yok. Testler yeşildi çünkü hiçbiri
+async'i bir checkpoint sınırından geçirmiyordu. Bulan: `TULPAR_ARENA_ZEHIR=1` ile
+`tests/sarkan_isaretci.sh`. Düzeltme: görev kurmak ve promise'i yerine getirmek
+checkpoint'ten **kaçış** — yazma bariyeriyle aynı `aot_persist_escape` (yalnız geçiciyse
+kopya; checkpoint yokken no-op).
+
+**Ders:** bir yaşam süresi mekanizmasının (refcount) başka bir mekanizmanın (arena
+geri sarma) serbest bırakmasını engellediğini varsayma — ikisinin kesiştiği yeri ölç.
+Sarkan okuma geri sarılmış bellekte üzerine yazılana kadar **doğru** döner; görünür
+kılmak için belleği zehirle.
+
+## 7y. İkili "geçici/kalıcı" ayrımı üç ömrü taşımaz — işçi arenasını bırakmanın iki yanlış yolu (2026-11-27)
+Bariyer bir kabın geçici mi kalıcı mı olduğunu **bölge kümesine üyelikle** anlar
+(`obj_is_transient`); kontrol noktası yokken kurulan kap bölgeye girmez → kalıcı. Ana
+thread'de bu doğru. İşçi thread'in arenasını thread bitince bırakmak için iki deneme:
+1. **"İşçide dizgi yerleşmiş sayılmaz" bayrağı.** İşçide kurulan `{"ic": "ic-" + ...}`
+   kalıcı sayıldı, global'e **paylaşılarak** gitti, içindeki dizgi işçinin arenasındaydı:
+   12 elemandan 4'ü bozuk, normal kipte SIGSEGV.
+2. **İşçinin ömrünü örtük bir noktaya sarmak** (her şey geçici, her kaçış kopya). Global
+   yazmaları düzeldi, **suitlerin hepsi yeşildi** — ama noktanın dışında kurulup iç
+   noktalarda doldurulan işçi kabı (istekler arası önbellek) artık "geçici"ydi; iç noktanın
+   değerleri ona kopyalanmadan yazıldı, drop'ta sarktı: `0 0 <closure>`. Hiçbir paket bu
+   deseni işçide koşmuyordu.
+Doğrusu üç ömür (süreç > thread > nokta) ve "değer kabından kısa yaşıyorsa kopyala" — sıcak
+yolda tasarım değişikliği. Ara çözüm (2026-11-27): yalnız **kesin ölü** blokları bırak.
+**Uygulandı (2026-11-30, "THREAD YASAM KATMANI"):** işçinin nokta dışı kapları ayrı bir
+thread bölgesinde; bariyer kap ile değerin ömrünü karşılaştırıyor (1. denemenin kabı artık
+"thread", global'e kopya gidiyor; 2. denemenin önbelleği "thread kabı", iç noktanın değeri
+ona kopyalanıyor). Thread bitince her şey bırakılıyor. Gözden kaçması kolay üç kaçış yolu
+sabotajla doğrulandı: süreç kabına **anahtar** (`obj_key_alloc` top==0'da arenaya
+yazıyordu), global'e **atama** (`aot_persist_escape` "yerleşmiş" dizgiyi kopyalamıyordu),
+**kapanış ortamı** (yerinde terfi thread kümesinden de çıkmalı). Async zamanlayıcısının
+kaçışları ayrı bir giriş istedi: süreç ömrüne kaçırmak her promise'i ölümsüz yapıyordu.
+Desen kapısı: `tests/thread_bellek.test.tpr` (`run_isci_onbellegi`,
+`run_isci_kacislari_sag`).
+
+**Ders:** bir belleği serbest bırakmadan önce "ona kim bakıyor olabilir" sorusunu
+bariyerin kendi tanımıyla sor; ve yeşil suite'e değil, değiştirdiğin semantiğin
+**sınanmayan** desenlerine bak.
+
+## 7z. Kontrol koşusu yeni arşivle bağlanınca boş yere yeşil (2026-11-27)
+İki sabotaj bu oturumda ilk denemede **yeşil** çıktı, ikisi de ölçümün değil kurgunun hatası:
+- **O3 kritik bölgeyi siler.** Kilitsiz `g = g + 1` döngüsü `g += n`'e iner; 8 thread
+  kilitsiz de 400 000 "sayıyor", muteks testi hiçbir şey ölçmüyordu. Kritik bölgeye saydam
+  olmayan bir runtime çağrısı (`len(g_bos)`) konunca kilitsiz sürüm ~70 000'de kaldı.
+- **Bağlayıcı çalışma dizinindeki arşivi alır.** Eski derleyici + eski
+  `libtulpar_runtime.a`'yı ayrı dizine koyup kontrolü **depo kökünden** koşunca program
+  kökteki YENİ `./libtulpar_runtime.a` ile bağlandı; "eski runtime" kontrolü yeşil verdi.
+  Kontrolü arşivle aynı dizinden koş.
+
+**Ders:** sabotaj yeşilse önce sabotajın gerçekten uygulandığını kanıtla (çıktı farkı,
+hangi arşiv), sonra kapıya güven. [[Testing]]
+
+## 7aa. Dönüş tipini yazmak ABI'yi değiştirir — `: int` ekleyince `await` beklemez (2026-11-30)
+`func f(int x): int { var p = ikiye(x); int a = await p; return a; }` promise'in adresini
+döndürüyordu; `: int` silinince 6. Sebep `native_abi_eligible`: `: int` + int parametreler
+fonksiyonu native (i64) yola sokar, orada **her yerel çıplak i64** — `var` bile. Promise'in
+yükü saklanır, etiketi kaybolur; `await` bir INT görür ve kimlik kuralıyla (await 7 → 7)
+hemen döner. Kapı ifade *şekline* bakıyordu (subscript/lambda/literal), değerin *türüne*
+değil; `var p = <async çağrı>` "int gibi" görünüyordu. Düzeltme: gövdede `await` varsa
+kutulu yol. Aynı sınıf açık kalıyor (ölçüldü): await'siz `var p = uzun(x); bool c =
+cancel(p);` native fonksiyonda `false` döner (kutulu yolda `true`) — promise yine i64'e
+iner. Kapatmak için gövdedeki async çağrıyı görmek gerek, ama `backend->functions[].is_async`
+imza ön bildiriminde (Geçiş 1a) yalnız *önceden* bildirilmiş fonksiyonlar için dolu:
+sonradan bildirilen async'i gören bir kapı imzayı native, gövdeyi kutulu üretir. Önce
+programı async adları için tara. Ayrıca ilk rapor "`var a = await p`
+doğru" diyordu — ölçünce o da yanlıştı; doğru olan, dönüş tipinin yazılmadığı sürümdü.
+**Ders:** "X çalışıyor, Y çalışmıyor" raporunda iki sürümün *yalnız* o farkla ayrıldığını
+ölç. [[Concurrency]]
+
 ## İlgili
-[[Testing]] · [[Editor]] · [[Scene3D]] · [[Build System]] · [[Decisions]]
-
-## 8. Engine (Faz 0, `engine/`) — C++ çekirdek tuzakları
-
-### 8a. Park etmiş fiber'lar havuzu tüketince sistem KİLİTLENİR
-8 fiber, 32 ebeveyn iş; her ebeveyn 32 çocuk üretip bekliyor. İlk 8 ebeveyn fiber'ları
-alıp park etti; çocuklara fiber kalmadı; çocuklar koşmadan ebeveynler uyanamıyor. Sonuç:
-16 thread %1548 CPU, 33 dakika, çıktı yok (stdout tam tamponluydu; hangi testin
-asılı kaldığı da görünmüyordu — `setvbuf(_IOLBF)` + her testten önce `RUN` satırı).
-**Kural:** fiber yoksa iş worker'ın kendi yığınında **satır içi** koşar ve onun `wait()`i
-park edemediği için kuyruğa **yardım eder** (iç içe). Havuz boyutu yine init'te (A2),
-açlık **sayılır** (`fiber_starved`, `jobs_inline`). Test: `jobs_fiber_pool_starvation_recovers`.
-
-### 8b. `new`/`delete` çifti ELENİR — ayırma kapısı yanlış geçer
-C++14 allocation elision: GCC/Clang -O2+ gözlemlenmeyen `new`/`delete` çiftini siler.
-`int *p = new int(1); delete p;` sayaçta görünmedi ve **A2 kapısının pozitif kontrolü**
-"ayırma yakalandı" yerine "0" dedi — yani kapı çalışıyor sanılırken hiçbir şey ölçmüyordu
-([[#1k. Nöbetçi KEŞFETTİĞİNİ sayıyor, ÖLÇTÜĞÜNÜ değil — 50 dedi, 49 ölçtü]] ailesi).
-**Kural:** ayırma sayan testte işaretçi **kaçmalı**: `test::escape(p)` (`asm volatile`
-engeli). Enjeksiyonun kendisi de bu engeli kullanır.
-
-### 8c. GCC sabit null dereference'ı SİLER — çökme kobayı çökmez
-`volatile int *p = nullptr; *p = 42;` -O3'te çökmeden döndü (çıkış kodu 4). Derleyici sabit
-null dereference'ı UB sayıp yazmayı kaldırdı; `volatile` pointee'yi korumadı. Crash reporter
-testi "rapor yok" diye düştü ve ilk teşhis işleyiciye gitti — suçlu kobaydı.
-**Kural:** çökme kobayı adresi derleyicinin **göremediği** yerden okur (`volatile` global).
-Yan bulgu: fiber içindeki çökme testinde `js.shutdown()` çağrılmayınca çıkışta worker'lar
-serbest bırakılmış arenaya dokunup **başka** bir SIGSEGV üretti; rapor "çıkışta `_dl_fini`"
-gösterdi — testin kendi kurulumu ikinci bir çökme üretmişti ([[#7a. Kendi testin yanlışsa, güvenle yanlış sonuç yayınlarsın]]).
-
-### 8d. İkinci mimari, birinci mimarinin göremediğini bulur (libm ulp, FMA)
-`math_quat` testi 180°'lik quaternion'a `slerp` uyguluyordu. 180°'nin **iki eşit-kısa yolu**
-var; hangisinin seçileceğine `dot(a,b)`'nin işareti karar veriyor ve `dot = c² − s²`,
-`sin(π/4)` ile `cos(π/4)`'ün float'ta **son ulp'ta** eşit olup olmamasına bağlı. x86_64
-glibc: eşit, dot = 0, yol A, yerelde 10/10 yeşil. macOS arm64 (Apple libm + FMA
-birleştirme): dot < 0, yol B, 90° ters, CI kırmızı. Hata `slerp`'te değil, **belirsiz
-girdiyi sınayan testte**; 90°/45°'ye alındı.
-
-**Kural:** matematik testinde girdi tekil/belirsiz noktada olmasın (antipodal quaternion,
-dejenere üçgen, tam 0 determinant); sonuç tanımlı ama seçim platformun libm'ine kalıyorsa
-test "bazen düşen" sınıfına girer ([[#1p. "Bazen düşen" kapı gürültü değil MAKİNE SINIFI olabilir — [makine] satırıyla eşle]]).
-Ve simülasyon determinizmi için aynı ders (PLAN.md REV 8): aynı mimari + aynı libm + aynı
-FP bayrakları dışında bit eşitliği yok. macOS arm64 CI'ı bu yüzden **ikinci mimari** olarak
-değerli: fiber geçişini de, libm farkını da o buldu.
-
-### 8e. Kapsama beklentisi kağıt üstünde hesaplanırken NDC genişliği 1 sanıldı
-İlk piksel testi "üçgen ekranın %36'sı" bekliyordu; ölçüm %17.6 dedi. NDC −1..1 arası 2
-birim: taban 1.2 → %60, yükseklik 1.2 → %60, alan ½·0.6·0.6 = **%18**. Beklenti yanlıştı,
-renderer doğruydu. **Kural:** ölçüm iddiaya uymadığında önce iddiayı hesapla; sayı test
-koduna yorumla birlikte girer ki bir sonraki okuyan aynı hatayı yapmasın.
-
-### 8f. "Kare içinde 0 ayırma" kapısı SÜRÜCÜYÜ de sayar
-Global `operator new` sayacı süreçteki herkesi sayar: NVIDIA 0/kare, **MoltenVK 28/kare**
-(Metal nesneleri), lavapipe kurulumda (LLVM JIT). İlk yazım tek adımlı çizime `== 0` dedi;
-lavapipe'ta düştü, MoltenVK'da düştü, NVIDIA'da geçti — yani yerelde yeşil, iki CI
-sürücüsünde kırmızı ([[#1p. "Bazen düşen" kapı gürültü değil MAKİNE SINIFI olabilir — [makine] satırıyla eşle]]
-ailesi, bu kez sürücü sınıfı). **Kural:** iddiayı ikiye ayır. (a) *bizim kod* kare içinde
-ayırmaz → sürücüsüz harness'ta 0 (Faz 0 kapısı, kesin). (b) *sürücünün* kare ayırması cihaz
-verisidir → ölçülür, basılır, **iddia edilmez** — ilk yazım "kararlı" (büyüme yok) diyordu, lavapipe
-`[425 113 113 112 114]` verdi ve 114 > 113 ile düştü: LLVM JIT arka plan thread'leri bir-iki ayırma
-oynatıyor. Sızıntı testi sürücüsüz yolda yapılır. Kurulum (pipeline, image, JIT) kareden ayrılır; kurulum
-ayırması serbest ve bilgi.
-
-### 8g. GCC'nin geçirdiği şablon başlığını Clang reddeder — push'tan önce clang sözdizimi
-`ecs.hpp`'de `World::each` şablonu, sınıftan **sonra** tanımlanan `Archetype`'ı kullanıyordu.
-GCC bağımlı olmayan adları örnekleme anına erteledi ve geçti (yerel 41/41); macOS CI (clang)
-tanım anında çözdü: `subscript of pointer to incomplete type 'Archetype'`. Bir CI turu gitti.
-**Kural:** yapılar şablonu kullanan sınıftan önce tanımlanır; push'tan önce
-`engine/tools/clang_syntax_check.sh` (clang++ varsa tüm engine kaynaklarını `-fsyntax-only`
-ile geçirir, third_party hariç). İkinci mimari/ikinci derleyici CI'ı burada da işini yaptı
-([[#8d. İkinci mimari, birinci mimarinin göremediğini bulur (libm ulp, FMA)]]).
-
-### 8h. Üçüncü parti job'lar fiber yığınını taşırır — bekçi sayfa yakaladı
-Jolt'un çarpışma job'ları (`PhysicsSystem::ProcessBodyPair`) büyük yerel yapılarla çalışır;
-64 KB fiber yığınında **bekçi sayfaya** çarptı ve SIGSEGV verdi (gdb: 4 thread aynı fonksiyonda).
-Ölçüm: 64 KB çöker, 128 KB geçer; varsayılan 256 KB. Bekçi sayfa olmasaydı komşu fiber'ın
-yığını sessizce ezilir, "bazen" bozulan fizik olurdu. **Kural:** üçüncü parti kodu fiber'da
-koşturmadan önce yığın ihtiyacını **ölç** (env ile boyut tara), bekçi sayfayı asla kaldırma;
-ağır işler için ayrı "büyük yığın" havuzu adayı. Sızma değil, sınır: Tuzaklar 8a'nın kardeşi.
-
-### 8i. Auto-merge ilk yeşilde birleştirir — sonraki push KAPALI PR'a gider ve kaybolur
-#319 için bir düzeltme daha push'landı (MoltenVK doğrudan yükleme + CI ICD yolları). Bir önceki
-commit'in koşumu o sırada yeşile dönmüştü; auto-merge PR'ı **hemen** birleştirdi. Sonraki push
-kapalı PR'ın dalına indi, hiçbir yere girmedi, hiçbir uyarı yoktu. Fark edilmesi: sonraki PR'da
-macOS "Vulkan cihazı yok" dedi; main'de `moltenvk_direct` yoktu, dalda vardı.
-**Kural:** PR yeşile döndükten sonra o dala push yapma; yeni değişiklik = yeni dal, yeni PR.
-Birleşme sonrası `git diff origin/main origin/<dal> --stat` **boş** olmalı (#318'de yapıldı, #319'da
-atlandı). Squash merge'te `git log main..dal` her zaman dolu görünür, kanıt **dosya farkı**dır.
-
-### 8j. "Cross-platform deterministic" define'ı tek başına yetmez — FMA birleştirmesi derleyicinin
-Jolt `JPH_CROSS_PLATFORM_DETERMINISTIC` ile x86 ↔ ARM bit eşitliği vaat eder; bizim vendored derlemede
-arm64 CI farklı özet verdi (`5dc4…` vs `4087…`). İki sebep, ikisi de bizim: (1) sahne kurulumunda
-`axis_angle` → `sinf/cosf` → libm (8d'nin aynısı, fizik sahnesinde); (2) AArch64'te GCC/Clang
-`a*b+c`'yi varsayılan olarak FMA'ya **birleştirir**, x86_64'te `-mfma` olmadığı için birleştirmez —
-aynı kaynak, farklı yuvarlama. Jolt'un resmi `Build/CMakeLists.txt`'i `-ffp-contract=off` koyuyor;
-upstream cmake'i atıp glob ile derleyince bayrak da gitti. **Kural:** üçüncü parti kütüphaneyi kendi
-CMake'inle derliyorsan upstream'in bayraklarını **oku ve taşı** (özellikle FP); belirlenimlilik
-iddiası ikinci mimaride altın özetle sınanmadan kabul edilmez; giriş verisi libm'den geçmemeli.
-
-### 8k. Vulkan'da y ters çevrilmiş projeksiyon + GL alışkanlığı `CLOCKWISE` = zemin kaybolur
-`Mat4::perspective` Vulkan NDC için y'yi ters çevirir. GL tarzı (çevirmeyen) projeksiyonda
-dünya-CCW üçgen framebuffer'da CW görünür ve `VK_FRONT_FACE_CLOCKWISE` doğrudur; y'yi ters
-çevirince sarım **geri** CCW olur. "Y'yi çevirdim, sarım da dönmüştür" diye CW koyunca tek yüzlü
-zemin kayboldu, küpler iç yüzleriyle karanlık çizildi (normal ışığa ters → yalnız ambient) —
-sahne "çalışıyor ama karanlık" göründü. **Sarım testi:** headless karede tek yüzlü zemin var mı.
-Kural: ters çevrilmiş projeksiyon + `COUNTER_CLOCKWISE`; ikisini aynı yerde belgele.
-
-### 8l. Swapchain kare yuvası ile renderer kare yuvası ayrı sayılırsa GPU'nun okuduğu UBO'ya yazılır
-Renderer `begin_frame(frame_i % 2)` ile UBO yuvasını, swapchain kendi `frame_` sayacıyla fence
-yuvasını seçiyordu. Acquire başarısız olunca (OUT_OF_DATE, yeniden boyutlandırma) swapchain
-sayacı durur, uygulama sayacı ilerler → iki yuva ayrışır, fence beklenen yuva ile yazılan yuva
-farklı olur. **Kural:** kare yuvası tek kaynaktan gelir (`FrameContext::frame_index`), renderer
-onu alır. Ayrıca fence'i **gönderimden hemen önce** sıfırla: acquire'da sıfırlayıp gönderemeyen
-kod bir sonraki `vkWaitForFences`'i sonsuza kadar takar.
-
-### 8m. SUBOPTIMAL'i "yeniden yarat" saymak Android'de kareyi 3 katina cikarir
-Telefonda demo 20 fps kosuyordu; alt zamanlayicilar toplami 6 ms iken kare 51 ms'ti — yani sure
-**olculmeyen** yerdeydi. Sebep: `vkQueuePresentKHR` her kare `VK_SUBOPTIMAL_KHR` donuyordu ve kod
-onu `needs_recreate` sayip **her karede swapchain'i yeniden kuruyordu** (~45 ms). Android'de
-SUBOPTIMAL kalicidir: swapchain'in `preTransform`'u yuzeyin `currentTransform`'undan farkliysa
-(biz IDENTITY istiyorduk, panel dikey oldugu icin yuzey ROTATE_90 istiyordu) her kare boyle doner ve
-**yeniden yaratmak bunu duzeltmez**. Kurallar: (1) yalniz `OUT_OF_DATE` yeniden yaratma sebebidir,
-SUBOPTIMAL **sayilir ve raporlanir**; (2) dogru cozum **on-dondurme**: `preTransform = currentTransform`,
-90/270'te goruntu olcusu devrik, projeksiyon clip uzayinda dondurulur (kompozitorun tam ekran
-dondurme gecisi de kalkar); (3) genel ders: **alt zamanlarin toplami ust zamani tutmuyorsa olculmeyen
-bir is vardir** — once o bosluga zamanlayici koy, tahmin etme. Olculdu: 20 fps -> 59.9 fps.
-
-### 8n. `adb shell`den kosan ikili GPU'yu GORMEZ — olcum APK surecinde yapilir
-Telefona `adb push` edilen `engine_tests`/`engine_demo` calisti ama `vkEnumeratePhysicalDevices`
-**0 cihaz** dondurdu (`vkCreateInstance` basariliydi, loader 1.1, `VK_KHR_android_surface` vardi).
-`/dev/mali0` shell kullanicisina rw gorunuyor; engel SELinux/HAL tarafinda, uygulama surec baglami
-gerekiyor. Yani "telefonda kostu, GPU yok" sonucu **cihaz hakkinda degil, kosum baglami hakkindadir**.
-Cozum: NativeActivity host (`engine/app/android_main.cpp`, `libtulparengine.so`) — testler de demo da
-APK **surecinde** kosar (`debug.tulpar.mode` ozelligi secer), stdout boruyla logcat'e ve
-`files/engine_log.txt`'ye gider. Ek tuzaklar: Huawei'de `run-as` calismiyor ("/data has wrong owner")
-→ cikti **harici** dizine (`/sdcard/Android/data/<pkg>/files`) yazilir ve `adb pull` ile alinir;
-logcat halkasi dakikalar icinde tasar, **dosya asil kaynak, logcat yedek**.
-
-### 8o. Plan "zorunlu" dediyse bile gercek cihaz vermeyebilir — kapiyi rapora cevir
-Plan L2 "zorunlu feature" listesi (`descriptorIndexing`, `timelineSemaphore`, `bufferDeviceAddress`)
-ilk gercek cihazda (Mali-G72, Vulkan **1.1**, 2018 surucusu) **ucu de yoktu** ve `Device::init`
-cihazi reddediyordu: motor telefonda hic acilmiyordu. Bunlar Vulkan 1.2 cekirdegi; 1.1 cihazda
-uzanti bicimleri de yok. Duzeltme: `require_mandatory` varsayilan **false**, eksikler
-`DeviceCaps::missing_mandatory` ile **raporlanir** ve test `[bilgi]` satiri basar (kapi degil, cihaz
-verisi). Ders: "baseline sartimiz" cumlesi de bir hipotezdir; ilk cihaz onu curutebilir. Kapiyi
-silme — rapora cevir ve eksik yol yedegini yaz.
-
-### 8p. Bump ayirici + pencere omurlu kaynak = her yeniden boyutlandirmada sizinti
-`Device::allocate` blok ayiricidir (64 MB blok, bump, **geri vermez**) — sahne omurlu kaynaklar icin
-dogru, ucuz ve belirlenimli. Ama swapchain derinlik goruntusunun omru **pencereye** baglidir: her
-yeniden boyutlandirma/dondurme yeni bir derinlik ayirir ve eskisi blokta gomulu kalir. 2159x1080 D32
-= ~9 MB; birkac dondurme bir bloku, birkac blok yuz MB'lari yer. Kural: **omru farkli olan kaynak,
-ayirma stratejisi de farkli olmali** — pencereye bagli olanlar `allocate_dedicated`/`free_dedicated`
-ile. Testin pozitif kontrolu sart: ayni donguyu blok ayiriciyla kosup **buyudugunu** gosteremiyorsan
-test bir sey olcmuyor olabilir.
-
-### 8q. Boru hattinin `depthBias` birimi SURUCUYE baglidir — Mali'de golgeyi tamamen sildi
-Golge haritasi akne'sine karsi standart recete `VkPipelineRasterizationStateCreateInfo::depthBias`
-(constant 1.25 / slope 2.0). NVIDIA'da dogru gorundu; **Mali-G72'de golge hic cikmadi**. Sebep:
-`depthBiasConstantFactor` "en kucuk cozulebilir derinlik farki r" cinsindendir ve **r
-implementation-defined**'dir (D16 gibi sabit noktali formatlarda surucuye gore degisir). Mali'de r
-buyuk cikinca tum golge yuzeyi isik tarafina itildi (asiri peter-panning) ve sahne golgesiz kaldi —
-hicbir hata, hicbir uyari, yalniz "golge yok". **Kural:** egilim cihazdan bagimsiz birimde olsun —
-golge aramasini DUNYA uzayinda normal boyunca kaydir (`shadow_params.w` metre) + derinlik uzayinda
-kucuk sabit. `depthBias` kullanma. Genel ders: bir gorsel ozelligin "calistigi" yalniz gelistiricinin
-GPU'sunda dogrulanmissa **dogrulanmamistir**; ikinci saticinin GPU'su sart.
-**Kapi:** `renderer_shadow_map_actually_darkens` — golge ACIK/KAPALI iki kareyi karsilastirir ve
-koyulasan piksel sayar; kendi **negatif kontrolu** var (6 m kaydirma → golge kacar, koyulasan 0),
-yani ariza moduna duyarli oldugu gosteriliyor. Masaustu ve telefon ayni sayiyi verdi (2433 piksel).
-
-### 8r. 2B arayuz framebuffer uzayinda cizilirse on-dondurmede 90 derece yatar; atlas tasarsa "font yok"
-Iki cihaz-ozel tuzak, ikisi de yalniz telefonda gorundu. (1) HUD framebuffer piksel uzayinda
-ciziliyordu; Android on-dondurmede framebuffer dikeydir (1080x2159), gorunen ekran yatay — metin
-ekranin sol kenarinda 90 derece yatik cikti. Kural: UI **mantiksal** (gorunen) uzayda cizilir ve 3B
-projeksiyonla **ayni aci** kadar dondurulur (`ui.vert` push sabiti); dokunmatik koordinatlar da o
-uzaydadir. (2) Font atlasi 28 px x 2x oversample x 213 glif 512x512'ye sigmadi; `stbtt_PackFontRanges`
-0 dondurdu, `Font::load` false dondu ve demo "font yok" dedi — masaustunde 14 px'te siginca gorulmedi.
-Kural: sigmazsa atlasi buyut (2048'e kadar) ve sebebi bas; "yukleme basarisiz"i dosya yoklugu sanma.
-
-### 8s. Dogrulama katmani "ETKIN" ama mesaj kanali yok = sahte yesil; Mali linter iki gercek ihlal buldu
-Telefonda (Huawei P20 Pro, Android 10) Khronos dogrulama katmani APK'nin lib dizininden yuklendi,
-`caps.validation_layer=true` yazdi, "0 hata" dedi — ama hicbir mesaj gelmiyordu: `VK_EXT_debug_utils`'i
-ICD/yukleyici `vkEnumerateInstanceExtensionProperties(nullptr)` listesinde vermiyor, uzantiyi **katman**
-saglar ve o liste yalniz katman adiyla sorgulaninca gorunur. Messenger yaratilmadi, "0 hata" olcum degildi.
-Yakalayan sey pozitif kontroldu: LOD kirpan sampler Arm uyarisi vermeliydi, 0 -> 0 kaldi. Kural: (1) katman
-varsa uzantiyi katmanin kendi listesinden de ara; (2) `caps.debug_messenger` yoksa dogrulama testleri
-GECMEZ (0 hata iddiasi yok); (3) her "0 uyari" kapisinin yaninda uyariyi kasten tetikleyen kontrol olsun.
-Ayrica linterin ilk kosumu iki gercek Mali ihlali buldu: her iki sampler `maxLod`'u kirpiyordu
-(`BestPractices-Arm-vkCreateSampler-lod-clamping`; kural `maxLod = VK_LOD_CLAMP_NONE`, mip araligini
-image view sinirlar). PerfDoc arsivlenmis; ardili bu katmanin `validate_best_practices_arm` ayari
-(`rhi/device.cpp`, `VK_EXT_layer_settings` pNext ile). Masaustunde katman `~/.local/share/vulkan/explicit_layer.d`
-altinda (LunarG SDK'dan yalniz katman); telefona `engine/tools/fetch_vvl_android.sh` + `android_run.sh tests`.
-Ayni turda iki ek bulgu: (a) `compositeAlpha=OPAQUE` Huawei yuzeyinde desteklenmiyor (yalniz INHERIT) — yillarca
-tanimsiz davranisla calisirdi; yuzeyin `supportedCompositeAlpha`'sindan sec. (b) Katmanin
-`sparse-index-buffer` taramasi alt-ayirmali tamponun **blok basini** okur (offset yok, VVL issue 45): "%0.00"
-sahte pozitif. Kural: katmanin dogru olcemedigi seyi kendin olc (`Renderer::sparse_mesh_count`) ve dususu
-kimlik adiyla, gerekcesiyle yap; "Arm uyarilarini yok say" gibi genel filtre asla.
-
-### 8t. Tracy: bos iz dort ayri sebepten gelir — port kacirma, dinamik srcloc, kesik baglam, NO_EXIT
-Tracy istemcisi motora baglaninca (ENGINE_TRACY) yakalama uc saat boyunca "0 bolge" verdi; her seferinde sebep
-farkliydi. (1) Onceki telefon kosumundan kalan `adb forward tcp:8086` masaustunde 8086'yi tutuyordu:
-`tracy-capture 127.0.0.1` sessizce telefona (kapali uygulamaya) baglandi, iz 400 bayt. Kural: yakalamadan once
-`ss -ltnp | grep 8086` — kim dinliyor? Betik denetler ve forward'i sonda kaldirir. (2) Dinamik kaynak konumu
-(`___tracy_alloc_srcloc_name`) ile acilan bolgeler yakalanir (5994) ama `tracy-csvexport` istatistiginde
-gorunmez; ad basina statik `___tracy_source_location_data` tablosu kullan. (3) `TracyCZoneCtx` yalniz `id` +
-`active` olarak saklanip `zone_end`'de yeniden kurulunca `TRACY_ON_DEMAND` altindaki `connectionId` alani
-kaybolur ve `___tracy_emit_zone_end` sessizce doner: bolgeler acilir, hicbiri kapanmaz. Baglami ham bayt olarak
-butunuyle sakla (`memcpy`, sizeof static_assert). (4) `TRACY_NO_EXIT` sunucu yoksa cikista SONSUZA dek bekler
-(engine_tests asili kaldi); kullanma, yakalama penceresini kosumun icinde tut. Ayrica: `pkill -f <ad>` kendi
-kabuk komut satirini da eslestirir ve tool cagrisini oldurur (cikis 144); `pkill -x` kullan.
-
-### 8u. `alloc_array_zeroed<T>` kurucu calistirmaz: `-1` varsayilani sessizce 0 olur
-`ModelMesh::skin = -1` (yok) varsayilaniyla eklendi; `out->meshes = arena.alloc_array_zeroed<ModelMesh>(n)` bellegi
-sifirlar, kurucuyu CAGIRMAZ — her mesh "skin 0" oldu, dama kupu icin `cgltf_accessor_read_uint(nullptr)` cokme.
-Testler 67/67'den "COKME testi: content_gltf_loads_checker_cube" a dustu; yeni test gecerken eski test cokuyordu.
-Kural: zeroed dizilerde "yok" anlami 0 olsun (indeks+1 sakla) ya da alani acikca yaz; `alloc_array_zeroed` ile
-"varsayilan uye degeri" birlikte kullanilmaz. Ayni sinif: `ModelClip::skin = -1`, `ModelMaterial::image = -1`.
-
-### 8v. AGDK Swappy ilk sunumda asilir: sebep `SwappyVk_setQueueFamilyIndex` eksikligi, sinif yukleyici hatasi DEGIL
-Ilk teshis (emulator, 2026-09-14) logcat'teki `SwappyDisplayManager ... InMemoryDexClassLoader ... couldn't find
-"libtulparengine.so"` satirina takildi ve "API >= 30 Java simi" diye yazildi; telefon (Android 10) ayni sekilde asilinca
-varsayim coktu. A/B (2026-09-15): gomulu dex'i APK'ya koyup (`classes.dex`, hasCode=true) hata susturuldu ama asilma
-surdu; dex'siz + `SwappyVk_setQueueFamilyIndex(dev, queue, aile)` init'ten once → 59.8 fps. Aile bildirilmeyince 3
-sunum "tamamlanir" (SwappyVk_queuePresent doner), sonra ana thread `binder_ioctl_write_read` beklemesinde kalir —
-goruntu hic ekrana ulasmaz, acquire donmez, ekran siyah. Kural: (1) Swappy'de kuyruk ailesi ZORUNLU (basliktaki
-"needs to know" ciddiye alinir), (2) "init basarili" hicbir sey demek degil — kare sayaci ilerlemeli, (3) logcat'teki
-ilk kirmizi satir kok neden olmayabilir; A/B ile ayir. Bekci: 15 s ilerleme yoksa host /proc durumunu basar ve cikar
-(siyah ekranda 300 s bekleme yok). Swappy acikken sunum yolunda kare basina 7 `operator new` var (olculdu).
-
-### 8w. CI macOS'un GPU'su sanal ("Apple Paravirtual device"): piksel kapilari orada olculmez
-PR #321'in ilk tam macOS kosumunda (daha once engine_tests fizikten sonra cokuyordu; bu kosumda cokme yok,
-sebebi bilinmiyor) 6 renderer/content testi dustu: golge koyulasmadi, nokta isik kirmizi piksel vermedi, dama
-dokusu keskin gecis vermedi, LOD silueti, iskeletli boru hic cizilmedi, sRGB yedek yolu farkli — hepsi piksel
-sonucu. Ayni testler RTX (Linux), lavapipe (CI Linux), Mali (telefon) ve gfxstream (emulator) ile gecer. Karar:
-`test::gpu_is_virtual` ile bu cihazda piksel kapilari GORUNUR ATLANDI; CPU tarafi (analitik skinning, meshopt
-istatistigi, KTX2 cozumu) kosmaya devam eder. Gercek bir Mac'te MoltenVK sonucu ayri konu (olculmedi).
-
-
-### 8x. Bilesen bitleri kapaliyken alanlar veri degildir: esitlik/no-op tespiti bilesene gore
-`SceneEntity` tum bilesenlerin alanlarini tasir (model, animasyon, isik, govde); dosyaya yalniz biti acik olanlar
-yazilir. Ilk `scene_entity_equal` her alani karsilastirdi: testin kopyalanan `e`'sinde kalan `phase`/`asset`
-(bileseni kapali) yaz→oku sonrasi varsayilana dondu, gidis-donus kapisi 3 varlikta dustu — metin baytlari ise
-AYNIYDI. Ayni hata gunlukte no-op tespitini de bozar (bilesen kapali alan degisince "islem" kaydedilir). Kural:
-esitlik = dosyaya giden alanlar; bit kapaliysa alan yok sayilir. Kapi: `scene_text_roundtrip_is_deterministic`.
-
-### 8y. fish kabugunda `set -- $x` bash degil: deney degiskenleri bos kalir, A/B ikisi de varsayilanla kosar
-Bash tool bu makinede fish acar. `for exp in "A VAR=0" "B VAR2=0"; do set -- $exp; kv=$2` fish'te bolme yapmaz:
-`$kv` bos, iki "farkli" kosum da ayni yapilandirmayla gecti ve sonuc "ikisi de calisiyor" gibi gorundu (2026-09-15,
-Swappy A/B). Kural: cok adimli/degiskenli deneyler `bash betik.sh` dosyasiyla kosulur; kosumun basinda etkin
-degiskenler loga basilir (`[android] swappy DENEY: ...` satiri gibi) — cikti tarafinda dogrulanmayan deney yok sayilir.
-
-### 8z. Huawei'de `abort()`/tombstone logcat crash tamponuna dusmez; takilan thread'i surec icinden teshis et
-Bekci `abort()` etti, surec oldu ama `logcat -b crash` 0 satir, "F DEBUG" yok; boru uzerinden yazilan son satirlar da
-surecle birlikte kayboldu (stdout okuyucu thread'i olur). Sonraki kosumun `logcat -c`'si onceki kaniti da sildi.
-Kural: (1) teshis surec icinden: `/proc/self/task/<tid>/{stat,wchan,syscall}` + SIGUSR1 ile `crash_capture_frames`
-(kesilemez beklemede yanit vermez, wchan yine konusur), sonra `usleep` + `_exit` (boru bosalsin), (2) kosum betigi
-surec olunce beklemeyi keser (`pidof`), (3) kanit iceren logcat'i bir sonraki kosumdan ONCE dosyaya cek.
-
-### 8aa. Renderer istatistiği kayıtta sayılır: `record`tan önce okunan `draws` önceki karenindir
-`Renderer::draw()` kuyruğa ekler, `stats_.draws` ancak `record()`ta atanır. Blob runtime testi `rt.draw()`un hemen
-ardından `ren.stats().draws == 6` bekledi, 0 gördü — "runtime hiç çizmiyor" sanıldı; çizim kuyruktaydı, sayaç henüz
-güncellenmemişti (2026-09-15). Kural: istatistik kayıt/submit **sonrasında** okunur; "0 çizim" görünce önce sayacın
-ne zaman güncellendiğine bak, kuyruğun boş olduğuna değil. Kapı: `scene_runtime_draws_blob_entities_offscreen`
-(kayıt sonrası sayı + piksel farkı; boş-boş 0 kontrolü).
-
-### 8ab. Ön-döndürme unutulunca 3B yan yatar ama HUD DÜZGÜN görünür — ekran görüntüsü yanıltır
-Tulpar köprüsünün ilk emülatör koşumunda zemin neredeyse dikeydi, küre elipse dönmüştü; **HUD yazısı ise
-tertemiz ve düz** duruyordu. Sebep: projeksiyon fiziksel (döndürülmüş) framebuffer oranıyla kuruldu ve
-`swap.rotation_radians()` clip uzayında uygulanmadı — oysa `ui_begin` dönüşü zaten parametre olarak alıyor,
-o yüzden arayüz doğru çıktı. Kural: Android'de en-boy oranı **logical_extent**'ten, projeksiyon
-`Mat4::rotate({0,0,1}, rotation)` ile çarpılır (demo_app bunu yapıyordu, köprüye taşınmadı). "Arayüz düzgünse
-render de düzgündür" çıkarımı YANLIŞ; iki yol dönüşü ayrı alıyor. Tuzaklar 8k/8r'nin köprüdeki tekrarı.
-
-### 8ac. Tulpar'da bit kaydırma ve onaltılık literal yok; `log` doğal logaritmadır
-Köprü sarmalayıcısı ilk sürümde `(r << 24) | ...` ve `0xE63946FF` yazdı: **ikisi de lexer'da yok**, gömülü
-kütüphane sessizce ayrıştırılamadı ve hata "senin dosyanda 44. satır" diye değil, `(stdin):44` diye çıktı
-(gömülü kaynak). Ayrıca `log("...")` yazınca "fonksiyon bulunamadı" değil, **matematik `log`una** çakışma
-alınır — sarmalayıcı `logla()` oldu. Kural: yeni bir `lib/*.tpr` yazarken renk paketlemeyi `tame`'in
-`rgb()`'sinden (çarpma), ad seçimini ise typeinfer builtin tablosundan doğrula.
-
-### 8ad. Girdi cihazı yokken erken dönen doğrulayıcı, yanlış tuş adını SESSİZ yutar
-`teng_key_down` önce `if (!g->in) return 0;` yapıyordu: headless'ta (ve Android'de klavye yokken) yanlış
-yazılmış `"SPCAE"` hiç şikâyet etmeden hep false döndü — "tuş çalışmıyor" hatası saatlerce sürebilirdi.
-Kural: **ad/arg doğrulaması önce, cihaz kontrolü sonra**; doğrulama hatası her kipte loglanır. Kapı:
-`bridge_runs_a_scripted_game_headless` geçerli adın sayaç artırmadığını (kontrol) ve geçersizin artırdığını ölçer.
-
-### 8ae. `install_run.sh` paket adını sabit tutuyordu — her yeni oyunda "Activity does not exist"
-`tulpar build --target=android` paket adını **çıktı adından** türetiyor (`dev.tulparlang.<ad>`), oysa koşum
-betiği `dev.tulparlang.game` diye başlatmayı deniyordu; APK kuruluyor, `am start` "Error type 3" veriyordu.
-Betik artık paketi APK'nın yanındaki staging manifest'inden (ya da `TULPAR_ANDROID_PKG` / aapt2) okuyor ve
-başlarken basıyor. Kural: kurulum ile başlatma arasındaki kimlik **tek yerden** gelmeli.
-
-### 8af. Profiler çalışma tamponu kare kapasitesinin İKİ KATI olmalı; azı 300. karede süreci abort eder
-`Profiler::frame_stats(scratch, count)` tamponun ilk yarısını örnek, ikinci yarısını sıralama alanı olarak
-kullanır ve `scratch.size() >= count*2` assert'ler. Köprü 600 kapasiteyle 600'lük tampon verdi: 300 kareye
-kadar sorunsuz, sonrasında **kapanışta** `ENGINE_ASSERT` → SIGABRT. Sinsi tarafı: masaüstü koşumlarım 120–200
-kareydi, hiç düşmedi; emülatörde 1984 kare koşan oyun **kapanışta çöktü ve ben fark etmedim**, çünkü logda
-"kapanis" satırının yokluğuna değil, hata satırının varlığına bakmıştım. Aynı hata `editor_app.cpp`'de de
-duruyordu (3 karelik headless koşum yüzünden hiç patlamamıştı). Kural: tampon = 2 × `frame_capacity`; ve
-"bitiş satırı YOK" da bir hata işaretidir, sessiz başarı sayılmaz. Kapı: köprü testi 365 kare koşar.
-
-### 8ag. Android varlıkları ALT DİZİNE montaj edilir ama `AAssetManager_openDir` alt dizin adı vermez
-`tulpar build --target=android` varlık dizinini kaynak yoluyla montaj ediyor
-(`TULPAR_ANDROID_ASSETS=examples/assets` → APK'da `assets/examples/assets/...`), böylece masaüstündeki göreli
-yol cihazda da tutuyor. Ama native `AAssetManager_openDir(mgr, "")` yalnız **o dizindeki dosyaları** listeler,
-alt dizin adlarını vermez — kök taraması hiçbir şey bulamaz ve oyun "varlık yok" der. Dizin adlarını yalnız
-Java tarafındaki `AssetManager.list()` veriyor. Köprü host'u JNI ile özyinelemeli geziyor (dizin = list()
-boş değil), `mkdir` + çıkarma yapıyor ve sayıyı logluyor (`varlik 21 dosya, 7 dizin`).
-
-### 8ah. Gölge atlasında iki tuzak: komşu kademeye taşan PCF ve kenetlenmemiş kutunun "yürüyen" gölgesi
-Kademeler tek dokuda yan yana durunca 3x3 PCF tile sınırında **komşu kademenin** derinliğini okur ve orada
-ince bir yanlış gölge şeridi çıkar; çözüm örneklemeyi tile'ın bir texel içinde tutmak (`inset`). İkincisi:
-kademe kutusunun merkezi odakla (kamera) birlikte sürekli kayarsa gölge kenarları her karede yarım texel
-oynar ve statik sahnede bile "yürür"; çözüm merkezi **ışık uzayında texel katına yuvarlamak**
-(`cascade_matrix`). İkisi de açılışta görünmez, hareket edince ortaya çıkar — bu yüzden tek kare ekran
-görüntüsü bu sınıfı doğrulamaz.
-
-### 8ai. Son işlem yolu kendi temizleme rengini kullanır: bloom'u açınca gökyüzü siyaha döner
-Post açıkken sahne artık çağıranın hedefine değil **iç HDR hedefine** çiziliyor ve o hedef `post_clear` ile
-temizleniyor (varsayılan siyah). Bloom A/B ölçümünde 112 bin piksel fark çıktı; bakınca farkın çoğu hale değil
-**arka plandı** — post kapalıyken mavi-gri olan gökyüzü açıkken simsiyahtı. İç hedefin temizleme rengi, post
-kapalıyken kullanılan hedefin rengiyle eşitlenince fark 26 bine indi ve geriye yalnız gerçek hale kaldı.
-Kural: yeni bir geçiş zinciri eklerken **temizleme/clear değerleri de sözleşmenin parçasıdır**; A/B ölçümünde
-"fark var" yetmez, farkın NEREDE olduğuna bak.
-
-### 8aj. Bayat arşiv denetimi TEK sembol ailesine bakıyordu: "temiz" derken web hedefi tamamen kırıktı
-`tests/dist_archive_audit.py` tam olarak "arşiv bayat mı" sorusunu eyleme çevirmek için yazılmıştı, ama yalnız
-`aot_tm_*` (tame) tablosuna bakıyordu. Ölçüldü (2026-09-15): denetim **"dist arsiv denetimi temiz"** dedi, aynı
-anda `tulpar build --target=web` **her** oyunda `undefined symbol: aot_intern_string` ile düşüyordu — çekirdek
-runtime sembolü tablonun dışındaydı. Aynı kör nokta Android'de de vardı: `aot_http_request` yoktu, yani skor
-tablosu kullanan her Android derlemesi link'te ölecekti. Kural: denetim, **codegen'in adıyla bildirdiği** sembol
-kümesini (LLVMAddFunction literalleri + tablolar) hedefin arşiv kümesine karşı denetlemeli; `nm` çıktısında
-**tür harfi U olan satır TANIMSIZ demektir**, onu "var" saymak denetimi sahte yeşile çevirir. Hedefte bilerek
-olmayan aileler (async, TLS) sebebiyle listelenir, sessizce yok sayılmaz.
-
-### 8ak. wasm32'de işaretçi 4 bayt: codegen'in sabitlediği nesne başlığı 32 değil 20 bayt
-AOT, dizi erişiminin hızlı yolunu satır içi GEP ile yapıyor ve `ObjArray` düzenini kendi kuruyordu —
-başlık dolgusu **sabit 28 bayt** yazılmıştı, yani 64-bit varsayımı. wasm32'de `Obj` 20 bayt (işaretçi 4), bu
-yüzden runtime'ın `static_assert`'leri web derlemesini kırıyor, `wasm/dist` tazelenemiyor ve hedef sessizce
-çürüyordu. Üstelik `backend->target_web` **`llvm_init_types`'tan SONRA** atanıyordu: tip gövdesi kurulurken
-bayrak hep 0 görünüyordu. Kural: hedefe bağlı her düzen kararı, bayrağın **kurulduğundan emin olunan** noktadan
-sonra alınır; runtime'daki düzen kilidi de iki işaretçi boyutunu ayrı ayrı sabitler, tek bir 64-bit iddiası
-yazmak 32-bit hedefi kapatır.
-
-### 8al. Her GPU kapısı kendi `VkInstance`'ını açarsa, SONRAKİ kapılar sessizce ATLANDI'ya düşer
-Ölçüldü (2026-09-15, bu makine): her `vkCreateInstance` NVIDIA ICD'sini `dlopen`'lıyor, `libnvidia-tls.so`
-initial-exec TLS istiyor ve glibc'nin "static TLS surplus" alanı dlopen/dlclose döngülerinde **geri
-verilmiyor**. Süreçte belli sayıda instance'tan sonra yükleyici `cannot allocate memory in static TLS block`
-→ `Found no drivers!` diyor ve `vkCreateInstance` `VK_ERROR_INCOMPATIBLE_DRIVER` dönüyor. Sonuç sinsi: yeni
-bir GPU kapısı EKLEMEK, kendisi geçerken **sonradan koşan başkalarının** kapılarını (editör ImGui, ışık
-gizmosu, köprü) görünür `skip`'e düşürüyor — takım yeşil kalıyor ama kapı sayısı sessizce eriyor. Kural: yeni
-GPU kapıları **cihazı/instance'ı paylaşsın**; ayrı instance yalnız doğrulama sayaçlarını kirletmemek gibi
-gerçek bir sebep varsa açılsın. Belirti: "geçen test sayısı aynı ama ATLANDI arttı".
-
-**Mekanizma ölçüldü (2026-09-16):** sebep Vulkan değil, **glibc'nin statik-TLS fazlası**. NVIDIA ICD'si
-`dlopen` edildiğinde aldığı statik-TLS bloğunu kapanışta geri vermiyor; her yeni `VkInstance` bir tur daha
-tüketiyor ve süreç sınıra dayandığında sonraki `dlopen` başarısız oluyor — üst katmana "Vulkan cihazı yok"
-diye görünüyor. Yani hata, onu tetikleyen kapıda değil **ondan sonrakilerde** patlıyor; yeni bir kapı
-eklemek, kendisi geçerken başkalarının kapısını eritiyor. Somut vaka: beş yeni PBR kapısı kendi
-instance'ını açtı ve **25 kapı** sessizce ATLANDI'ya düştü (149/149/0 → 159/1/25). Düzeltme: beş kapı tek
-bir paylaşılan cihazı kullanıyor ve cihaz süreç boyunca yaşıyor. 8an yüzünden paylaşılan cihaz **kendi
-`VkApi` tablosunu** kullanmalı — aynı dosyadaki başka kapılar kendi cihazlarını açıp kapatıyorsa ortak
-tabloyu ezerler.
-
-Denetlenebilir kural: `engine_tests` özeti **atlanan sayısını da basıyor**; GPU'su olan bir makinede o sayı
-**0 olmalı**. "X passed" tek başına yeşil sayılmaz.
-
-### 8am. Türetilmiş ama DİSKTE DURAN dosya bayatlayınca kapı sessizce "atlandı"ya düşer
-`examples/assets/arena.sahneb` türetilmiş (gitignore'lu) bir dosya; sahne blob formatı **sürüm 2**'ye
-çıkınca diskteki kopya v1 kaldı. Motor onu doğru biçimde reddediyordu, ama `tests/engine_bridge.test.tpr`'nin
-sahne kapısı "dosya açılamadı → görünür atlama" yoluna düşüyor ve suite **yeşil** kalıyordu: kapı vardı, bir
-şey ölçmüyordu. Kural: türetilmiş girdi kullanan kapı, dosyayı **kendisi üretmeli** (test derleme adımını
-çağırmalı) ya da bulamadığında ATLAMAK yerine KIRMIZI olmalı. Aynı sınıf: `wasm/dist` ve `android/dist`
-arşivleri (Tuzaklar 8aj). Genel kural: "atlandı" sayısı sessizce artıyorsa, kapılar erimiş demektir.
-
-### 8an. Aynı `VkApi` tablosuyla ikinci cihaz açmak, paylaşılan cihazın giriş noktalarını EZER
-`VkApi` cihaz düzeyindeki fonksiyon işaretçilerini tek tabloda tutuyor. İki testin aynı tabloyla iki ayrı
-`VkDevice` açması, ikinci `init` sırasında tablodaki adresleri ikinci cihazınkilerle **değiştiriyor**; ikinci
-cihaz kapanınca ilk cihaz üstünden yapılan sonraki çağrı geçersiz adrese atlıyor (ölçüldü: `offscreen_create`
-içinde SIGSEGV). Kural: paylaşılan cihaz varken ayrı bir cihaz açman gerekiyorsa **ayrı bir `VkApi` tablosu**
-kullan. Bu, 8al'in (her kapının kendi instance'ını açması) ikizi: biri sessiz atlama, bu ise çökme üretir.
-
-### 8ao. Tazelik denetimi yanlış BİRİMİ karşılaştırınca her şeyi "bayat" ilan eder — ve inandırıcı görünür
-`tests/paket_boyut_audit.py`'ye SPIR-V tazelik denetimi eklerken üretilmiş `*_spv.h` başlıklarını **bayt**
-dizisi sanıp `0x[0-9a-f]{1,2}` ile taradım; başlıklar aslında 32-bit **kelime** tutuyor (`0x%08x`). Regex hiç
-eşleşme bulmadı, denetim 21 shader'ın 21'ini birden "BAYAT — GPU eski shader'i kosturur" diye bildirdi. Çıktı
-tamamen ikna edici: her satır gerçek bir bayt sayısı veriyordu (`0 != 1640 bayt`). Tuzağın asıl yüzü sessiz
-yeşilin **aynadaki hali**: yeni bir kapının ilk koşusu KIRMIZI olduğunda, refleks "demek ki gerçekten bozuk"
-olur ve insan kaynağı düzeltmeye girişir — oysa bozuk olan ölçüm. Kural: yeni bir kapının ilk sonucu
-**makullük sınavından** geçmeli. "Hepsi bozuk" (21/21) ile "hiçbiri bozuk değil" aynı şüpheyi hak eder;
-ikisi de tipik olarak ölçümün hiçbir şeye bakmadığı anlamına gelir. Somut kontrol: denetimin gördüğü ham
-veriyi bir kez yazdır (kaç kelime okundu?) — sıfır okuyorsan karşılaştırma değil ayrıştırma bozuktur.
-
-### 8ap. Aynı `LLVMModule`'ü İKİ hedef için emit etmek — ikinci hedef sessizce bozuk kod alır
-Android hedefi tek modülden iki ABI üretiyor: önce `arm64-v8a`, sonra `x86_64`. `LLVMTargetMachineEmitToFile`
-**saf bir okuma değildir**: CodeGen boru hattı modülü YERİNDE değiştiren IR geçişleri içerir
-(`PreISelIntrinsicLowering`, `AtomicExpand`, `ExpandLargeFpConvert`, `SelectOptimize`, …) ve `LLVMSetModuleDataLayout`
-veri yerleşimini de hedefe göre damgalar. Yani ilk emit'ten sonra elde kalan şey ön-uç IR'i değil, **o hedefe
-göre alçaltılmış IR**'dir; ikinci emit onun üstüne biner.
-
-**Ölçülen sonuç (2026-09-15, emülatör):** `examples/engine_aksiyon.tpr` ilk karede SIGSEGV veriyordu. Motorun
-kendi çökme raporu faili tam yerinden söyledi: `t_menu_ciz.f+576`. Disassembly: 16 bayt hizalı `movapd`,
-8 mod 16 olan `0x48(%rsp)` yuvasına yazıyordu. Masaüstü ikilisinde aynı fonksiyon `0x40(%rsp)` (hizalı)
-kullanıyor. Kanıt tek komutla kapandı: aynı optimize IR `llc -mtriple=x86_64-linux-android34
--relocation-model=pic` ile **tek başına** derlendiğinde doğru yuvayı (`0x40`) üretti — fark yalnızca
-"bu modül daha önce başka bir hedef için emit edildi mi" idi. Düzeltme: her ABI kendi `LLVMCloneModule`
-kopyasından üretiliyor (`emit_object_with_triple(..., clone_module)`).
-
-**Neden bu kadar sinsi — üç ayrı maskeleme birden:**
-1. **İLK ABI doğru üretilir.** arm64 (gerçek telefon) kusursuz çalışır; yalnız ikinci sırada üretilen x86_64
-   (emülatör) bozulur. İnsanın refleksi "emülatör işte" olur ve hata emülatörde aranır.
-2. **`fault_addr: 0x0` null gibi görünür.** Hizalama hatası (GP fault) SIGSEGV'yi `si_addr = 0` ile verir;
-   yığın izi olmayan bir null dereference avına çıkılır. Ayırt edici işaret: faulting komut `rsp`-göreli
-   bir `movapd`/`movaps` ise sorun eksik bellek değil, YANLIŞ HİZADIR.
-3. **Link ve derleme yeşildir.** `-Wl,--no-undefined` dahil her şey geçer; hata yalnız o kod yolu ilk kez
-   çalıştığında görünür — burada ana menünün ilk çizimi, yani kurulumun tamamı loglandıktan SONRA.
-
-**Kural:** bir `LLVMModule`'den birden fazla hedef için nesne üretiyorsan **her hedef için klonla**. Aynı
-kural başka bir yerde daha geçerli: `llvm_backend_optimize` zaten bu yüzden `LLVMCloneModule` üstünde
-deneme yapıyor. Genel biçimi: *"aynı IR'i iki kez tüketmek" bir varsayımdır, ve LLVM'de yanlıştır.*
-
-### 8aq. Var olan bir sembolün İMZA değişikliği, "sembol var mı" denetiminden YEŞİL geçer
-`aot_input()` sıfır argümanlıydı; `input("You: ")` istemi sessizce düşüyordu. Düzeltme sembolü
-`aot_input(VMValue)` yapmak — **yeni sembol değil, var olanın imzası**. `wasm/dist` ve `android/dist`
-altındaki ön derlenmiş arşivler eski imzayı taşır ve `tests/dist_archive_audit.py` sembolün **varlığını**
-sınar: sembol hâlâ "var" göründüğü için denetim temiz der. Ölçüldü: bayat arşivle web derlemesi
-`wasm-ld: warning: function signature mismatch: aot_input — defined as (i32,i32)->void in <obj>, as
-(i32)->void in libtulpar_runtime_web.a` diyor ama **link yine de tutuyor** ve `.html` üretiliyor; hata
-ancak tarayıcıda, o çağrıya gelindiğinde ortaya çıkıyor.
-
-Kural: yeni builtin **eklemek** ile var olanın imzasını **değiştirmek** ayrı risk sınıflarıdır. İkincisi
-arşiv yenilemesiyle **aynı turda** yapılır; ayrı turda yapılırsa ortada hiçbir kırmızı olmadan bozuk bir
-ağaç kalır. Denetim tarafındaki karşılığı `check_archive_freshness()`: sembol denetimi "ne **eksik**"
-der, tazelik denetimi "ne **bayat**" der — bu sınıfı yalnız ikincisi görür. Kaynak listesi elle yazılmaz,
-sürücünün kendi `warn_if_prebuilt_archive_stale` listesinden okunur ki sürücüyle denetim ayrışamasın;
-desen tutmazsa denetim "temiz" demek yerine **kapsamını kaybettiğini** söyleyip kırmızı olur.
-
-### 8ar. `rm -rf <ortak dizin>` komşunun türetilmiş çıktısını da siler — ve bunu kimse görmez
-`android/build_tame_android.sh` her koşumda `rm -rf "dist/$abi"` yapıyordu. O dizin yalnız kendisinin
-değil: `engine/tools/build_bridge_android.sh`'ın ürettiği **11 motor arşivi** de orada yaşıyor. Betiği
-koşturmak motorun bütün arşivlerini siliyor, `import "engine"` eden her Android derlemesi link'te ölüyor
-ve **masaüstünde hiçbir şey kızarmıyor** — çünkü masaüstü o arşivlere hiç bakmıyor. Betik artık yalnız
-kendi çıktılarını siliyor (`rm -rf "$OBJ"` + kendi iki `.a`'sı).
-
-Genel biçim: bir dizin **paylaşılıyorsa** temizlik `rm -rf <dizin>` değil, **ürettiğin dosyaların adıyla**
-yapılır. Belirtisi sinsi çünkü hasar, betiği koşturan kişinin ilgilenmediği bir hedefte ortaya çıkıyor:
-tame'i yeniden kuran kişi motorun bozulduğunu göremez. `tests/dist_archive_audit.py` bunu "arşiv YOK"
-diye yakalar — ama ancak koşturulursa; `build.sh suites` içinde olmasının değeri tam olarak budur.
-
-### 8as. `vkGetDeviceProcAddr`'in verdiği yordam CİHAZA ÖZGÜDÜR — tek global "gerçek işaretçi" çökertir
-PSO önbelleğini bütün pipeline kurulumlarına bağlamak için `VkApi` tablosuna bir ara yordam (thunk)
-takıldı. İlk yazımı **tek global** bir "gerçek `vkCreateGraphicsPipelines`" işaretçisi tutuyordu. Oysa
-`vkGetDeviceProcAddr`'in döndürdüğü adres o **cihaza** aittir: kendi cihazını açıp kapatan bir test, globali
-kendi (artık ölü) cihazının yordamıyla değiştiriyor, ardından paylaşılan cihaz üstündeki ilk pipeline
-kurulumu **SIGSEGV** veriyordu (ölçüldü: `render_graph_gpu_cull_indirect_matches_cpu_path`).
-
-Çözüm: her kanca yuvası **kendi** gerçek işaretçisini tutar, thunk gelen `VkDevice`'a göre seçer; hiçbir
-yuvaya uymayan bir çağrı **çökmez** — hata döner ve sayılır (`pso_unrouted_calls()`, kapı 0 bekler). O
-sayaç olmasaydı yanlış yönlendirme sessiz kalırdı.
-
-Bu, 8an'in (aynı `VkApi` tablosuyla ikinci cihaz açmak giriş noktalarını ezer) aynı ailesi ve genel biçimi
-şu: **Vulkan'da cihaz düzeyindeki hiçbir fonksiyon işaretçisi süreç genelinde geçerli değildir.** Bir
-işaretçiyi global tutuyorsan, onu hangi cihazdan aldığını da tutmak zorundasın.
-
-### 8at. Aralanmamış A/B süreç ölçümü makine yükü kaymasını "kazanç" gibi gösterir
-PSO önbelleğinin uçtan uca kazancı önce SOĞUK→SICAK sırasıyla ölçüldü ve **21 ms kazanç** çıktı. Ölçüm
-A/B/**C** olarak aralanınca (soğuk / sıcak / bozuk-önbellek, üçü dönüşümlü) fark **sıfırlandı**: 203.3 /
-201.0 / 200.2 ms medyan. Yani 21 ms, önbelleğin değil makinenin o sırada boşalmasının eseriydi. Aynı
-ölçümün mutlak değeri yüke aşırı duyarlı: derleme CPU'yu doldururken pipeline kurulumu 98–120 ms, boş
-makinede ~11 ms.
-
-Kural: bir iyileştirmenin A/B'si **dönüşümlü** koşulur ve mümkünse **zamanlamadan bağımsız** bir kanıtla
-desteklenir. Burada asıl kanıt süre değil, **önbellek büyümesi** oldu: soğuk koşumda dosya 0 → 203 249 B
-büyüyor, sıcak koşumda **+0 B** — yani 15 varyantın hepsi diskten isabet ediyor. Bu sayı makine yükünden
-etkilenmez. Ölçemediğin şeyi iddia etme: süreçler arası uçtan uca kazanç bu masaüstünde **ölçülemedi** ve
-öyle kaydedildi.
-
-### 8au. Android'de `shutdown` çoğu zaman HİÇ koşmaz — kapanışta yazılan şey hiç yazılmaz
-Kalıcı PSO önbelleği `Device::shutdown()` içinde diske yazılıyordu; masaüstünde kusursuz çalışıyor.
-Emülatörde ölçüldü: uygulama iki kez açılıp kapandıktan sonra bile log hâlâ **"dosya yok (ilk çalıştırma)"**
-diyordu. Sebep: Android'de uygulamalar temiz kapanmaz — sistem (ya da `am force-stop`, ya da kullanıcının
-uygulamayı kapatması) **süreci öldürür**, `shutdown` hiç çağrılmaz. Yani önbellek, tam da en çok ihtiyaç
-duyduğu platformda **asla oluşmuyordu** ve bunu hiçbir şey kızartmıyordu: oyun her açılışta çalışıyor,
-sadece bütün boru hatlarını yeniden kuruyor.
-
-Düzeltme: kurulum biter bitmez yaz (o noktada ön ısınma bitmiş, bilinen bütün varyantlar kurulu), kapanıştaki
-yazma masaüstü için yedek kalsın. Ölçülen sonuç (emülatör, temiz kurulum → öldür → yeniden aç):
-soğuk **6.5 ms** / 168 495 B yazıldı, sıcak **1.1 ms** — 5.9x, ve bu kazanç süreçler arası, yani gerçek.
-(Aynı kazanç masaüstünde **ölçülemedi**; bkz. 8at. Ölçümün doğru platformda yapılması gerekiyordu.)
-
-Genel biçim: **mobilde "çıkışta yap" diye bir kanca yoktur.** Kalıcı olması gereken her şey (kayıt dosyası,
-önbellek, telemetri) üretildiği anda ya da bir yaşam döngüsü duraklamasında yazılır. Bir masaüstü kapanış
-yolunun çalıştığını görmek, mobilde çalıştığına dair hiçbir kanıt değildir.
-
-### 8av. Ölçülen değerden türetilen eşik, mevcut yanlışı KUTSAR
-`tests/paket_boyut_audit.py`'ye eşikleri koyarken kural şuydu: "ölçülenin ~2 katı — amaç bir gün büyüdü
-demek değil, bir anda ZIPLADI demek". APK için ölçülen 71 MB'dı, eşik 96 MB kondu ve denetim **yeşil**
-verdi. Eşik doğru çalışıyordu; yanlış olan **71 MB'ın kendisiydi**: linkten çıkan `.so` hiç
-striplenmiyordu (arm64 36.3 MB, x86_64 33.8 MB — tamamı sembol ve hata ayıklama bilgisi). Strip'ten sonra
-5.4 / 5.7 MB, APK **71 MB → 11.6 MB** (6.1x).
-
-Tuzağın biçimi: bir eşiği "bugünkü ölçüm + pay" diye koymak, bugünkü değeri **normal ilan eder**. Denetim
-o andan sonra yalnızca *değişimi* görür, *yanlışlığı* değil — ve sayı ne kadar büyükse, ona eklenen pay da
-o kadar büyük olur, yani hata büyüdükçe denetim gevşer. Kural: bir eşik koyarken "bu sayı **olması
-gereken** sayı mı?" diye ayrıca sor. Cevabı bilmiyorsan eşiği koy ama **yanına sorusunu da yaz**; yoksa
-altı ay sonra kimse o 96'nın nereden geldiğini sorgulamaz.
-
-İkinci yarısı da kayda değer: çıplak strip **teşhis yeteneğini öldürür**. Bu depoda `t_menu_ciz.f+576`
-satırı Android x86_64 kod üretimindeki hizalama hatasını tam yerinden gösterdi (8ap); stripli bir `.so`'da
-o ad yoktur. Doğru çözüm ikisinden birini seçmek değil: striplenmemiş kopya `<stage>/symbols/<abi>/`
-altında saklanıyor, `android/symbolize.sh` adresi geri çözüyor, ve denetim **her ikisini birden** şart
-koşuyor — stripsiz `.so` da kırmızı, sembol kopyası olmayan stripli `.so` da kırmızı. İkinci kontrol
-olmasaydı "strip et, sembolleri at" yolu paketi küçültüp denetimi yeşil bırakır, kaybı ancak bir sahada
-çökme anında fark ederdik.
-
-### 8aw. `static_assert(sizeof(...))` yerleşimin yalnız YARISINI görür — alan sırası değişimi ondan geçer
-CPU-GPU arayüzünde bir shader bloğunun std140/std430 yerleşimi ile C++ struct'ının bayt yerleşimi
-**sessizce ayrışabilir**: ne derleyici, ne linker, ne Vulkan doğrulama katmanı bunu söyler. GPU başka bir
-ofsetten okur, görüntü "biraz yanlış" olur. Bu depoda tam bu sınıfın bir örneği yaşandı (Frame UBO'su için
-elle yazılan `static_assert` 80 bekliyordu, gerçek 96'ydı — 6 vec4).
-
-Asıl bulgu: `static_assert(sizeof(X) == N)` bu sınıfın **yarısını** yakalar. Ölçüldü (2026-09-16):
-`MaterialUbo`'nun iki alanı yer değiştirildi — boyut aynı kaldı, depodaki `static_assert(sizeof(...) == 64)`
-**hâlâ geçti**, ama GPU'nun okuduğu `pbr` alanı artık `emissive`'in baytlarını okuyordu. İddia edilmedi,
-**derleyiciye sorduruldu**: bozuk tanım + depodaki assert ayrı bir TU'da derlendi ve geçti.
-
-`tests/layout_audit.py` + `engine/tools/spirv_reflect.py` bunu alan alan denetliyor (ofset / boyut / dizi
-adımı / matris adımı). Üç tasarım kararı, hepsi bir kör noktayı kapatıyor:
-1. **Yerleşim SPIR-V'den okunuyor, GLSL metninden değil.** GLSL'den std140 kurallarını yeniden
-   hesaplasaydık denetim, denetlediği şeyin *aynı varsayımını tekrarlardı* — bu deponun
-   "tekrarlanan varsayım kendini gizler" sınıfı. `OpMemberDecorate Offset` glslc'nin gerçekten ürettiği
-   sayıdır.
-2. **C++ yerleşimi derleyiciye sorduruluyor** (struct başlıktan olduğu gibi alınıp geçici bir TU'ya
-   konuyor, `&üye - &nesne` / `sizeof` / `alignof` ölçülüyor) — elle hesaplanan tek bir sayı yok.
-3. **Kapsam sessizce daralamaz:** eşleşmeyen her blok ya gerekçesiyle `KAPSAM_DISI` sözlüğünde kayıtlı,
-   ya KIRMIZI. Aksi halde "eşleştiremedim, o hâlde temiz" yolu açık kalırdı.
-
-Operasyonel not: **`glslc -O` `OpName`/`OpMemberName`'i siler** — depodaki SPIR-V'de üye adı yoktur
-(`m0, m1, …`). SPIR-V üzerinden iş yapacak her araç bunu bilmeli; adlar GLSL kaynağından gelmek zorunda,
-ve GLSL üye sayısı SPIR-V üye sayısıyla tutmazsa ad eşlemesi sessizce kaymasın diye KIRMIZI olmalı.
-
-### 8ax. Vendor kütüphanesinde de 8u var: cgltf `texture_view.scale` malzeme düzeyinde varsayılansız
-`cgltf_parse_json_texture_view` `scale` alanını **yalnız o JSON nesnesi varsa** 1'e kuruyor; malzeme
-düzeyinde bir varsayılan yok. Yani bir glTF malzemesinde `normalTexture` yazılı DEĞİLSE
-`material.normal_texture.scale` **sıfır** kalır. Koşulsuz okuyan bir içe aktarıcı bütün normal haritalarını
-sıfır ölçekle uygular — yani **hepsini düzleştirir**, ve hiçbir şey kızarmaz: görüntü "biraz yanlış" olur.
-
-Bu, `alloc_array_zeroed` yapıcı çalıştırmaz (8u) kuralının **başkasının kodundaki** hâli: sıfırdan farklı
-her varsayılan, onu yazan katman tarafından açıkça atanmalı ve **sen o katman değilsen kontrol etmelisin**.
-Doğru kalıp: alanı okumadan önce ilgili bloğun varlığını (`has_*` / işaretçi) sor. Aynı sınıf bizim
-tarafımızda da vardı: `ModelImage::srgb = true` varsayılanı `alloc_array_zeroed` sonrası uygulanmıyordu
-(sıfır = doğrusal), güvenli varsayılan açıkça sRGB'ye kuruldu.
-
-Genel kural: **bir vendor struct'ını memset'lenmiş/zeroed bellekten okuyorsan, onun varsayılanları senin
-varsayılanların değildir.**
-
-### 8ay. Türetilmiş çıktı önbelleğinin anahtarı, çıktıyı belirleyen HER girdiyi içermeli
-`engine_texpack`'e `--tur albedo|orm|normal` eklendi (renk uzayı ve ASTC kipi buna göre değişiyor). Önbellek
-anahtarı önce yalnız kaynak PNG'nin özetiydi: aynı PNG'yi **önce albedo sonra normal** paketlemek **aynı
-anahtarı** üretiyor ve ikinci çağrı birincinin ürününü geri veriyordu — yani normal haritası istediğin yerde
-sRGB kodlanmış bir albedo alıyordun. Derleme yeşil, dosya yerinde, içerik yanlış.
-
-`--tur` anahtara eklendi ve `kTexpackVersion` 1→2'ye çıkarıldı (eski girdiler geçersiz sayılsın diye).
-Kural: bir önbellek anahtarı "girdi dosyası"nı değil, **çıktıyı belirleyen bütün parametre kümesini**
-özetlemeli — bayraklar, sürüm, profil, hedef. Eksik bir parametre, önbelleği sessiz bir yanlış-sonuç
-üreticisine çevirir. İlgili: [[8am]] (türetilmiş dosya bayatlayınca kapı sessizce atlanır).
-
-### 8az. Ölçüm, ölçtüğü şeyin temsil ettiği durumda yapılmalı — ASTC MAP_NORMAL örneği
-ASTC'nin normal-harita kipini (`ASTCENC_FLG_MAP_NORMAL`) değerlendirmek için üretilen ilk test kaynağında
-tümsek kenarlarında z ≈ 0.199 vardı ve ölçüm MAP_NORMAL'in **kaybettiğini** söylüyordu (açısal hata 1.460
-vs düz kodlamada 1.363). Sebep kipin kötülüğü değil: iki kanaldan z'yi yeniden kurmak z küçükken **kötü
-koşullu** bir işlem, yani hata z→0'da patlıyor. Kenar gerçekçi bir eğime (z = 0.436) çekilince MAP_NORMAL
-her blok boyunda kazanıyor.
-
-Ders: bir kodlama/sıkıştırma kararını, **üretimde karşılaşacağın veri dağılımında** ölç. Uç bir örnekte
-yapılan ölçüm doğru sayıyı verir ama **yanlış kararı** destekler. Kararın kapsamını da yaz: bu karar "çok
-sıyırtma açılı" normal haritaları için geçerli değildir.
-
-### 8ba. Token enum'unu ORTADAN genişletmek, önceden derlenmiş arşivlere sızar
-Bit işleçleri eklenirken yeni token'lar enum'un **sonuna** kondu, ortasına değil. Sebep somut:
-`vm_binary_op` (`src/vm/runtime_bindings.cpp`) işleci **ham `int` enum değeri** olarak alıyor ve o fonksiyon
-`wasm/dist/` + `android/dist/` altındaki **önceden derlenmiş** arşivlerde de duruyor. Ortadan bir değer
-eklemek bütün sonraki değerleri kaydırır: masaüstü (kaynaktan derlenen) yeşil kalır, web ve Android ise
-**sessizce yanlış işlemi** yapar — `+` yerine `-`, `<` yerine `<=` gibi. Hiçbir sembol eksilmediği için
-sembol denetimi de görmez (bu, 8aq'nun kardeşi: ABI yalnız isimlerden ibaret değildir).
-
-Kural: **arşiv sınırını geçen hiçbir sayısal sabit ortadan genişletilmez.** Enum'a ekleme sona yapılır; bir
-sıralamayı gerçekten değiştirmen gerekiyorsa arşivler aynı değişiklikte yeniden üretilir.
-
-### 8bb. Yeni anahtar kelime, çalışan bir kodda geçen bir ADI çalar
-`const` eklenirken Türkçe eşi olarak `sabit` de denendi ve paket **anında** düştü:
-`tests/engine_bridge.test.tpr` içinde `int sabit = -1;` diye bir değişken vardı. Aynı sınıf daha önce
-`move` ve `don` (=`return`) ile yaşandı — `bool don = ...` yazan bir modül sessizce kırılıyordu.
-
-Kural: yeni bir anahtar kelime eklemeden önce **depoyu tara**:
-`grep -rn --include='*.tpr' '\bKELIME\b' .` — `examples/`, `lib/`, `tests/`, `packages/` dahil. Türkçe
-sözcükler burada özellikle riskli, çünkü değişken adları da Türkçe. `sabit` bu yüzden alınmadı; dilde
-yalnız `const` var.
-
-### 8bc. Biçimlendiricinin çıktısı DERLENMEYİ bırakabiliyordu ve hiçbir şey sormuyordu
-`tulpar fmt` bilinmeyen bir işleci karakter karakter boşluklayınca geçerli kaynağı bozuyor. Ölçülen iki
-vaka: yeni bit işleçleri olmadan `a << 2` → `a < < 2` ve `a <<= 1` → `a < <= 1`; ve **önceden var olan**
-bir hata, `1.5e-8` → `1.5e - 8` (üs işareti ikili işleç sanılıyordu). İkincisi uzun süredir oradaydı:
-`tests/scientific_notation.test.tpr` biçimlendirildiğinde **20 ayrıştırma hatası** veriyordu ve kimse
-sormuyordu — çünkü biçimlendirici yalnız *idempotans* için denetleniyordu, "çıktısı hâlâ derleniyor mu"
-diye değil. İdempotans, bozuk bir çıktı için de sağlanabilir: bozuk metni ikinci kez biçimlendirmek aynı
-bozuk metni verir.
-
-Kapı `tests/fmt_audit.py`: her `.tpr` biçimlendirilir, sonuç **typecheck'ten geçirilir** ve hata sayısı
-biçimlendirme öncesine göre ARTMAMALIDIR; ayrıca idempotans denetlenir. Kendi pozitif kontrolü var.
-
-### 8bd. Pozitif kontrolün kendisi boş olabilir — ölçütü, hedeflediği hatanın BOZDUĞUNDAN emin seç
-Navmesh ajan kapısında "yolların ajan başına kopyalandığını" şu ölçütle kanıtladığımı sanıyordum: karşılıklı
-iki ajan bırakılır, **birbirlerine yaklaşmalılar**. Kopyalamayı kasten bozdum (bütün ajanlar aynı yuvayı
-paylaşsın) — **kapı yine geçti**. Sebep: bozuk hâlde iki ajan da yolu bulamayıp (0,0,0)'a doğru yürüyordu,
-yani yine yaklaşıyorlardı. "Yaklaştılar" ölçütü, doğru davranış dışında en az bir yanlış dünya tarafından
-da sağlanıyordu.
-
-Düzeltme ölçütü sertleştirmekti: **her ajan KENDİ hedefine varmalı** (ikisi yer değiştirmeli). Bu, paylaşılan
-yuvayla sağlanamaz. Kontrol enjekte edilince kapı kırmızıya döndü (`expected 10 got -0.27`).
-
-Kural: bir kontrol yazarken "bu ölçüt, hedeflediğim hata dışında hangi yanlış dünyalarda da sağlanır?"
-diye sor. Cevap "hiçbiri" değilse ölçüt zayıftır. İlgili: 8ao (bir kapının ilk sonucu makullük ister).
-
-### 8be. Kontrol "ateşlemedi" demeden önce ikiliye ULAŞTIĞINI doğrula (`lib/*.tpr` yeniden yapılandırma ister)
-Yukarıdaki kontrolü ilk denediğimde kapı geçti ve "ölçüt zayıf" sonucuna atladım — **yanlış teşhis**.
-Gerçek sebep: kontrolü `lib/engine.tpr` içine yazmıştım ve yalnız `cmake --build --target tulpar`
-koşturmuştum. Gömülü stdlib `configure_file()` ile üretiliyor, yani **yeniden yapılandırma olmadan
-`src/embedded_libs.h` tazelenmiyor**: ikili hâlâ ESKİ kütüphaneyi taşıyordu. Kontrol koda hiç girmemişti.
-
-Teşhis tek komut: `grep -c "<kontrol metni>" src/embedded_libs.h`. 0 ise ölçtüğün şey eski kopyadır.
-Doğru sıra: `cmake -S . -B build-linux && cmake --build build-linux --target tulpar`.
-
-Genel kural: bir pozitif kontrol beklendiği gibi kırmızıya dönmüyorsa **önce kontrolün derlenmiş ürüne
-girdiğini kanıtla**, sonra ölçütü sorgula. İki farklı arıza aynı belirtiyi veriyor.
-
-### 8bf. Şeker açılan yol denetleniyor diye DÜĞÜM yolu da denetleniyor sanma
-`x &= 2.5` ayrıştırıcıda `x = x & 2.5` olarak şeker açılıyor, BinaryOp yolundan geçiyor ve `[typecheck]`
-uyarısı alıyor. `a[0] &= 2.5` ise şeker açılmıyor — `CompoundAssign` düğümü olarak kalıyor ve typeinfer o
-düğümü **hiç ziyaret etmiyordu**: sessizce geçiyordu (ölçüldü 2026-09-16). Aynı dilde aynı işlecin iki
-yazımı farklı şey söylüyordu.
-
-Bir özelliğin hem "şeker" hem "düğüm" yolu varsa denetim İKİSİNE de bağlanmalı; şeker yolundaki denetim
-düğüm yolunu kapsamaz. Kapı: `tests/gramer_bosluklari.test.tpr` içinde her iki yazım için ret kontrolü.
-
-### 8bg. Bozuk bir değerden okunan 0, geçerli boş durum gibi görünebilir
-`int[] a;` (başlatıcısız) dizi DEĞİL bir değer üretiyordu. `len(a)` **0 dönüyordu** — yani "boş dizi" gibi
-görünüyordu — ama `a[0] = 1` ve `push(a, 1)` çalışma zamanında "geçersiz hedef" ile düşüyordu. Derleyici
-kabul ediyor, typecheck susuyor, hata en geç noktada ve en anlamsız mesajla çıkıyordu.
-
-`len()`'in 0 dönmesi buradaki asıl tuzak: sağlıklı bir "boş dizi" ile bozuk bir değeri AYIRT EDİLEMEZ
-kılıyordu. Bir sondanın 0 dönmesi "geçerli ve boş" demek zorunda değil; "okunamadı" da 0 döndürebilir.
-Düzeltme (2026-09-16): başlatıcısız dizi bildirimi artık başlatıcı sentezliyor — `int[] a;` → `[]`,
-`int[4] a;` → `[0,0,0,0]`. Böylece `T[N]`'deki N ilk kez bir şey ifade ediyor.
-
-### 8bh. Normal haritasının mip'i BLIT ile üretilemez — ortalama normalin boyu 1 değildir
-Donanım blit'i doğrusal süzüyor, yani dört komşu normalin **bileşenlerini** ortalıyor. İki komşu normal
-birbirine ters eğimliyse ortalama vektörün boyu 1 değil ~0 olur; encode edilince (0.5, 0.5, ~1) yani
-**düz yüzey** çıkar. Görünen sonuç: uzaktaki yüzey sessizce düzleşir, ışık "yassılaşır". Hiçbir şey
-kızarmaz, hiçbir doğrulama katmanı konuşmaz — yalnızca görüntü yanlıştır.
-
-Ölçüldü (2026-09-16): birbirine ters eğimli (±0.8) dama deseninde normalleştirmeyen ortalamanın boyu
-**0.60**; küçültmeden sonra yeniden normalleştirince **1.0000**. Çözüm normal haritalarını CPU'da
-mip'leyip hazır seviye olarak yüklemek (`content::build_normal_mips` → `create_texture_levels`).
-
-İki ayrı tuzak daha var: (1) **ORM bu işlemi ALMAMALI** — pürüzlülük/metaliklik birer skalerdir,
-normalleştirmek onları bozar; bayrak renk uzayından ayrı tutuluyor. (2) Fonksiyonu doğrudan ölçen bir kapı
-YETMEZ: yükleme yolu onu hiç çağırmazsa görüntü eski davranışta kalır ve kapı yine yeşil olur. O yüzden
-`UploadedModel::normal_mip_textures` sayılıyor ve GPU kapısı `== 1` diye bakıyor.
-
-### 8bi. Doğru bir optimizasyon ölçülebilir hiçbir kazanç vermeyebilir — sayıyı yaz, iddiayı yazma
-`expr_is_int` bit işleçlerini tanımıyordu, yani `a[i] = x & maske` kutusuz dizi yolunu kaybediyordu.
-Tanıtmak doğruydu (kanıt kuralının kendisinde boşluktu) ama **hız kazancı ölçülmedi**: 4096 elemanlı
-dizide 20 000 tur, eski ikili 30 ms, yeni ikili 30 ms. LLVM her iki yolu da aynı şekilde indirgiyor.
-
-İlk ölçümüm daha da yanıltıcıydı: ifadede döngü değişkeni olmayan bir ad (`n`) kullanmıştım, o yüzden
-`expr_is_int` iki sürümde de false dönüyordu — yani kıyas hiçbir şeyi ayırt etmiyordu. Kıyas kurarken
-"bu iki yol gerçekten farklı kodu mu çalıştırıyor?" sorusu, sonucu okumaktan önce gelir.
-
-Değişiklik tutarlılık için durdu, hız için değil, ve kaynak yorumu bunu böyle söylüyor. Ölçmeden
-"hızlandırdık" yazmak, bu depoda ölçmeden "düzelttik" yazmakla aynı sınıf.
-
-### 8bj. "Bit bit aynı" bir kapı ölçütü olamaz — sürücünün optimize edicisi bizim sözleşmemiz değil
-`renderer_normal_map_tilts_lighting` şunu istiyordu: normal ölçeği 0'ken kare, normal dokusu hiç
-olmayan referansa **bit bit** dönmeli (`md == 0 && ad == 0.0`). NVIDIA'da dönüyordu, lavapipe'ta (CI Linux)
-dönmüyordu ve kapı orada kırmızıydı.
-
-Sebep şu: iki kare **iki farklı shader dalından** geliyor — biri "normal dokusu yok", öteki "normal dokusu
-var, ölçek 0". Aritmetik olarak aynı sonucu verirler ama **metin olarak farklıdırlar**. İkisini aynı koda
-indirgemek sürücü derleyicisinin işidir; yaptığı da garanti değildir, yapmaya devam edeceği de. Yani kapı
-bizim renderer'ımızı değil sürücünün optimize edicisini sınıyordu.
-
-Yerine geçen ölçüt ayrımı koruyor ve sürücüden bağımsız: ölçek 0'ın artığı düz haritanınkinden **büyük
-olamaz** ve ürün sinyalinden en az 20 kat küçük olmalı. Ayırt etme gücü ölçüldü — ölçek okunmuyormuş gibi
-enjekte edince artık 0'dan **18 501 piksele** (ortalama 5.53) fırladı ve kapı kırmızıya döndü. Bit eşitlik
-hâlâ **raporlanıyor** ("bit bit eşit: EVET/hayır") ama hüküm değil: sayı var, iddia yok.
-
-Genel kural: bir kapı yalnızca **bizim ürettiğimiz** şeyi ölçmeli. Sürücünün/derleyicinin iki eşdeğer
-ifadeyi aynı koda indirgeyip indirgemediği bizim ürünümüz değil. İlgili: 8be (kopyalanan kontrol, korumasız).
-
-### 8bk. Aynı sınıf kontrol üç yere kopyalanınca koruması geride kalır
-CI Linux'ta dört Mali kapısı birden kırmızı döndü. Üçü yeniydi ve pozitif kontrolü
-(`renderer_mali_best_practices_gate`'teki "LOD kırpan sampler Arm uyarısı vermeli") **kopyalamıştı** — ama
-orijinaldeki **korumayı** kopyalamamıştı: katman Arm kurallarını tanımıyorsa kapı ölçemez ve görünür
-atlanır. CI'daki apt katmanı (Ubuntu 24.04, VVL 1.3.275) tam olarak bu durumda.
-
-İki ders. (1) Kopyalanan kontrol, korumasıyla birlikte kopyalanmalı — yoksa "aynı kontrol" değil, yarısıdır.
-(2) Bu sınıfın kalıcı çözümü kopya değil **ortak fonksiyon**: sonda artık `test::arm_rules_missing()`
-(gövdesi `test_main.cpp`), dördü de onu çağırıyor, bir daha ayrışamaz.
-
-Ayrıca dikkat: o kapılardaki ÜRÜN iddiası (`bp_arm_effective == 0`) katman kuralları tanımıyorken **boşa
-geçer** — 0 uyarı her zaman 0'dır. Kapıyı ayakta tutan tek şey kontroldür; o yüzden kontrolün sonucu
-`CHECK` değil **atlama** olmalı.
-
-### 8bl. "Son render'ın tepesi" + gerçek zamandan hızlı çeken cihaz = bazen düşen ses kapısı
-`audio_default_device_opens` 0,3 s'lik bir klip çalıp 200 ms sonra `MixerStats::peak`'e bakıyordu.
-`peak` **son render çağrısının** tepesidir, kümülatif değil. Yani "ölçüm anında klip hâlâ çalıyor mu"
-sorusu, cihazın ne kadar önden tampon doldurduğuna bağlanıyordu.
-
-CI macOS'un sanal ses cihazı gerçek zamandan hızlı çekiyor: 200 ms uykuda **33 callback × 480 = 15 840
-kare** (= 330 ms ses) render etti, 0,3 s'lik klip bitti, son render sessizdi → tepe **0,00000**, kapı
-kırmızı. Bir önceki koşumda aynı kapı 22 callback (220 ms) ile tepe 0,00050 verip geçmişti — klasik
-"bazen düşen", ama sebebi gürültü değil **yarış**.
-
-Yerelde birebir üretildi: klibi 0,01 s yapıp döngüsüz çalınca tepe 0,00000 ve kapı kırmızı; aynı klip
-**döngülü** çalınca tepe 0,00050 ve yeşil. Düzeltme döngülü çalmak — son render her zaman sinyal taşır,
-cihazın hızı ölçümü etkilemez.
-
-Ders: bir kapı "şu an" okunan bir değere bakıyorsa, o değerin **ne kadar süre geçerli kaldığını** sor.
-"Bazen düşüyor" demeden önce yarışı yerelde üretmeye çalış — burada üç dakika sürdü.
-
-### 8bm. Zamanlama eşiğini ÖLÇÜLEN birime bağlamak, kapıyı yük altında SERTLEŞTİRİR
-`gather` eşzamanlılık kapısı üç kez yanlış yazıldı, üçü de macOS/arm64 CI'da düştü. Üçüncüsü
-(`esz < birim * 2`) şu modeldeydi: birim = uyku + bir çağrı ek yükü, gather ≈ 1 birim. **Yanlış**:
-gather **üç** çağrı ek yükü öder (+ kendi kurulumu). 20 ms uykuda ek yük 11 ms olunca — sinyalin yarısı
-kadar — model kırıldı (birim=31 gather=82 eşik=62).
-
-İki ayrı hata vardı. (1) Ölçülen süre ek yükle **aynı büyüklük mertebesindeydi**; çözüm eşikle oynamak
-değil uykuyu 20 ms'den 120 ms'ye çıkarmak — ek yük sinyalin %55'inden %9'una düştü. (2) Eşik `birim`e
-bağlıydı; gerçek tasarruf (2 uyku) yükle **değişmez** ama `birim` yükle **büyür**, yani eşiği birime
-bağlamak kapıyı yük altında sertleştiriyordu — tam ters yön. Eşik artık nominal uykuya bağlı.
-
-Ayrıca seri kol artık **varsayılmıyor, ölçülüyor**: bir daha düştüğünde "gather gerçekten seri miydi"
-sorusu tahminle değil sayıyla cevaplanır. O koşumda gather aslında seriden hızlıydı (82 < ~93) — yani
-eşzamanlılık çalışıyordu, ölçüt bozuktu; seri kol ölçülseydi bu ilk bakışta görülürdü.
-
-### 8bn. İş sistemi EN SONDA kapanırsa, alt sistemler yıkılırken worker'lar hâlâ çalışıyordur
-Üç giriş noktasında da (`teng_shutdown`, `demo_app`, `editor_app`) `jobs.shutdown()` **en sonda**ydı:
-fizik, renderer ve Vulkan cihazı yok edilirken worker thread'leri hâlâ canlıydı. Jolt'un iş uyarlayıcısı
-(`FiberJoltJobs`) bizim kuyruğa **çıplak `Job*`** itiyor ve o işaretçiler `FiberJoltJobs::jobs_` havuzunu
-gösteriyor; `Physics::shutdown()` ise `delete impl_->jobs` ile o havuzu yok ediyor. Bir worker o sırada
-kuyrukta kalmış bir girdiyi çekerse çöp bir işaretçiyi çağırır.
-
-Ölçüldü (CI macOS/arm64, 2026-09-16): `thread: tulpar-job`, SIGSEGV, `fault_addr 0x8bc94512aa864210` —
-**null değil, çöp**; null olsaydı sıradan bir deref hatası derdik. Dört koşumun ikisinde düştü, ikisinde
-geçti: yarış. Yığın izi **iki çerçeveydi**, çünkü fiber yığını çözücüyü kesiyor — yani bu sınıfın izi
-doğal olarak fakir, teşhis buna hazır olmalı.
-
-Düzeltme sıra: `jobs.shutdown()` artık `vkDeviceWaitIdle`'dan hemen sonra, fizikten **önce**. O çağrı
-worker'ları JOIN eder ve hiçbir fiber'in park halinde kalmadığını `ENGINE_ASSERT` ile doğrular, yani
-sonrası tek thread'lidir. Kapanış yolunda iş ÜRETEN kimse yok (yıkım yalnız nesne serbest bırakıyor).
-
-Üstüne nöbetçi: `~FiberJoltJobs` kuyrukta/çalışmakta iş varsa `ENGINE_ASSERT_MSG` ile **abort** eder.
-Sessiz UAF yerine tam yerinde, adıyla patlar. Ateşlediği doğrulandı (sayacı elle bozunca çıkış 134 ve
-"1 is hala kuyrukta/calisiyor"). `ENGINE_ASSERT` bu depoda Release'te de AÇIK — o yüzden sahada da geçerli.
-
-**Genel kural:** bir alt sistem başka bir alt sisteme ham işaretçi veriyorsa, alan taraf VERENDEN önce
-susturulmalı. "En sonda kapat" sezgisi burada tam tersi.
-
-**Devamı — sözleşmeyi önce fazla dar yazdım (2026-09-17).** Yıkımda "hiç iş kalmamalı" diye assert koydum;
-CI macOS onu **276 iş** ile düşürdü. Ama birikinti başlı başına hata değil: Jolt'un bariyeri beklerken
-işleri kendi thread'inde de koşuyor, bizim kuyruk girdileri bayat ama refli kalıyor. Tehlike o girdilerin
-**varlığı** değil, havuz öldükten sonra bir worker'ın onları **çekmesi**.
-
-Doğru sözleşme ikili: iş sistemi **koşuyorsa** birikinti tükenene kadar bekle (worker'lar boşaltır);
-**durmuşsa** girdiler atıldır ve beklemek kilitlenme olurdu. İkisi de yıkıcının içinde, yani doğruluk artık
-çağıranın kapanış **sırasına bağlı değil** — sıra düzeltmesi ikinci hat olarak duruyor. Bekleme sınırlı:
-sonsuz sessiz bekleme CI'da en kötü sonuç, sınıra dayanırsak adıyla patlıyoruz.
-
-Bir de ölçü notu: birikinti **yerelde hiç üremedi** — 15 worker'da 0, zorla 2 worker'da bile 0. macOS/arm64
-koşucusunda 276. "Yerelde üretemedim" bir düzeltmeyi geçersiz kılmaz ama sözleşmeyi ölçüyle değil
-**muhakemeyle** yazdığını bilerek yazmayı gerektirir.
-
-### 8bp. Pencereli ve headless yol AYRI kod ise, düzeltme yalnız birine uygulanır
-Editörde 3B'yi kendi viewport geçişine taşıdıktan sonra ana geçişte ImGui tek başına kaldı. Ana geçiş —
-swapchain ve offscreen, **ikisi de** — iki subpass tanımlıyor ve ImGui'nin boru hattı subpass 1 için kurulu;
-ilerletmeyi eskiden `Renderer::record` yapıyordu. Renderer çıkınca `vkCmdNextSubpass`'i elle eklemek gerekti.
-
-Headless yol `record_cb` üzerinden gidiyordu ve düzeltme oraya girdi: doğrulama katmanı 0 VUID, kapılar
-yeşil, çıktı PPM'inde 6800 renk. **Pencereli yol ise `ui.record()`'u DOĞRUDAN çağırıyordu** ve düzeltmeyi
-hiç görmedi: kullanıcı editörü açtığında ekran **simsiyah** geldi.
-
-Hata tekti, ama iki kopyası vardı; ben yalnız koşturabildiğim kopyayı düzeltip yeşil gördüm ve "tamam"
-dedim. Headless doğrulama, pencereli yol ayrı kod olduğu sürece o yolu **temsil etmiyor** — 8bo'nun aynısı
-(yerel clang'ın macOS'u temsil etmemesi), bu sefer platform yerine kod yolu.
-
-Düzeltme yalnız çağrıyı eklemek değil, **iki yolu tek kaynağa bağlamak**: her ikisi de artık aynı
-`before_cb` + `record_cb` çiftini çağırıyor, yani bir daha ayrışamazlar.
-
-Genel kural: aynı işi yapan iki kod yolundan yalnız birini koşturabiliyorsan, onları **tek fonksiyona
-indirge**; yoksa koşturamadığın yol sessizce geride kalır ve farkı kullanıcı bulur.
-
-### 8bq. Testler arasında paylaşılan statik arena geri sarılmazsa, N. testte "taştı" ile çöker — tek başına koşan test bunu görmez
-
-`tests/editor_probe.cpp` sondası cihaz/offscreen/renderer için `static SystemArena sys` (64 MB)
-ayırıp bir daha geri sarmıyordu (2026-09-17). Her sonda ≈ 2×W×H×4 B + cihaz tüketir; ajanlar
-kendi 7–9 kapılık filtrelerini koşturunca yeşildi, `engine_tests editor` (40 sonda) 30. sondada
-`arena 'editor_probe' TASTI` + SIGABRT verdi. Ders: bir test yardımcısının kaynak sahipliği **çağrı
-başına** olmalı (`release()` + `reserve()` ya da `mark/reset_to`) — ve doğrulama, yardımcının
-**gerçek çağrı sayısıyla** (tam suite) koşmalı; filtreli koşu kapasite hatalarını gizler
-([[8af]] ile aynı sınıf: kapasite kare/oturum sayısıyla ölçeklenir).
-
-### 8br. ImGui `###` etiketi: kimlik ### SONRASIDIR — düzen/ayar dosyasına etiketi değil kimliği yaz
-
-Sekme başlıklarını Türkçeleştirmek için `ImGui::Begin("Görünüm###Gorunum")` kullanıldı (2026-09-17).
-`DockBuilderDockWindow("Gorunum", …)` ve `FindWindowByName("Gorunum")` `ImHashStr`'ın ### kuralıyla
-aynı pencereyi bulur, ama `ImGuiWindow::Name` **tam** etikettir: düzen kaydı `layout_is_panel(w->Name)`
-ile karşılaştırınca beş paneli de "tabloda yok" diye atlıyordu (sessizce, `layout_skipped()` sayacına
-gidiyor). Kayıt döngüsü artık `###` sonrasını alıyor. Kural: dosyaya giden her pencere adı için
-`###` kesimi yap; etiket dil/sürümle değişebilir, kimlik değişmez.
-
-### 8bs. Fontta glif VAR sanmak: ⏸ ⏹ ⤢ ⤡ ＋ ⌕ DejaVuSans'ta yok — cmap'e bak, boş kutuya değil
-
-Ajan görevine "DejaVuSans ▶ ■ ⏸ … glifleri var" yazılmıştı; ⏸/⏹ (U+23F8/23F9), ⤢/⤡, ＋ (tam
-genişlik), ⌕ (U+2315) fontta **yok** — ImGui eksik glifi `?`/boş kutu çizer, headless sonda buna
-"vertex var" der. İki ajan da fontTools/cmap ile ölçüp ■ ✥ ⇲ ✚ ve çizilmiş büyüteçle değiştirdi.
-Kural: bir glif kullanmadan önce `python3 -c "from fontTools.ttLib import TTFont; …getBestCmap()"`
-ile var mı diye bak; sondanın PNG'sine de bak. (ImGui 1.92 dinamik atlası glif ARALIĞI istemez —
-Türkçe ğüşiöç kendiliğinden gelir — ama fontta olmayan glifi yaratmaz.)
-
-### 8bt. C++ hex kaçışı AÇGÖZLÜDÜR: `"\xC4\x9Falt"` Türkçe dizgiyi sessizce bozar
-
-`"\xC4\x9F" + "alt"` diye okunmaz: `\x9Fa` tek kaçıştır ve derleyici 0x9FA'yı `char`a sığdırır
-(uyarı verse de çoğu yerde susar), sonra `lt` gelir. Sonuç ekranda `Ço?lt` (ölçüldü 2026-09-17,
-editör ağaç menüsündeki "Çoğalt"). Kural: `\x` kaçışından sonra **hex harfle** (a–f, A–F, 0–9)
-başlayan ASCII geliyorsa dizgiyi böl — `"\xC4\x9F" "alt"`. Bu sınıf yalnız **çıktıya bakınca**
-görülür; sonda PNG'sine bakmak (bkz. `tests/editor_probe.hpp`) tam da bunun içindir.
-
-### 8bu. ImGui'de "üzerine gelince beliren düğme" kendi kendini kaçırır
-
-Bir satırda göz/kilit düğmelerini *yalnız hover'da yerleştirmek* (koşullu YERLEŞİM) iki hata
-üretir: imleç satıra girince sütunlar açılır, ad daralır ve imlecin altındaki düğme kayar
-(titreme, tıklanamama); ayrıca alt düğme `IsItemHovered()`'ı satırdan çalar, satırın kendisi
-hover görünmez olur. Doğrusu: **yerleşim sabit, ÇİZİM koşullu** ve hover satırın kendi
-dikdörtgeninden (`IsMouseHoveringRect`) okunur (2026-09-17, hiyerarşi satırı).
-
-### 8bv. Kaplamada "sığmayanı düşür" kuralı, metni haplamak ölçüyü BÜYÜTÜR
-
-Viewport kaplamasındaki ipucu çıplak metinken sığıyordu; okunabilirlik için kamera hapıyla aynı
-zemine alınınca genişliği hap dolgusu kadar arttı ve düşürme kuralı onu **tamamen** düşürdü —
-ipucu ekrandan kayboldu (ölçüldü 937 px panelde, 2026-09-17). Ders: bir kaplama ögesinin görsel
-zeminini değiştirmek onun **yerleşim bütçesini** de değiştirir; değişiklikten sonra kareyi
-yeniden çıkarıp BAK (düşen öge sessizdir, hata vermez).
-
-
-### 8bw. "OUT_OF_DATE gelince yeniden kur" Wayland'de HİÇ ateşlemez — tam ekran gerilmiş görünür
-
-Swapchain yeniden kurma tek bir sinyale bağlıydı: `acquire`/`present` `VK_ERROR_OUT_OF_DATE_KHR`
-dediğinde. X11'de bu gelir, yani masaüstünde yıllarca doğru göründü. **Wayland'de gelmez**:
-yüzey ölçüsünü süren taraf uygulamadır ve sürücü `currentExtent`i `0xFFFFFFFF` (tanımsız) döner.
-Ölçüldü (2026-09-18, KDE Wayland, GLFW 3.5.1 Wayland arka ucu, görünmez pencere sondası):
-pencere 640x360 → 1600x900 yapıldı, `glfwGetFramebufferSize` yeni ölçüyü verdi, `currentExtent`
-**iki ölçümde de** `0xFFFFFFFF` kaldı. Yani hiçbir Vulkan dönüş kodu "boyut değişti" demiyor.
-
-Sonuç kullanıcıya şöyle görünür: editörü/oyunu **tam ekran yapınca tam ekran olmuyor** — swapchain
-1280x720'de kalır, kompozitör o küçük görüntüyü pencereye **gerer**, bütün arayüz aynı oranda
-büyür ve bulanıklaşır. Hiçbir hata, hiçbir doğrulama uyarısı yok; headless kapıların tamamı yeşil
-(hiçbiri pencere açmıyor).
-
-Doğrusu: **karar pencere ölçüsünden verilir**, `rhi/swapchain.hpp::swapchain_resize_action` —
-istenen ölçü ≠ pencerenin bildirdiği framebuffer ölçüsü ise yeniden kur; OUT_OF_DATE *ek* sebep;
-0 ölçü (küçültülmüş) hiçbir şey. İki incelik: (1) karşılaştırma **istenen** ölçüyle yapılır,
-sürücünün dayattığı `currentExtent` ile değil — yoksa X11'de her kare yeniden kurulur (Tuzaklar
-8m: 45 ms/kare); (2) yeniden kurma **kayıttan ÖNCE**, karenin başında olmalı — sonda yapılınca
-ImGui `DisplaySize`'ı yeni ölçüye, hedef eskisine göre çizilmiş bir kare hep kalır.
-Kapı: `rhi_resize_follows_window_size_not_only_out_of_date` (senaryo tablosu + pozitif kontrol
-olarak ESKİ kural, tam ekran senaryosunu kaçırdığı ölçülür).
-
-## 9. Windows (çapraz derleme + Wine) — 3.13.0'da bırakılan hedefin geri getirilmesi
-
-### 9a. `if(NOT MSVC)` Windows'un yalnız YARISINI kapatır
-
-CMake'te bir hedefi "Windows'ta atla" diye kapatmak için yazılan `if(NOT MSVC)` **MinGW'yi
-kapsamaz**: MinGW `WIN32`'dir ama `MSVC` değildir. Depoda `engine/` ve `tulpar_engine` tam bu
-koşulla korunuyordu; natif Windows MSVC ile derlendiği sürece doğru göründü, çapraz derleme
-(MinGW) denenince ilk hata motordan geldi. Doğrusu `if(NOT WIN32)`. Aynı şüpheyle bakılacak
-ikizler: `if(MSVC)` ile yazılan *derleyici bayrağı* blokları doğrudur (gerçekten MSVC'ye özgü),
-ama *platform* kapıları WIN32 ile yazılmalıdır.
-
-### 9b. `target_link_options` kütüphaneyi link satırının BAŞINA koyar — GNU ld sırayı umursar
-
-`-lwinpthread` `target_link_options` ile verilince nesnelerden ve libstdc++'tan **önce** geliyor.
-GNU ld/lld bir arşivden yalnız **o ana kadar istenmiş** sembolleri alır; libstdc++ winpthread'i
-daha sonra istediği için sonuç `undefined reference to pthread_create / pthread_cond_wait /
-clock_gettime64` duvarıydı — kütüphane link satırında **vardı** ve yine de çözülmedi. Kütüphaneler
-`target_link_libraries` ile verilir (nesnelerden sonra gelirler); `target_link_options` yalnız
-gerçek *bayraklar* içindir (`-static-libgcc`, `-Wl,-Bstatic`). Bu, MSYS2'de g++ ile fark edilmiyordu
-çünkü sürücü winpthread'i kendi spec'inden en sona ekliyor.
-
-### 9c. AOT'lanan programın davranışı `tulpar.exe`'de değil, RUNTIME ARŞİVİNDE yaşar
-
-TLS düzeltmesi (`http_fetch.cpp`) yapıldı, `cmake --build --target tulpar` koşuldu, davranış
-değişmedi. Sebep: `http_get` çağrısını yapan kod kullanıcının derlenmiş programına
-`libtulpar_runtime.a`'dan giriyor; derleyici ikilisini tazelemek hiçbir şeyi değiştirmez. Kural:
-runtime'da görünen bir dosyaya dokundunsa (`src/vm/`, `runtime/`, `src/common/http_fetch.cpp`, ...)
-**iki hedefi de** derle — bu, 8am/8aq'nın (bayat arşiv) doğrudan akrabası.
-
-### 9d. Windows'ta OpenSSL'in varsayılan güven deposu YOKTUR — https sessizce `status 0` döner
-
-`SSL_CTX_set_default_verify_paths()` Linux'ta dağıtımın CA paketini bulur, Windows'ta **boş bir
-depo** bulur: zincir doğrulaması düşer ve `http_get("https://…")` hata metni olmadan `status 0`
-döner (düz http aynı anda 200 döndüğü için "ağ çalışıyor" sanılır). Ölçüm üçlüsü teşhisi tek başına
-veriyor: Linux+https 307, Windows+http 200, Windows+https 0; `TULPAR_CA_BUNDLE=<pem>` verilince
-Windows+https 307. Kalıcı çözüm bir PEM paketlemek DEĞİL, **Windows sistem sertifika deposunu**
-kullanmak: OpenSSL 3.2+ `SSL_CTX_load_verify_store(ctx, "org.openssl.winstore://")`. Doğrulaması da
-tuzaklı: `X509_STORE` nesne sayısı bu sağlayıcıda **0 kalır** (tembel yükleme), yani "0 sertifika"
-başarısızlık kanıtı değildir — kanıt gerçek bir https isteğidir.
-
-### 9e. Aynı dizinde iki `tulpar <dosya>.tpr` aynı geçici dosyaya yazar
-
-Doğrudan çalıştırma yolu (`aot_compile_and_run_silent`) çıktı adını SABİT tutuyor:
-`tulpar_temp.o` / `tulpar_temp.exe`, üstelik **çalışma dizininde**. Aynı dizinde paralel iki koşum
-birbirinin nesnesini/ikilisini eziyor ve hata "AOT derleme/bağlama başarısız: clang ve
-libtulpar_runtime.a mevcut mu?" gibi **tamamen alakasız** görünüyor. Test paketi arka planda
-koşarken elle sonda çalıştırmak tam olarak bunu üretti (2026-09-18). Sonda çalıştıracaksan ayrı bir
-dizinde çalıştır; uzun vadeli çözüm geçici ada süreç kimliği eklemek.
-
-### 9f. Aynı hedefte İKİ mingw dağıtımı karıştırmak — üç ayrı kılıkta aynı hata
-
-Çapraz derlemede elde iki tam mingw-w64 takımı vardı: Arch'ın çapraz GCC'si (sürücü, Linux'ta koşar)
-ve MSYS2 sysroot'u (LLVM/OpenSSL + CRT + libstdc++, Windows). Üretilen `.exe`'nin **AOT link adımı
-Wine altında MSYS2'nin `g++`'ı** ile yapıldığı için çalışma zamanı ağacı MSYS2'nindir; derlemenin de
-o ağaca göre yapılması gerekir. Karıştıran her kombinasyon ayrı bir kılıkta patladı:
-
-| Karışım | Hata |
-|---|---|
-| MSYS2 `include/` + Arch CRT başlıkları | `stdlib.h: redefinition of 'wcstod'`, `'at_quick_exit' has not been declared` |
-| MSYS2 `lib/` önce + Arch `crt2.o` | `undefined reference to '_gnu_exception_handler'` |
-| Arch libstdc++ ile derlenmiş arşiv + MSYS2 g++ linki | `undefined reference to std::__codecvt_utf8_utf16_base<wchar_t>::do_in` |
-
-En sinsisi bu üçü değil, **dördüncüsüydü**: host **clang** ile derlenen sürüm sorunsuz derlendi,
-linklendi ve çalıştı — ama `catch` içinden atılan bir hata `call()` sınırını geçerken süreç
-**çıkış kodu 0 ile sessizce** öldü (`errors.test.tpr` üçüncü testte duruyordu). Wine `+seh` izi
-gerçeği söyledi: tekrar eden `EXCEPTION_ACCESS_VIOLATION` → yığın taşması. Link sırasındaki tek
-ipucu `libstdc++.a(...): duplicate section ... has different size` uyarılarıydı — clang'ın typeinfo
-bölümleri GCC'ninkilerle aynı boyda değil. Aynı program GCC ile derlenmiş ikilide (hem Haziran'daki
-MSYS2 yapısı hem yeni çapraz GCC yapısı) **doğru** çalışıyor.
-
-Kural: bir hedef için **tek ağaç**. Sürücü başka bir paketten gelebilir (Arch GCC 16.2.0 = MSYS2 GCC
-16.2.0), ama başlıklar, CRT, libstdc++ ve startfile'lar **aynı ağaçtan** gelmeli:
-`-nostdinc -nostdinc++` + MSYS2 başlıkları, `-B<sysroot>/lib/` (startfile için; `-L` yetmez) ve
-`-L<sysroot>/lib`. Ders daha genel: "derleniyor + linkleniyor + basit test geçiyor" ABI uyumunun
-kanıtı değildir; ABI uyumsuzluğu en önce **istisna/unwind** yollarında görünür ve orada da sessizdir.
-
-### 9g. Win64 fiber geçişi SysV'nin kopyası değildir — üç ayrı fark, üçü de sessiz
-
-Motorun iş sistemi kendi fiber geçişini asm'de yazıyor. Aynı dosya Windows'ta **derlenir** (mingw
-`__x86_64__` tanımlar) ama SysV sürümü Win64'te YANLIŞ ÇALIŞIR ve hata "bazen bozuk veri" olarak
-çıkar — derleyici hiçbir şey söylemez:
-
-1. **Argümanlar:** SysV rdi/rsi, Win64 **rcx/rdx**.
-2. **Callee-saved kümesi daha geniş:** rbx rbp r12-r15'e ek olarak **rdi, rsi ve XMM6–XMM15**.
-   XMM'leri saklamayan bir geçiş, float ağırlıklı bir işi (fizik, renderer) sessizce bozar.
-3. **TEB:** Windows yığının sınırlarını thread ortamı bloğunda tutar —
-   `gs:0x08` StackBase, `gs:0x10` StackLimit, `gs:0x1478` DeallocationStack. Fiber'a geçerken
-   bunlar güncellenmezse yığın taşma denetimi ve SEH çözümü **başka bir yığını** doğru sanar.
-
-Ayrıca hizalama: 8 push'tan sonra `sub rsp,160` yapmak `movaps`'ı **hizasız** adrese düşürür
-(giriş rsp%16==8). 168 çıkarmak gerekir. `fiber_prepare` de aynı düzeni birebir kurmalı —
-264 baytlık çerçeve: 24 (TEB) + 168 (XMM+dolgu) + 64 (8 GPR) + 8 (dönüş).
-Doğrulama: `engine_tests` fiber/iş testleri ve `physics_runs_on_fiber_job_system_same_hash`.
-
-### 9h. Windows'ta eşlenmiş dosya KİLİTLİDİR; POSIX'te değildir
-
-`mmap`/`MapViewOfFile` ile açık bir pack dosyasının üzerine yazmak Windows'ta
-`ERROR_USER_MAPPED_FILE` ile düşer; POSIX'te serbesttir (eski eşleme eski içeriği görmeye devam
-eder). `test_pack.cpp` tam bu yüzden Windows'ta düşüyordu: yamayı üretip aynı yola yeniden
-yazıyordu. Kural: bir pack'i **yerinde güncellemeden önce `pack_close`**. Aynı sınıf hot-reload
-için de geçerli — dosyayı yazan taraf ile eşleyen taraf aynı süreçteyse Windows'ta çakışır.
-
-### 9i. `far`/`near` hâlâ Windows makrosu; `/tmp` yok; `st_mtim` yok
-
-Üç küçük ama tekrar eden fark, üçü de derleme ya da davranış hatası olarak çıktı:
-* `windows.h` **`far` ve `near`'ı boş makro** olarak tanımlar (16-bit mirası). `EditorCamera far;`
-  satırı MinGW'de "bildirim hiçbir şey bildirmiyor" hatası verir. Değişkene başka ad ver.
-* `/tmp` YOKTUR: `TMPDIR` → `TMP` → `TEMP` sırası izlenmeli (hem C++ tarafında `tmp_dir()` hem
-  Tulpar testlerinde `gecici_yol()`).
-* `struct stat` **nanosaniye alanı taşımaz** (`st_mtim`/`st_mtimespec` yok). Saniye çözünürlüğü
-  sıcak yeniden yükleme için yetmez (aynı saniyede aynı boyutta yazılan içerik "değişmemiş"
-  görünür); `GetFileAttributesExA` + `ftLastWriteTime` 100 ns verir.
-
-### 9j. Windows'ta çöken süreç, rapor yazıldıktan sonra KENDİSİ ölmeli
-
-POSIX tarafında çökme raporcusu sinyali varsayılana bırakıp yeniden yükseltir (core dump + kesin
-ölüm). Windows'ta aynı yerde `EXCEPTION_CONTINUE_SEARCH` demek, işletim sisteminin hata kutusuna /
-WER'e / `winedbg`'ye düşmek demektir: ölçüldü (Wine, 2026-09-18) — çökme testinin çocuk süreci
-**asılı kaldı**, paket 10 dakikada zaman aşımına uğradı. Doğrusu: `SetErrorMode(SEM_NOGPFAULTERRORBOX)`
-+ rapor yazıldıktan sonra `TerminateProcess(..., exception_code)`; hata ayıklayıcı varsa
-(`IsDebuggerPresent`) dokunma. Bir başka incelik: MinGW CRT'si SEH'i **C sinyallerine çevirir**, bu
-yüzden yakalama noktası `SetUnhandledExceptionFilter` değil **`AddVectoredExceptionHandler(1, ...)`**
-olmalı — yoksa testin kendi SIGSEGV işleyicisi önce koşar ve rapor hiç yazılmaz.
-
-### 9k. Windows'ta `rename` hedefin ÜZERİNE YAZMAZ — "atomik kaydet" ikinci çağrıda bozulur
-
-"Geçici dosyaya yaz, sonra `rename` ile yerine koy" deseni POSIX'te atomiktir ve hedefi sessizce
-ezer. Windows'ta `rename`/`MoveFile` **hedef varsa başarısız olur**. Sonuç sinsi: ilk kayıt
-çalışır (dosya yoktur), **ikincisi düşer**. Motorun kalıcı kaydı ve PSO önbelleği tam bu yüzden
-Windows'ta tek kullanımlıktı (ölçüldü 2026-09-18: `engine_bridge.test.tpr` ilk koşuda 19/19,
-ikinci koşuda 18/19 — "kayit yerine konamadi"). Testin iki kez koşulması hatayı ortaya çıkardı;
-tek koşu yeşil görünüyordu.
-
-Doğrusu `platform/fs.hpp::fs_replace_file`: Windows'ta
-`MoveFileExA(..., MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`, POSIX'te `rename`.
-Ders iki katmanlı: (1) `rename` taşınabilir değildir; (2) **durum bırakan bir testi iki kez
-koş** — ilk koşu temiz dizinde yeşil olabilir.
-
-### 9l. Ölçüt, hedeflediği hatanın çıktısında BULUNMAMALI — "varliklar" tuzağı
-
-Windows dağıtım paketinde varlıklar (glTF, yazı tipi, `editor.sahne`) yanlış yerleşmişti: kaynak
-ağacındaki `tests/assets/` + `assets/fonts/` yapısı kopyalanmıştı, oysa `TULPAR_ENGINE_ASSETS`
-verildiğinde motor her şeyi o dizinin **kökünde** arıyor (`%s/editor.sahne`, `%s/checker_cube.gltf`,
-`%s/DejaVuSans.ttf`). Sonuç: editör açılmıyor, demo ise **sessizce** düz kutulara ve yazı tipsiz
-HUD'a düşüyor — yine de kare üretiyor.
-
-İki ders var ve ikincisi daha pahalı:
-
-1. **"Kare üretti" bir varlık kapısı değildir.** Paket doğrulayıcısı `goruntu` satırını arıyordu ve
-   varlıkların hiçbiri bulunmazken YEŞİL veriyordu. Hatayı kullanıcı gördü. Kapı artık yüklenme
-   kanıtı arıyor: `glTF: `, `font: `, editörde sahne özeti.
-2. **Ölçüt seçimi.** Editör kapısının ölçütü `varlik` idi; başarısızlık mesajı yolu içerdiği için
-   (`...\motor\varliklar/editor.sahne`) o kelime **başarısızlıkta da** geçiyordu — kapı, sahne
-   silinmişken bile yeşil verdi. Pozitif kontrol (varlıkları kasten sil) bunu yakaladı.
-   Kural: ölçüt, hedeflenen hatanın çıktısında bulunmamalı; **çıkış kodu bedava bir ikinci
-   tanıktır** ve her kontrolde birlikte istenmeli. (8bd'nin kardeşi: orada pozitif kontrolün
-   kendisi boştu, burada ölçüt çift anlamlıydı.)
-
-### 9m. `imgui_demo.cpp`'den kesilmiş örnek kod "yeni özellik" kılığında gelir
-
-PR #331 depo köküne 28 dosya bıraktı ve bunların önemli bir bölümü Dear ImGui'nin
-**`imgui_demo.cpp` örneklerinin birebir kopyasıydı**. Beş ajanlı bir birleştirme
-turunda ölçüldü (2026-09-19):
-
-* `app/editor_browser.hpp` — ilk satırı `// [SECTION] Example App: Assets Browser /
-  AssetBrowserPanel()`. İçinde `ExampleAsset`, kurucuda `AddItems(10000)` ile **10000
-  sentetik sahte öğe**, pencere başlığı `"Example: Assets Browser"`. Dosya sistemine
-  erişimi **sıfır** (`grep -c 'dirent|opendir|fopen|\.gltf'` → 0), yani hiçbir varlık
-  göstermiyor. Üstelik `imgui_demo.cpp`'nin kuyruğuyla birlikte kesildiği için
-  `#else/#endif` dengesiz ve **tek başına derlenmiyor**.
-* `app/editor_console.hpp` — `ShowExampleAppConsole` kopyası: `"Welcome to Dear ImGui!"`,
-  `"CLASSIFY"` test komutu, `console.Draw("Example: Console", p_open)`. Motorun günlüğüne
-  hiç bağlı değil; satır başına heap ayırıyor (motor sözleşmesi: statik halka tamponu,
-  ayırma yok); kırpma/clipper yok; `#pragma once` bile yok.
-
-Her ikisinin de motorda **zaten daha iyisi vardı**: `assets_panel()` gerçek `*.gltf/*.glb`
-taramasından (dirent, ada göre sıralı = belirlenimli) besleniyor ve sahneye geri
-alınabilir biçimde varlık ekliyor; `editor_console` POSIX `pipe`+`dup2` ile fd 1/2
-yakalıyor, VUID sınıflandırıyor, ardışık satırları topluyor ve taşmayı `console_dropped()`
-ile **sesli** bildiriyor.
-
-**İmza — bunlardan biri varsa dosya örnek koddur, özellik değildir:**
-İngilizce demo metni, `Example:` ile başlayan pencere başlığı, `Example*` önekli tipler,
-sentetik/sayılı sahte veri, `imgui_demo.cpp`'nin `// [SECTION]` banner'ı.
-
-**Kural:** bir PR mevcut bir panelin "yenisini" getiriyorsa, önce motordaki sürümle
-karşılaştır. Satır sayısı büyüklük değil; demo kodu uzundur çünkü her şeyi gösterir.
-Aynı turda kökün `io.IniFilename = nullptr` → `"tulpar_layout.ini"` değişikliği de aynı
-sınıftaydı: motorun belirlenimli düzen kalıcılığını ImGui'nin sırasız ini dosyasıyla
-değiştiriyordu — `editor_layout.hpp` o satırı yorumunda **isim vererek** sözleşmeye
-bağlamış olmasaydı gerileme fark edilmeden geçerdi.
-
-İlgili: 8bd ve 9l (kapı ölçmediği halde yeşil verir); buradaki fark, **kodun kendisinin**
-ölçülmemiş olması — hiç derlenmemişti.
-
-### 9n. Üreteç depo sınırını geçince "tek kaynak" garantisi ADRESLE birlikte kaybolur
-
-`engine/` ayrı bir depoya taşındı (2026-09-19, submodule). `eng_*` ailesinin
-SPEC tablosu artık **motor deposunda** (`engine/tools/gen_engine_bindings.py`),
-onun ürettiği **dört dosya** ise derleyici deposunda:
-
-```
-runtime/engine_bindings.cpp
-src/aot/engine_builtins_table.inc
-src/typeinfer/engine_builtins_sigs.inc
-src/lsp/engine_builtins.inc
-```
-
-Tek ağaçken üreteci çalıştırmamak zaten derlemeyi kırıyordu — imza ile kullanım
-aynı commit'te yaşıyordu. Submodule olunca ikisi **bağımsız hareket ediyor**:
-motor tarafında imza değişir, üretilmiş dosyalar tazelenmez, ve **her şey yeşil
-kalır** — derleyici eski ABI ile derler. Bu 8aq'nın kardeşi; tek farkı sınırın
-prebuilt arşiv değil **depo** olması.
-
-**Kural:** bir üreteç depo sınırını geçiyorsa, ürettiği dosyalar için
-"üretilenle depodaki AYNI mı" kapısı **zorunludur**.
-
-**Ad + arite denetimi YETMEZ.** `tests/dist_archive_audit.py`'nin
-`check_engine_generated_fresh()`'i tabloda ad+arite, diğer üç dosyada yalnız
-"ad metinde geçiyor mu" bakıyor. Bugün sessizce geçen sınıflar:
-
-* **ariteyi değiştirmeyen parametre tipi değişimi** — `num`→`int`: typeinfer
-  `TYPE_UNKNOWN`→`TYPE_INT`, C++ tarafı `tm_num`→`tm_int`. Yanlış unpack,
-  sessiz yanlış sonuç.
-* **dönüş tipi değişimi**
-* **üretecin emisyon mantığının değişmesi** — SPEC'e hiç dokunulmadan çıktı
-  biçimi değişirse ad/arite denetimleri yeşil kalır.
-
-`tests/engine_bindings_freshness.py` bunları görüyor çünkü **bayt eşitliği**
-ölçüyor. Pozitif kontrolü gerçek hata sınıfını taklit ediyor: sahte bir motor
-ağacında `eng_screenshot(path)` → `eng_screenshot(path, kalite)` yapılınca kapı
-dört dosyada birden kırmızı veriyor.
-
-**İki alt not, ikisi de ölçüldü:**
-
-1. Kapı üreteci **geçici bir köke** koşturmalı ve kökü **açıkça** vermeli.
-   `gen_engine_bindings.py` çıktı kökünü `argv[1]`'den alır; verilmezse
-   `__file__`'dan **üç** dizin yukarısını kök sayar. O varsayılan yalnız motor
-   `<depo>/engine` altındayken doğru — motor tek başına klonlanırsa script
-   `~/runtime/`, `~/src/aot/` dizinlerini **sessizce yaratıp** oraya yazar.
-2. Karşılaştırma **satır sonu duyarsız** olmalı. Üretecin `write()`'ı metin
-   kipinde yazdığı için Windows'ta CRLF üretiyor; `core.autocrlf` farkı aksi
-   halde %100 sahte kırmızı verir.
-
-**Aynı sınırın diğer yüzü:** üst deponun `.gitattributes` ve `.gitignore`
-kuralları submodule'ün çalışma ağacına **uygulanmaz**. Ölçüldü: ana depodaki
-`*.sahne text eol=lf` kuralı geçerliliğini yitirdi, `tests/assets/editor.sahne`
-CRLF olarak çıkarıldı (1054 vs 994 bayt) ve `scene_file_editor_sahne_is_canonical`
-düştü — yani 9m'de açtığımız yara aynı gün submodule sınırından geri girdi.
-Motor deposuna kendi `.gitattributes`'ı yazılarak kapatıldı. Kural ekleyince de
-**çalışma kopyası kendiliğinden düzelmez**: dosyayı silip yeniden çıkarmak gerekir.
-
-### 9o. Native (tümü-int) yolda "tanımadığım şeyi atla" beş ayrı sessiz hata üretti
-
-`codegen_native_func_def` elle yazılmış bir alt küme. Aynı kalıptan çıkanlar
-(2026-12-24, hepsi `tests/object_index.test.tpr`'de):
-
-* `m["k"] = i` derleyiciyi **çökertiyordu**: uygunluk kapısı önce `stmt->name`e
-  bakıyordu, oysa karmaşık hedefte `name` null değil **boş dizge** (`dup_cstr("")`).
-* global `json`/`float`'a atama **düşüyordu**: `get_local_native` null dönünce
-  üretici sessizce geçiyordu. Artık `native_assign_targets_ok` kapıda eliyor.
-* `float` global okumak **bit deseni** veriyordu: ham `ExtractValue(…, 2)`.
-  Kutulu değerden int almanın tek doğru yolu `typed_to_int_payload`.
-* `for` başlangıcı/artımı `INFERRED_INT` değilse 0 yazılıyor / hiç yazılmıyordu.
-* eksik argüman doldurulmuyordu (kutulu yol dolduruyordu): iki ABI ayrışmıştı.
-
-**Kural:** native üreticide `if (tip == INFERRED_INT) {...}` yazıyorsan `else`
-kolu ya değeri dönüştürür ya da kapı o şekli baştan reddeder. Boş `else` =
-sessiz yanlış sonuç.
-
-### 9p. `codegen_typed_expr` boş sonuç dönerse tanımsız ad 0 olur
-
-Tipli yol tanımsız tanımlayıcıda `{null, UNKNOWN, null}` dönüyor, kutulama da
-bunu 0 yapıyordu: `5 + yok` → `0`, çıkış 0; `print(yok)` ise doğru hata
-veriyordu. Bilinmeyen ad kararı TEK yerde (`codegen_expression`) verilmeli.
-
-### 9r. Yeni `ObjObject` ayıran her yer `index = nullptr` yazmak zorunda
-
-Arena belleği sıfırlanmış gelmiyor; atlanırsa okuma yolu çöp işaretçiyi izler.
-Denetim: `grep -rn "sizeof(ObjObject)" src runtime` (bugün 8 yer).
-
-### 9s. `try` içinde yazılan yerel `volatile` olmalı
-
-`setjmp/longjmp` yazmaçları geri alır. Yerel SSA'ya çıkarsa `catch` **eski**
-değeri görür (`x = 1; try { x = 2; throw … } catch { x }` → 1). C'deki "volatile
-olmayan yerel belirsizdir" kuralının aynısı. `num_pin_try_slots` yalnız `try`
-içinde yazılan adların yuvalarını `volatile` işaretliyor. Yeni bir yerel yuva
-türü eklenirse `add_local*` üzerinden kaydedilmeli, yoksa bu hata geri gelir.
-
-### 9t. Kutusuz depoya takma ad üzerinden yazmak onu kutular
-
-`float[] a; var b = a; b[i] = 1` (int) runtime'da diziyi kutuya çevirir;
-döngüdeki kanıtlı `a[i]` ise eski tampondan okumaya devam ederdi. Bu yüzden
-`float[]` içeren sürümlenmiş döngüde **her** eleman yazması önbellekteki bir ada
-olmalı ve hepsinin türü sürüm koşulunda sınanıyor (`TulparShapeWrites`).
-Salt okuyan runtime kodu `arr_items(a)[i]` değil `arr_at(a, i)` kullanmalı:
-ilki bütün diziyi kutular.
-
-### 9u. `fptosi` aralık dışında POISON üretir
-
-`toInt(1e300)` sabit katlanınca her şey olabilir. `emit_double_to_i64` aralığı
-sınayıp INT64_MIN veriyor (runtime'ın x86 cevabı). Çıplak `LLVMBuildFPToSI`
-ekleme.
+[[Testing]] · [[Build System]] · [[Decisions]]
+
+## 7ab. "Geçici kaba geçici değer: kopya gerekmez" iç içe noktada yanlış — ve sabotajın yeşil kalması (2026-11-30)
+Bariyer, kap geçiciyse (bölgede ya da arenada) hiç bakmıyordu: "ikisi birlikte ölür". İç içe
+noktada ölmezler — dış noktanın kabına iç noktada yazılan değer iç drop'ta gider. Ölçülen
+(normal kipte bile): çöp dizgi, `[0, 0]`, `keys()` sonucu `<object>`, bir desen SIGSEGV. Aynı
+varsayımın iki gizli kolu daha vardı: **anahtar** (geçici kaba anahtar arenada, o anki
+derinlikte) ve **arena kabının tamponu** (büyürken yeni tampon o anki derinlikte ayrılıyor —
+kabın kendisi sağ ama içi boşluğa bakıyor). Nokta **dışında** kurulmuş arena kabı (`fromJson`)
+tek nokta içinden yazılınca da aynı sınıf. Düzeltme: [[Memory Model]] "D3 derinlik katmanı".
+
+İki ölçüm dersi: (1) kapanış testi değeri kopyalıyordu, ortamı terfi ettirmiyordu — terfi
+yolunu bozan sabotaj **yeşil** kaldı; ortamı iç noktada kurulan (fonksiyonu iç noktada
+çağrılan) kapanış eklenince kırmızı. Sabotaj yeşilse test o yolu koşmuyor demektir. (2) Sabotaj
+döngüsü kaynağı geri alıp arşivi yeniden derlemeyince sonraki "sağlam" koşu bozuk arşivle
+koştu ve yeni testi yanlışlıkla kırmızı gösterdi; ve arka planda derlenen web/Android arşivleri
+sabotaj penceresine denk gelebilir — sabotajdan sonra arşivleri sağlam kaynaktan yeniden
+derle, `cmp` ile kaynak = yedek doğrula.
+
+## 7ac. Lint'in önerdiği "çözüm" hatanın kendisi kadar pahalıydı — ve ASan arena sarkmasını görmez (2026-11-30)
+K131 lint'i (2026-09-28) noktayı aşan yerele (`acc = acc + x`) "çöp okur, `persist()` yaz"
+diyordu. Ölçünce: `persist()` her atamada kalıcı kopya — 100 000 turda +4,6 MB, global atamayla
+aynı sınıf. Derleyici atamayı yerelin derinliğine kopyalamaya başlayınca (D3 yerel, [[Memory
+Model]]) uyarı yanlış bilgiye döndü ve kaldırıldı; fail fikstürü pass'e taşındı ve sonucu
+kendisi doğruluyor (yanlışsa `exit(1)`). **Ders:** bir lint "elle şunu yaz" diyorsa önerinin
+maliyetini de ölç; derleyici o işi üstlenince lint'i sil, yoksa doğru kodu uyarır.
+
+İkinci ders: bariyeri kapatınca P7 deseni ASan'lı runtime'da **temiz** geçti. Arena geri
+sarması belleği serbest bırakmıyor, yalnız işaretçiyi geri alıyor — ASan arena dizgisinin
+sarkmasını göremez; onu zehir kipi (`TULPAR_ARENA_ZEHIR=1`) ya da çöp dolduran test görür.
+ASan yalnız bölgedeki malloc kaplarında (bırakılan) yakalıyor (aynı kontrol, `fromJson`
+kabıyla: SEGV). Bellek testinin pozitif kontrolünü hangi aracın neyi gördüğüne göre seç.
+
+## 7ad. Host ≠ hedef — `#if PLATFORM_WINDOWS` codegen'de HEDEF kararı veriyordu (2026-12-12)
+Windows'ta kurulu `tulpar.exe` `--target=android` derleyemiyordu (tulpar-engine A8). Görünen
+sebep NDK yolunun `prebuilt/linux-x86_64`'e sabit olmasıydı — ama o yalnız ilk kapıydı. Asıl
+sınıf: kod üretimi Win64 kararlarını (VMValue `sret` dönüşü, try/catch'te 2 argümanlı
+`_setjmpex`) `#if PLATFORM_WINDOWS` ile, yani **derleyicinin çalıştığı makineye** göre
+veriyordu. Host = hedef iken bu doğru; çapraz derlemede AArch64/x86_64 bionic objesine Win64
+ABI'si girer. Belirti programa göre değişir (Linux'ta sabotajla ölçüldü): try'li programda link
+`_setjmpex` tanımsız diye düşer; try'siz programda sret uyuşmazlığı **linkten geçer** ve uygulama
+cihazda bozulur. Düzeltme: tek yüklem `codegen_hedef_windows(backend)` (host Windows **ve**
+hedef Android değil); optimizasyon da Windows host'ta Android için ELF/SysV triple'ıyla koşar.
+Kapı `tests/android_host_kapisi.sh`: `.so`'nun e_machine'i + IR'de Win64 izi yok; pozitif kontrol
+aynı programın *yerel* Windows IR'inde izler **var** (yoksa grep kör). İkinci ders: kapının ilk
+hali "android/dist arşivleri gerekir" mesajını görünce atlıyordu — sürücü o ipucunu **her**
+Android link hatasında basıyor, yani sabotajlı ikili "atlandı" dedi. Ön koşulu mesajdan değil
+dosyanın varlığından anla. Aynı sınıfın kardeşi: NDK host etiketi iki yerde (`ndk_usable` +
+link satırı) ayrı yazılıydı — artık yalnız `ndk_host_tag()`. [[Build System]]
+
+## 7ae. "En yeni araç zinciri" yayın derlemesi kullanıcının araç zincirine linklenmez (2026-12-12)
+Android runtime arşivleri (kullanıcının `tulpar update --android` kiti) CI'da
+`${ANDROID_NDK_LATEST_HOME}` ile derleniyordu. Koşucu NDK 30'a geçince v3.48.1/v3.49.0 kitleri clang
+21 ile çıktı ve NDK 30'un libc++'ında olup 27/28/29'da **olmayan** `std::__ndk1::__hash_memory`'yi
+istedi. `.so` linki `-static-libstdc++` ile **kullanıcının** NDK'sının libc++_static.a'sını
+kullandığı için NDK 27/29 kurulu Windows PC'de link düştü. Hiçbir kapı görmedi, çünkü her ölçüm
+(CI, geliştiricinin Linux makinesi) arşivi derleyen NDK'yla — en yenisiyle — linkliyordu: üretici ve
+tüketici aynı sürümdeyken uyumsuzluk tanım gereği görünmez ([[repeated-assumption-hides-itself]]
+sınıfı). Eski NDK'yla üretilen arşiv yeni NDK'larla linklenir, tersi linklenmez; o yüzden yayın
+derlemesi **desteklenen en eski** sürümle yapılır (taban NDK 27.0.12077973, motor kiti de öyle) ve
+kapı (`tests/android_ndk_taban.sh`) tabanla ölçer — sembol karşılaştırması + gerçek link, pozitif
+kontrol olarak NDK 30'la derlenmiş v3.49.0 kiti KIRMIZI olmalı. Kardeş kusur: kendi derlediği
+arşivleri `TULPAR_ANDROID_LIB_DIR` ile gösteren kullanıcı yine kurulu kiti aldı, çünkü değişken `-L`
+sırasında en sondaydı (ilk bulan kazanır) — "açık ezme" en önde olmalı. [[Build System]]
+
+## 7af. Tek süreçte iki kodlama: ANSI `argv`/`getenv`, UTF-8 `filesystem` (2026-12-24)
+tulpar-engine editörü F5'te `TULPAR_EXT_PATH=C:\Çağrı\…` verince `tulpar.exe` düşüyordu. libstdc++'ın Windows
+`std::filesystem`'i dar dizgiyi UTF-8 sayar, `setlocale(LC_ALL, ".UTF8")` UCRT'nin `fopen`'ını da UTF-8'e çevirir; ama `argv`,
+`getenv` ve `GetModuleFileNameA` süreç başlarken **ANSI** sayfasından gelir. ASCII yolda ikisi aynı bayttır, o yüzden hiçbir test
+görmedi. Wine'da ölçüldü (v3.49.1): 1254'te `Cannot convert character sequence`, 1252'de `extension not found: C:/�agri/…`; aynı
+ikiliye UTF-8 `activeCodePage` manifesti eklenince ikisi de bağlama adımına vardı. Düzeltme çağrı çağrı çeviri değil süreç
+ayarı: manifest `tulpar.exe`'de (dil 0x409, GCC'nin dil 0 varsayılanını ezer) ve `libtulpar_runtime.a` içinde (dil 0 —
+`runtime_bindings.cpp` sembolüne başvurur, programın kendi manifesti varsa ld onunkini tutar; bfd ve lld ile ölçüldü).
+**Sıra önemli:** GNU ld 2.41, dil 0 manifestten **sonra** başka dilde bir manifest görürse SIGSEGV ile çöküyor (önce görürse doğru
+birleştiriyor). O yüzden Windows'ta `-ltulpar_runtime`, `TULPAR_AOT_LINK_FLAGS`'ten sonra gelir.
+**İkinci süreç: `ld.exe`.** Manifestle bile gerçek Windows'ta (CI, 1252) link düştü: `ld: cannot open output file …\�agri Isik\…\ikili g.exe`.
+MSYS2'nin `ld`'si komut satırını ANSI alıyor (`ğ`→`g`), `tulpar.exe`'nin kod sayfası alt sürece geçmiyor. Çözüm
+`src/aot/win_ascii_yol.hpp`: ASCII dışı yollar bağlama süresince `%ProgramData%\tulpar-<pid>-<an>\` altındaki junction'lara çevrilir.
+Wine junction desteklemiyor (hata 50), yani bunu yalnız gerçek Windows ölçer.
+**Kapı daha ilk Linux koşusunda ikinci bir hata buldu:** bağlama satırında nesne ve çıktı yolu tırnaksızdı, yani önbelleği boşluklu
+yolda olan kullanıcı hiçbir programı derleyemiyordu. **Kural:** kapının geçici dizini `Çağrı Işık` gibi olsun — ASCII, boşluksuz
+bir `mktemp` yolu iki hata sınıfını birden gizler. `tests/turkce_yol.sh`. [[Build System]]
+
+## 7ag. İki deyim üreticisi: yeni yuva tipi yalnız birine öğretilir (2026-12-25)
+
+`: int` dönen ve yalnız `int` alan fonksiyon ayrı bir üreticiden
+(`codegen_native_func_def`) çıkıyor; o üretici her yazmayı i64 sayıyor. Global
+`float` yuvası ham `double` olunca oradan yapılan `g = i` int bitlerini double
+yuvaya yazdı (`3` → `1.5e-323`); öncesinde ise değer sessizce kayboluyordu.
+Süitlerin hiçbiri görmedi — hepsi kutulu yoldan yazıyordu.
+
+**Kural:** yuva gösterimini değiştirirken aynı soruyu native üreticiye de sor.
+Onun yazamadığı gövde `native_abi_eligible`da reddedilir (`native_stores_ok`);
+karar saklanır çünkü imza ile gövde ayrı geçişlerde üretiliyor.
+Kapı: `tests/native_sayilar.test.tpr` "native abi".
+
+## 8. Motor tuzakları — **ayrı depoda**
+
+Motorun C++ çekirdeğine ait tuzaklar (8a–8ap) 2026-09-20'de motorla birlikte
+[tulpar-engine](https://github.com/hamer1818/tulpar-engine) deposuna taşındı: orada `docs/TUZAKLAR.md`.
+Numaralandırma korundu, yani eski "Tuzaklar 8q" / "Tuzaklar 8ap" atıfları
+orada aynı adla duruyor. Bu dosya artık yalnız **dilin** tuzaklarını
+(1–7. bölümler) tutuyor.

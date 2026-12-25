@@ -24,7 +24,7 @@ taban çizgisi. Çalıştır: `python3 benchmarks/fair/run.py [test]`.
 | strcat (2M) | 37.8 | 19.1 | 25.4 | **31.6** | 35.9 | 105.6 | **3.** |
 | arrayiter (5M) | 2.3 | 1.7 | 4.0 | **6.6** | 19.5 | 21.3 | 4. |
 
-Hedef "her alanda 2.–3. sıra" bu koşumda 5 testin 3'ünde tutuyordu.
+Hedef "her alanda 2.–3. sıra" bu koşumda (2026-09-03) 5 testin 3'ünde tutuyordu.
 
 `arrayiter` sonradan eklendi (2026-09-04): önceki dördü Tulpar'ın **en yaygın
 döngü kalıbını** hiç ölçmüyordu — `for (int i = 0; i < len(a); ...)`. O kalıp
@@ -395,6 +395,11 @@ Tulpar daha yavaş. Kıyas sayıları yerel (LLVM 22) ölçümlerdir.
 `TULPAR_TARGET_CPU=native` — Zen4'te AVX-512 seçimleri kazandırmıyor
 (arrayiter 2,91 vs generic 2,77; intloop 151,9 vs 135). Kaçış kapısı
 olarak duruyor, varsayılan `generic` (rustc tabanıyla aynı).
+**Tek ölçüm (2026-09-28, Ryzen 7 9800X3D, LLVM 22, fair N'leri, en iyi 9,
+süreç dahil):** `arrayiter` generic 1,71 / native 1,77 ms; `intloop`
+134,85 / 134,85 ve `sieve` 7,67 / 7,75 — ikisinin ikilisi native ile bayt
+bayt aynı. `llvm_backend.cpp`'deki "generic 2,8 / native 1,0" yorumu eski
+kod yolundandı, bu ölçüme indirildi.
 
 ## `while` döngü sürümlemesi ve ELEK'İN GERÇEK açığı (2026-09-06)
 
@@ -474,9 +479,12 @@ paylaşımlı nesne yüklüyordu; OpenSSL'e dokunan kod
 Bu, kıyasların TAMAMINI etkileyen tek değişiklik — her Tulpar programı
 hiçbir şey yapmadan önce o kadar bekliyordu.
 
-**Sırada duran, ölçülmüş ama yapılmamış:** SQLite de aynı durumda
-(`runtime_bindings.cpp` `sqlite3_*` çağırıyor). Ayrılırsa her ikili
-636 KB küçülür; hız etkisi yok, çünkü statik bağlanıyor.
+**SQLite de ayrıldı (K214, 2026-09-27):** `src/vm/runtime_db.cpp`.
+Ölçü (x86_64, GCC 15, `tulpar build`): `print(1)` ikilisi **3 005 736 →
+1 437 680 bayt** (−%52; tahmin edilen 636 KB değil — SQLite'ın çektiği
+statik bağımlılıklar da gitti). Açılış 0,251 → 0,243 ms (400 tur, eşlenmiş),
+fib(38) 2,28 → 2,30 ms, matmul 55,1 → 54,5 ms, strcat 14,5 → 13,8 ms —
+hız değişmedi. DB kullanan program eskisiyle aynı boyda.
 
 ### Elek: bekçi kaldırmanın kazancı SIFIR (ölçüldü)
 C modelinde bekçi + soğuk yol 0,97 ms tutuyordu (`width2.c`). Tulpar'da
@@ -515,13 +523,33 @@ En iyi / (ortanca), 7 tekrar:
 | strcat | 37,8 | 14,8 | 19,2 | 24,6 | **18,7** | **2.** |
 | sieve | 7,6 | 8,1 | 8,2 | 8,4 | **8,6** | 5. |
 
-**fib'de birinciyiz** — C'nin 2,7, Rust'ın 6, Go'nun 11 katı hızlı. Sebebi
-gcc'nin bile yapmadığı kadar derin özyineleme açılımı (aşağıdaki bölüm).
+**fib'de birinciyiz** — bu koşumda (n=32) C'nin 2,7, Rust'ın 6, Go'nun 11
+katı hızlı. Oran bir SABİT değil: fark `n` ile büyüyen bir eğri üstünde bir
+nokta (C ve Tulpar farklı üslerle ölçekleniyor; DOGRULAMA "Bu bir sabit
+değil"). `fair/RESULTS.md`'nin son koşumunda aynı n'de 4×. Sebebi gcc'nin
+bile yapmadığı kadar derin özyineleme açılımı (aşağıdaki bölüm).
 
 Go'ya karşı 4 galibiyet 1 yenilgi (elek, 0,2 ms), Rust'a karşı 4 galibiyet
 1 yenilgi (elek, 0,4 ms). Boş program tabanı: C 0,19 · Tulpar 0,28.
 
 Kalan tek açık **elek**; ölçülmüş tek kaldıraç i32 dizi elemanı (0,60 ms).
+
+## Runtime ile LTO: ölçüldü, kazanç yok (2026-09-28)
+
+Tulpar modülleri zaten tek LLVM modülünde (import edilenler dahil, O3 bütün
+programda) — modüller arası satır içi alma var. Açık olan Tulpar kodu ↔
+`libtulpar_runtime.a` (C++) arası. `benchmarks/lto_olcum.py` aynı O3 sonrası
+IR'ı iki kez linkliyor: clang runtime ile LTO'suz (B) ve tam LTO ile (C).
+Ryzen 7 9800X3D, LLVM 22, 5 tur ortanca, C/B: intloop 1,01 · fib 0,96 · sieve
+1,06 · strcat 0,97 · arrayiter 0,83 (2 ms, gürültü) · mandelbrot 0,97 · matmul
+1,03 · nbody 0,96. **Ölçülebilir kazanç yok** — sıcak yolların runtime
+çağrıları zaten IR'da satır içi; kayan nokta açığı kutulamadan. LTO altyapısı
+(bitcode runtime dağıtımı, lld zorunluluğu) yapılmadı.
+
+> ⚠️ **Tuzak:** `-march=native`'siz ilk ölçüm "LTO matmul'u 1,77x
+> hızlandırıyor" dedi. LTO'suz kol jenerik x86-64 için derleniyordu, LTO
+> kolu IR'daki `target-cpu` özniteliğiyle yerel CPU için. Fark LTO değil
+> hedef CPU'ydu. İki kolu AYNI bayraklarla derle, tek değişken bırak.
 
 ## Özyineleme: LLVM'in yapmadığı işi biz yapıyoruz (2026-09-07)
 
@@ -723,7 +751,8 @@ Argümanlar ve dönüş BELLEKTEN geçiyor (çağrı başına ~6 bellek işlemi)
 kaldırır, ama `call()` kayıt defteri, async coroutine motoru, struct
 parametreleri ve wasm sret yolu aynı imzaya bağlı. Güvenli biçimi: gövde
 kayıt-ABI'li `t_f$fast`e taşınır, `t_f` ince bir sarmalayıcı olarak kalır.
-Henüz yapılmadı.
+~~Henüz yapılmadı.~~ Yapıldı (2026-09-08): aşağıdaki "Kutulu fonksiyonlar
+DEĞER ABI'sine geçti" bölümü (`t_<ad>.f`).
 
 ## Elek: BEŞ deneme, hepsi ölçüldü, hiçbiri ödemedi (2026-09-08)
 
@@ -763,7 +792,8 @@ LSR fazladan bir sayaç ekliyor (7→8 komut) ve net −0,58.
 `f[i]` doğrudan i64 döndürmeli, yani `codegen_typed_expr` AST_ARRAY_ACCESS'i
 tanımalı (şu an tanımıyor — yalnız literal/tanımlayıcı/çağrı/ikili işlem).
 O zaman `f[i] == 0` düz bir i64 karşılaştırması olur, etiket makinesi ve geri
-düşüş çağrısı hiç üretilmez. Yapılmadı.
+düşüş çağrısı hiç üretilmez. ~~Yapılmadı.~~ Yapıldı (2026-09-08): aşağıdaki
+"Elek: 5. sıradan 2. sıraya — çağrıyı IR'DEN kaldırmak" bölümü.
 
 ### Nereye kadar gidilebilir
 - Tulpar i64 **8,33** < clang'ın i64 C modeli **8,72** → erişim yolumuz düz
@@ -933,7 +963,7 @@ kapatmak üçüncü bir gövde kopyası gerektirir, o da ölçülmüş bir kayı
 | | C | C++ | Rust | Go | **Tulpar** | sıra |
 |---|--:|--:|--:|--:|--:|:--:|
 | fib | 1,6 | 1,9 | 3,8 | 6,9 | **0,6** | **1.** |
-| **sieve** | 7,9 | 8,1 | 8,4 | 8,8 | **7,8** | **1.** |
+| **sieve** | 7,9 | 8,1 | 8,4 | 8,8 | **7,8** | **1.** (bu koşumda; `fair/RESULTS.md`'nin son koşumunda Go ile eşit 8,0, C 7,7) |
 | strcat | 37,7 | 14,7 | 18,8 | 25,1 | **13,8** | **1.** |
 | arrayiter | 2,4 | 3,1 | 1,6 | 4,2 | **1,3** | **1.** |
 | intloop | 135,0 | 135,6 | 144,5 | 135,0 | **135,4** | 3. (%0,3) |
@@ -985,61 +1015,1480 @@ Bu işten önce "kutulamanın çağrı maliyeti 2,4 kat" diye tahmin etmiştim
 ABI payı ~1,5 kat; kalan fark **kutulu aritmetiğin etiket dağıtımı**. Onu
 kapatacak şey ABI değil, tip özelleştirmesi (`n`in int olduğunu bilmek).
 
+## Wings TLS yük altında (2026-06-22)
 
-## Sözlükler hash indeksli + sıradaki iğneler (2026-12-24)
+`examples/api_wings_tls.tpr`, OpenSSL 3.5.5, 1000 istek / 50 paralel: **0 hata,
+~663 istek/sn**, keep-alive gecikmesi ~1,5 ms, sunucu kararlı, günlük temiz.
+Makine kaydı o gün yazılmamış; sayı STATUS.md "Küçük cila turu (2026-06-22)"
+kaydından. Roadmap'teki "TLS yük altında test edildi → [[Performance]]"
+bağlantısı bu bölüme bakar (2026-09-28'e dek bu belgede TLS ölçümü yoktu).
+Düz HTTP tavanı ve Node kıyası için `benchmarks/WINGS_STRESS.md`.
 
-Adil küme sözlüğü, struct dizisini ve fonksiyon içi hesabı **hiç ölçmüyordu**;
-en büyük açıklar oradaydı. Bu makine LLVM 18, 4 çekirdek; önce/sonra aralıklı:
+## `json` nesnesi O(N²) idi — hash indeksi (2026-10-01)
 
-| çekirdek | önce | sonra |
+Hız karnesinin `hashmap` çekirdeği (1M dizgi anahtar, ekleme + arama) Tulpar'da
+60 s sınırında bitmedi. Sebep tek döngü: `vm_object_set` ve `vm_object_get`
+anahtarları baştan sona `strcmp` ile tarıyordu. Ölçüm: 12 500 anahtar 0,25 s,
+25 000 0,95 s, 50 000 3,8 s — iki kat anahtar, dört kat süre.
+
+Çözüm ve sınırları:
+- 16+ anahtarda açık adreslemeli FNV-1a indeksi, yuva = (hash, keys[] indisi).
+  Anahtar silme yolu yok, indisler kararlı.
+- Indeks **yalnız yazma yollarında** kurulur (vm_object_set, AOT nesne
+  kurucusu, HTTP nesnesi, `fromJson`, iki kopya yolu). `vm_object_get`'in
+  "okuma saf kalmalı" sözleşmesi (FINDINGS T7: paylaşılan json eşzamanlı
+  okunuyor) korunur: okuma indeksi yalnız okur.
+- Indeksin görmediği kuyruk okumada doğrusal taranır: indeksi güncellemeyen
+  bir ekleme yolu kalsa bile sonuç yanlış olmaz, yalnız yavaş olur.
+- Alan alan kopyalanan nesne indeks işaretçisini paylaşabilir; indeks
+  `owner` taşır, kopya onu yok sayar.
+
+Sonuç (Ryzen 7 9800X3D): `hashmap` >60 s → 170 ms (2.; C 73). 24 anahtarlı
+nesne okuma 184 → 60 ms. 5 anahtarlı nesne kur/oku 612 → 544 ms (esik altı,
+gerileme yok). Kalan: tepe bellek 450 MB (C 66 MB).
+
+
+## `split` tek ayırmada, `toInt` atoll'suz — `parse` 200 → 126 ms (2026-10-01)
+
+Hız karnesinin `parse` çekirdeği (5M sayıyı virgülle birleştir, böl,
+`toInt`, topla): Tulpar 196 ms, C 57 ms, tepe bellek 443 MB (C 32 MB).
+Hipotez "split parçaları döngü boyunca geri alınmıyor" idi. Önce ölçüldü
+(Ryzen 7 9800X3D, `taskset -c 10,11`, en iyi 5; programı aşama aşama kesip):
+
+| aşama | süre | tepe RSS |
+|---|---:|---:|
+| metni kur (`sb_append` ×5M + `sb_tostring`) | 48 ms | 89 MB |
+| `split` | +112 ms | +363 MB |
+| `toInt(parts[i])` döngüsü | +39 ms | +0 |
+
+Hipotez **çürüdü**: döngü hiç ayırmıyor; bellek split'in CANLI parçaları —
+`parts` hepsini tutuyor. Parça başına 64 bayt arena (56 baytlık `ObjString`
+başlığı + ortalama 4,9 karakter + NUL, 8'e yuvarlı) + 16 baytlık `VMValue`
+eleman: 5M × 80 = 400 MB. Go aynı işi 16 baytlık dilim başlıklarıyla yapıyor
+(118 MB). Başlık temsili değişmeden bu taban inmez.
+
+Süre ise düştü. Split parça başına: `strstr`, geçici `malloc` + `strncpy` +
+`free` (yalnız NUL için — `aot_allocate_string` zaten uzunlukla kopyalıyor),
+ayrı arena ayırması, büyüyen diziye `push`. Yeni yol iki geçiş: say + boyu
+topla, sonra eleman deposunu tam boyda bir kez ve parçaları TEK arena
+ayırmasında bitişik kur. Beklenmeyen kazanç sayfa hatasında: 1 MB'lik arena
+blokları THP'ye hiç uymuyordu; tek 320 MB'lik blok 2 MB sayfalarla doluyor.
+
+| | önce | sonra |
+|---|---:|---:|
+| split | 112 ms | 57 ms |
+| küçük sayfa hatası (bütün program) | 85 251 | 4 618 |
+| çekirdek zamanı | 59 ms | 22 ms |
+| `toInt` döngüsü (düz ondalık hızlı yol) | 37 ms | 22 ms |
+| **`parse` toplam** | **200,5 ms** | **126,2 ms** |
+| tepe RSS | 442 MB | 440 MB |
+
+`toInt`: `[+-]?[0-9]{1,18}` biçimindeki dizgi `atoll`a (strtoll: yerel ayar,
+taban, taşma denetimi) gitmeden çözülüyor; 18 hane int64'e taşmadan sığıyor,
+yani sonuç bayt bayt aynı. Başka her biçim `atoll`.
+
+Kalanlar:
+- **Bellek tabanı**: `Obj` başlığı 32 bayt (`next` işaretçisinin iki yanında
+  dolgu); alanları yeniden sıralamak onu 24'e, `ObjString`'i 48'e indirir —
+  `parse`'ta −40 MB. ABI değişikliği (codegen GEP'leri, `obj_header_pad`,
+  wasm32 düzeni), ayrı iş.
+- ~~Üst düzeyde `str s = sb_tostring(sb)` 29 MB'lık metni İKİ kez tutuyor:
+  arena kopyası + global bariyerinin kalıcı kopyası.~~ Kapandı (2026-10-01,
+  "Geçici dizgiler" aşağıda): bariyer yerleşmiş arena dizgisini
+  kopyalamıyor, 440 → 412 MB.
+- Linux dağıtımlarının çoğunda THP varsayılanı `madvise`: orada büyük arena
+  bloğu `madvise(MADV_HUGEPAGE)` istemeden 2 MB sayfa almaz (bu makine
+  `always`). Sayfa hatası kazancı o sistemlerde ölçülmedi.
+
+`hashmap` belleği (450 MB, C 66) **aynı kök neden değil** — orada çöp gerçek:
+ekleme başına `toString` + birleştirme (2 × 64 B), `vm_object_set` anahtarı
+önce arenaya sonra kalıcıya kopyalıyor (64 B fazladan), arama başına yine
+2 × 64 B geçici anahtar; hiçbiri geri alınmıyor. Yalnız çift kopyayı kaldıran
+bir deneme 439 → 378 MB, 190 → 155 ms ölçtü (gönderilmedi; ayrı iş).
+Kapandı: aşağıda "Geçici dizgiler" (439 → 118,8 MB).
+
+## `call(f, ...)`: ayırmasız fonksiyon referansı + satır içi havuz çağrısı (2026-10-01)
+
+Hız karnesinin `callfn` çekirdeği (iki fonksiyonluk tablodan, verinin seçtiği
+girişe dolaylı çağrı): Tulpar 299 ms, C 91 ms — çağrı başına ~15 ns. IR'den
+okunan yol: fonksiyon referansı bir DİZGİ (`"f"`), ve
+
+1. **her değerlendirmede ayırma**: bare `f` → `vm_alloc_string_aot` → 64
+   baytlık arena dizgisi, hiç geri alınmıyor. Tablo bir kez kurulduğu için
+   `callfn`'de görünmüyor, ama `acc = call(f, acc)` döngüsü 20M turda
+   **1,26 GB** tepe bellek ve 401 ms ölçtü (çağrı başına 64 B).
+2. **her çağrıda ad araması**: `aot_call_dynamic_1` → FNV hash → atomik
+   önbellek yoklaması + `memcmp` → kutulu giriş noktası (`tb_f`) → `f`.
+
+Düzeltme iki katlı:
+- **Referans havuzu** (runtime): bare `f` artık site başına bir kez
+  `aot_fn_ref` ile çözülüyor (dizgi sabitlerinin `tulpar_strlit_N` kalıbı) ve
+  statik bir havuzdaki kalıcı `ObjString`'i döndürüyor; kaydın yanında giriş
+  noktası + arite var. Değer her yerde yine dizgi. `call()` adresin havuz
+  aralığında olduğunu görünce ad aramasını atlıyor. Havuz yalnız ekleniyor,
+  kayıtlar ölümsüz — okuyan thread'ler kilitsiz (FINDINGS T7'nin okuma
+  saflığı korunuyor: okuma yolu hiçbir şey yazmıyor).
+- **Satır içi yol** (codegen): `call(x, a1..an)` (n ≤ 8, web hariç) önce
+  `x`in havuzda ve aritesinin n olduğunu denetliyor, öyleyse giriş noktasını
+  doğrudan çağırıyor; değilse eski runtime çağrısı. Kayıt düzeni (fp @56,
+  arite @64, 72 bayt × 1024) runtime'da `static_assert` ile kilitli.
+
+| | önce | havuz (runtime) | + satır içi |
+|---|---:|---:|---:|
+| `callfn` (tablodan) | 298,6 ms | 231,5 ms | **209,6 ms** |
+| `call(f, acc)` 20M (doğrudan) | 401 ms / 1,26 GB | 160 ms / 2,5 MB | **145 ms / 2,7 MB** |
+
+Kalan fark (10,5 ns vs C 4,5 ns): `tb_f` sarmalayıcısı `f`'i bilerek satır
+içine almıyor (ikili boyutu; K092 notu), sonuç bellek yuvasından geçiyor ve
+verinin seçtiği hedef dolaylı dal tahminini bozuyor (C de aynı cezayı ödüyor).
+`acc` üst düzey global olduğu için her tur belleğe yazılıyor (üst düzey global
+maliyeti ayrı iş).
+
+Yan ürün: `call()` kapanış da alıyor (`aot_call_closure`'a, `cl(a)` ile aynı
+sözleşme). Eskiden "call() string bekler".
+
+### İkinci adım: tümü-int hedefte sarmalayıcısız yol — 174 → 65,5 ms (2026-10-01)
+
+Kalan farkı IR'den okuyunca (callfn döngüsü, LLVM 23 -O3): `acc` zaten
+döngüde yazmaçta (phi; tur başına yalnız global'e bir saklama), yani "üst
+düzey global" kalan farkın küçük parçası. Asıl bağımlılık zinciri
+`tb_f`'te: argüman yuvaya yazılıp sarmalayıcıda geri okunuyor
+(saklama→yükleme iletimi), INT/FLOAT çevirisi `fptosi` + `select` olarak
+zincirde, ikinci çağrı (`tb_f` → `f`, `noinline`), sonuç yine yuvaya yazılıp
+okunuyor ve çağıranda ikinci `fptosi`/`select`. C'de zincir `and → yükle →
+çağır → f`.
+
+Düzeltme: havuz kaydına (`AOTFnRef`) çıplak giriş noktası `nfp` (@72, kayıt
+80 bayt) eklendi; main'in girişi tümü-int her hedef için
+`aot_register_func_native(tb_f, f)` çağırıyor. Satır içi yol arite
+tuttuğunda `nfp` doluysa ve argümanların HEPSİ çalışma zamanında INT ise
+`i64 f(i64)`yi doğrudan çağırıyor, sonucu INT olarak kutuluyor; LLVM
+statik INT argümanın etiket sınavını katlıyor ve sonuç tarafında
+jump-threading ile `fptosi`/`select`i yalnız kutulu yola bırakıyor. INT
+olmayan argüman (float → kırpma, bool) sarmalayıcıya gidiyor: anlam aynı.
+
+| (Ryzen 7 9800X3D, `taskset -c 10,11`, en iyi 7–11) | önce | sonra |
+|---|---:|---:|
+| `callfn` (tablodan) | 174,0 | **65,5** (koşuma göre 65–76) |
+| `call(f, acc)` 20M (doğrudan) | 145,5 | **58,2** |
+| aynı düzenekte C: gcc -O2 / clang -O2 | 91,4 / 58,2 | |
+
+Tulpar'ın gcc C'sinden hızlı çıkması bir dil iddiası değil: iki C
+derleyicisinin döngüsü komut komut aynı (`and`, `call *(%r12,%rax,8)`),
+fark `f`/`g` gövdelerinde ve yerleşimde; hedefi veriye bağlı dolaylı çağrı
+dal tahminine duyarlı. İddia "C sınıfında". Kalan: `acc` main yereli olunca
+63,5 ms (`TULPAR_MAIN_LOCALS_ALL=1`), ama `int` kuralı elek yüzünden global.
+Kapılar: `tests/call_yerel_int.sh` (IR + runtime tanısı `yerel=N`, iki
+bağımsız ayak; `TULPAR_NO_CALL_NATIVE=1` pozitif kontrol; iki sabotajla
+kırmızı) ve `tests/call_yerel_int.test.tpr` (iki yol aynı sonuç).
+
+## Float dizisi: double depo + iç içe döngüde kanıtlı erişim (2026-10-01)
+
+Hız karnesinde `matmul` C'nin 26, `nbody` 11 katıydı (2026-09-29); dizisiz
+`mandelbrot` 1,00× olduğu için aritmetik suçlu değildi. Önce ölçüldü
+(Ryzen 7 9800X3D, `taskset -c 2,3`, 5 tekrarın en iyisi):
+
+| | ms |
+|---|--:|
+| matmul üst düzey (kıyasın kendisi) | 821,6 |
+| aynı kod fonksiyon içinde | 852,4 |
+| aynı kod `int[]` ile, fonksiyon içinde | 530,2 |
+| C (`gcc -O2`) | 31,3 |
+
+Yani global maliyeti değil (fonksiyon içinde de aynı), ve tamsayı dizisinde
+bile 17× — iki ayrı açık. IR (`TULPAR_AOT_EMIT_LL=1`) ikisini de gösterdi:
+
+1. **Kanıtlı erişim yalnız en dış döngüde, yalnız `a[i]` biçiminde.**
+   matmul'ün sıcak döngüsü üçüncü seviyede ve indeksi `i * n + j`; her erişim
+   şekil önbelleğinden sınır denetimi + genişlik dalı ödüyor.
+2. **Float dizi şekil önbelleğine hiç girmiyor.** 16 baytlık kutulu depo
+   (count=0) → her erişim tam genel yol: etiket, nesne türü, sınır, kutu
+   denetimi, 16 baytlık yükleme; sonuç dinamik etiketli → her `+`/`*` için
+   `both_int / both_float / vm_binary_op` dallanması.
+
+Önce yalnız depoyu değiştirmek (ham double, `ARR_ELEM_F64`) **ölçüldü ve
+yetmedi**: matmul 821 → 863 ms (genel okuma yoluna bir genişlik dalı daha
+eklendi, 9,8 MB'lik veri zaten 96 MB önbelleğe sığıyordu). Kaldıraç döngü
+sürümüydü:
+
+- **Plan** (`llvm_array_shape.cpp`, `tulpar_float_loop_plan`): en içteki
+  `for` (gövdede döngü yok — iç içe sürüm katlanarak büyümesin), her erişim
+  `X[j]` / `X[B]` / `X[B + j]` (B: değişmez ad, sabit, `+ - *`), her eleman
+  yazması KESİN float (float sabiti/okuması, gövdede `float` bildirilip tek
+  kez atanan yerel, değişmez ad, `+ - * /`, tekli eksi, `sqrt`).
+- **Sınav** (`fv_try_version`): döngü başında bir kez — j ve UB int ve
+  i32'ye sığar, her dizi double depoda (`tulpar.f64_probe`), her erişimde
+  `0 <= B + j0` ve `B + UB' <= count`, değişmez adların etiketi FLOAT.
+- **Hızlı gövde:** erişim tek GEP + double load/store; döngü koşulu döngü
+  başındaki UB ile. Bu son madde ölçümle geldi: ilk sürüm 98,7 ms'de kaldı,
+  çünkü koşuldaki global `n` her turda bellekten okunuyordu (eleman yazmasıyla
+  takma ad sanılıyor) ve LLVM tur sayısını bilmediği için vektörleştirmiyordu.
+  Değişmez UB ile **37,4 ms** ve `<2 x double>` döngü.
+- `sqrt` satır içi `llvm.sqrt` (runtime ile aynı kural: int ise `(double)x`,
+  değilse bit deseni); iki float operandlı `+ - * /` tipli yolda doğrudan.
+
+Sonuç (dönüşümlü A/B, 11 tur, en iyi): matmul **819,8 → 37,1 ms** (1,19× C; tepe bellek 22,1 → 12,3 MB, C
+11,8), nbody **1301,1 → 187,3 ms** (1,62× C). Tamsayı dizilerine dokunulmadı:
+sürüm yalnız programda `float[]` bildirilmiş adlarda deneniyor (ipucu;
+doğruluk çalışma zamanı sınavından), çünkü koşmayan kopya bile dış döngüyü
+yavaşlatabiliyor (yukarıdaki "İç içe döngü sürümlemesi").
+
+**Gerileme denetimi** ve `sieve`'deki %2'nin hizalama olduğu: CHANGELOG ve
+[[Tuzaklar]] 7i.
+
+**Kalan:**
+- ~~nbody 1,6×: beş cisimde iç döngü 0–4 tur dönüyor ve HER girişte yedi
+  global dizinin deposu yeniden sınanıyor (çağrı başına altı giriş).~~
+  **Kapandı (2026-10-01)**, aşağıdaki "nbody: iç döngü sınavı dış döngü
+  başına" bölümü.
+- ~~Tamsayı dizisinde iç içe/afin kanıt yok (`matmul_int` 530 ms).~~
+  **Kapandı (2026-10-01):** aşağıdaki "Fonksiyon içi `int` yereller" bölümü
+  (`matmul_int` 586 → 121 ms).
+- `X[j - 1]` biçimi (`-` ile ofset) plana girmiyor; `X[j + -1]` giriyor.
+- `a[i] += x` (bileşik eleman yazması) float sürümünde reddediliyor.
+
+## nbody: iç döngü sınavı dış döngü başına — 187,5 → 115,3 ms, C ile aynı (2026-10-01)
+
+Önce ÖLÇ: en iç sürümün sınavı sabit `true`ya çekilince (deney ikilisi,
+genel kopyalar ölü kod) nbody 187 → 115 ms = C. Yani kalan farkın tamamı
+sınavdı, gövde değil. İki parça:
+
+1. **Sınav yeri.** `advance`'te i döngüsü içindeki j döngüsü (0–4 tur) her
+   girişte yedi dizinin deposunu (`tulpar.f64_probe`: VMValue + otype +
+   idata + eb + count) ve 24 erişimin aralığını sınıyordu; genel kopya i
+   döngüsünün İÇİNDE kaldığı için (çağrılı) LLVM başlıkları dışarı
+   taşıyamıyordu. **İç içe sürüm** (`tulpar_float_nest_plan` +
+   `fvn_try_version`): dış döngü O'nun gövdesi yalnız plan kabul eden en iç
+   `for`lardan ve dizisiz deyimlerden oluşuyorsa, iç döngülerin sınavı O'nun
+   başında BİR KEZ, i'nin [I0, UBo) aralığının uç noktalarıyla yapılıyor
+   (J0 = `i + c` ve j'siz taban `i + c` i'de artan; j'li taban ve iç UB O'da
+   değişmez). Tutarsa hızlı O gövdesinde iç döngüler sınavsız ve genel
+   kopyasız; tutmazsa genel O gövdesi bugünkü gibi (iç döngüler kendi
+   sınavlarıyla; sınır dışı orada hâlâ hata). Muhafazakâr: O'da iç döngü
+   dışında dizi erişimi varsa (matmul'ün k döngüsü, energy) dokunulmuyor.
+2. **Boşa doldurulan int şekil önbelleği.** `AST_FOR` her döngünün başında
+   int dizi şekil önbelleğini (4 başlık okuması + yenileme yuvaları) float
+   sürümünden ÖNCE kuruyordu; hızlı gövde onu hiç okumuyor. Artık float
+   sürümlü döngüde yalnız genel gövdenin başında kuruluyor.
+
+| (Ryzen 7 9800X3D, `taskset -c 10,11`, en iyi 5–11) | nbody ms |
+|---|---:|
+| önce | 187,5 |
+| yalnız 2 (`TULPAR_NO_FVNEST=1`) | 172,4 |
+| 1 + 2 | **115,3** |
+| aynı düzenekte C (gcc -O2) | 114,8 |
+
+Yalnız 1 (önbellek düzeltmesi olmadan) 140 ms ölçüldü: dış döngü başındaki
+int önbellek dolumu tek başına ~25 ms'ydi. On üç kıyastan yalnız matmul ve
+nbody'nin ikilisi değişti (öteki on bir bayt bayt aynı); matmul 37,2 → 37,1
+(15 tur). Denenip bırakılan: f64 sondasının yüklemelerine TBAA etiketi
+(ikinci döngünün sondalarını CSE'lesin diye) — 141,4 → 140,0, gürültü.
+Kapılar: `tests/float_ic_ice.sh` (IR: `fvn_fast` / `fvn_ic_done`, dallanma
+öncesi `shape.ty` yok, matmul biçimi dokunulmuyor; `TULPAR_NO_FVNEST=1`
+pozitif kontrol; üç sabotajla kırmızı) ve `tests/float_ic_ice.test.tpr`
+(7 test: nbody biçimi elle hesapla, iki iç döngü + adım 2 + `<=`, `len()`
+sınırı ve parametre dizileri, uç nokta tutmayan dört durumda genel yol +
+hata).
+
+## particles: üst düzey global + struct dizisi başlığı — 336 → 55 ms (2026-10-01)
+
+Hız karnesinin oyun döngüsü çekirdeği (`benchmarks/fair/particles`, 1M
+parçacık × 50 adım, `P[] ps` üzerinde `ps[i].vy = ps[i].vy - g * dt` …) C'nin
+7,8 katıydı; aynı kod bir fonksiyona alınınca 4,4 katı. İki ayrı maliyet,
+ikisi de IR'dan okundu (`TULPAR_AOT_EMIT_LL=1`):
+
+1. **Üst düzey değişkenler LLVM global'iydi.** `float dt/g/w/sum` kutulu
+   VMValue global'i: döngüde `g * dt` her turda iki etiket okuyor, etiket
+   makinesi (int/float/geri düşüş) ve `vm_binary_op` çağrısı üretiyordu; `ps`
+   global'i her erişimde yeniden yükleniyordu. Fonksiyonda aynı değişkenler
+   alloca → SROA etiketi sabite katlıyor (`g * dt` → `-9.81e-2` sabiti).
+2. **Struct dizisi erişimi başlığı her seferinde okuyordu** (tür, count,
+   data): alan saklaması `store double` etiketsizdi, yani LLVM için başlığı
+   da yazabilirdi; üstelik döngüdeki yavaş yol çağrısı (`aot_sarr_elem_ptr`)
+   başlık yüklemelerinin döngü dışına çıkmasını engelliyordu. Her erişim
+   ayrıca dizi tutamacını 16 baytlık bir yuvaya yazıyordu (yalnız yavaş yol
+   kullanıyor).
+
+Yapılanlar ve pay (taskset -c 6,7, 7 koşu en iyi, aynı turda):
+
+| | üst düzey | fonksiyon içi |
 |---|--:|--:|
-| 20k dizgi anahtarı ekle + 60k oku | 1965 ms | **13 ms** |
-| 200k kelime böl + say | 3898 ms | **35 ms** |
-| global anahtara 5M yazma | 306 ms / 690 MB | **49 ms** / taban |
-| `s[i]` taraması, 1M | 39 ms / 66 MB | **13 ms** / taban |
+| eski | 336,2 | 193,1 |
+| TBAA "elem" + spill yalnız yavaş yolda | 294,8 | — |
+| + önbellek (terfi yok) | 178,3 | — |
+| + terfi (önbellek yok) | 119,7 | 121,3 |
+| **hepsi** | **54,8** | **54,8** |
+| C (gcc -O2) | 42,7 | |
 
-fib, sieve, strcat, arrayiter, intloop değişmedi (gürültü içinde).
+- **Main yereline terfi** (`main_local_declare`): adı hiçbir fonksiyonda /
+  lambdada / modülde geçmeyen üst düzey bildirim alloca. Muhafazakâr tarama:
+  adın GEÇMESİ yeter (okuma, yazma, gölgeleyen yerel, çağrı adı). Üst düzey
+  `try` gövdesindeki adlar ilk sürümde global kalıyordu (setjmp/longjmp
+  arasında değişen yerel eski değerine dönüyordu, [[Tuzaklar]] 7i); hata
+  2026-10-01'de düzeldi (`try_volatile_finalize`) ve kısıt kalktı: adım
+  döngüsü üst düzey `try`a sarılmış particles (N=200k) 35,7 → 10,9 ms
+  (try'sız 11,3). Güvenlik ağı: terfi edilmiş yuvaya main dışından erişilirse derleme
+  "iç hata" ile durur (geçersiz IR üretilmez — doğrulama hatası emit'i
+  durdurmuyor).
+- **`int` ve dizi global kalıyor — ölçüldü.** İlk sürüm hepsini terfi
+  ediyordu ve elek 7,6 → 9,4 ms geriledi. Yalnız int'leri global tutmak 9,5,
+  yalnız dizileri 9,6, ikisini birden 7,6. Sebep LSR: dış döngü sayacı, sınır
+  ve dizi tutamacı yazmaca girince soğuk yolun (kutulu / 64-bit eleman) adres
+  hesapları sıcak iç döngüye ayrı sayaç olarak taşınıyor (iç döngü 4 → 8
+  komut). Aynı elek fonksiyon içinde ESKİ derleyicide de 9,7 ms — yani elek'in
+  üst düzeyde hızlı olması global'in bellek trafiğinin LSR'ı durdurmasından
+  geliyordu, açık dizi erişim yolunda. `TULPAR_MAIN_LOCALS_ALL=1` o işi
+  ölçmek için hepsini terfi ettirir. Float dizisi (#432) ve `call()` (#430)
+  birleştikten sonra yeniden ölçüldü: hepsini terfi etmek elek 8,0 → 9,6,
+  `callfn` 173 → 188 ms; kuralla ikisi de kapalı derlemeyle eşit.
+- **Struct dizisi şekil önbelleği** (`SarrCacheScope`): ObjArray
+  önbelleğinin kanıtı aynen (`tulpar_loop_shape_stable` + ad yeniden
+  bağlanmıyor); başlık döngü başında okunur, struct dizisi değilse count 0 —
+  her erişim yavaş yola, aynı tanıya gider. Ayrı yığın; ObjArray
+  önbelleğinin 4 girdisine ve sürümleme kanıtına karışmıyor.
 
-**Tasarım** (`obj_find` / `obj_index_sync`, `runtime_bindings.cpp`): sıra
-`keys`/`values`te kalıyor, indeks yalnız arama için. Okuma yolu indeksi ASLA
-kurmaz (eşzamanlı okuma sözleşmesi). `keys[count++]` yapan yollar indeksi
-güncellemek zorunda değil: `covered` sonrası kuyruk doğrusal taranır. Hash
-tohumlu SipHash-1-3, çünkü anahtarlar ağdan gelen JSON'dan olabilir.
+Kalan 12 çekirdekte gerileme yok (en iyi oranı yeni/eski 0,98–1,03; `hashmap`
+21 koşuda gürültü içinde eşit). Motor deposunun yedi örnek oyunu, köprüyü
+geri bağlayan derleyiciyle penceresiz 30 kare: çıkış kodu, kapanış raporu ve
+son karenin PPM özeti eski derleyiciyle birebir; `engine_bridge.test.tpr`
+27/27.
 
-**Ölçülen, henüz YAPILMAYAN (C'ye göre kat):** struct dizisi 100×+, matmul 18×,
-nbody 14×, fonksiyon içi int hesabı 3-4×. En büyük kaldıraç `float[]` DEĞİL:
-fonksiyon içindeki `int`/`float` yereller etiketli 16 baytlık yuvada. Aynı
-collatz üst düzeyde 138 ms, fonksiyonda 634 ms. matmul'da depolamanın payı
-~340 ms, kutulu aritmetiğinki ~1465 ms (C taklitleriyle ayrıştırıldı).
+Kalan açık: `particles` C'nin 1,3 katı. İç döngüde tur başına bir `i <u
+count` sınavı kalıyor (sınır `n`, `len(ps)` değil — struct dizisi için
+kanıtlı erişim yok); kalan farkın nerede olduğu ölçülmedi.
 
-## Sayı yuvası: `int`/`float` kutudan çıktı (2026-12-25)
+## `try` doğruluğu: volatile yerel — maliyet ölçüldü (2026-10-01)
 
-Kök neden: fonksiyon içindeki her `int`/`float` 16 baytlık `VMValue` yuvasında
-duruyordu. Aynı `collatz` üst düzeyde 138 ms, fonksiyonda 634 ms sürüyordu —
-aradaki farkın tamamı etiket denetimi.
+[[Tuzaklar]] 7i'nin düzeltmesi (`try_volatile_finalize`) try gövdesinde
+yazılıp dışarıda okunan yerelin bütün erişimlerini `volatile` yapıyor. Bu
+tasarım gereği bellek trafiği ekler; try kullanan kod yavaşlıyor mu diye dört
+mikro ölçüm (Ryzen 7 9800X3D, `taskset -c 10,11`, en iyi 5, eski ve yeni
+derleyici kendi izole dizinlerinde):
 
-- **Kanıt ayrı dosyada, saf AST:** `src/aot/llvm_num_types.cpp`. Yükselen sabit
-  nokta; bir ada yazılan her ifade statik sayı ise native yuva. Kapanışın
-  yakaladığı, `catch` değişkeni ve çelişkili bildirim kutuda kalır.
-- **Parametre bekçisi:** `.f` girişinde etiketler denetlenir, sayı değilse aynı
-  gövdenin genel ikizi `t_<ad>.g` (soğuk, satır içi alınmaz) çağrılır.
-- **`float[]`:** `ObjArray::idata` üçüncü bir tür kazandı (`ARR_ELEM_F64`,
-  negatif). Şekil önbelleği `is_f64` girdisinde yalnız double depoyu kabul eder.
+| ölçüm | ne | eski | yeni |
+|---|---|---:|---:|
+| `tloop` | fonksiyonda try içinde 100M turluk float toplama, akümülatör try DIŞINDA bildirilmiş (volatile) | 230,6 | 207,2 |
+| `tdizi` | try içinde 200×500k `a[i] = a[i] + 1.0; acc = acc + a[i]` | 331,7 | 274,8 |
+| `tcall` | 20M kez try'lı küçük fonksiyon, her 1000'de throw | 898,1 *(yanlış sonuç)* | 906,8 |
+| `ttop` | `tloop` üst düzeyde (akümülatör artık main yereli) | 225,1 | 212,8 |
 
-| ms (LLVM 18) | önce | sonra | C |
+`tcall`'da eski derleyici YANLIŞ toplam veriyor (catch, try'da yazılan
+`r`'yi eski değeriyle görüyor). `tloop`/`tdizi`'de volatile sürüm daha
+hızlı çıktı; bu bir kazanç iddiası DEĞİL (kutulu yerelin SROA'lı hâli ile
+volatile hâlinin makine kodu farklı, sebep incelenmedi) — iddia yalnız
+"gerileme yok". Try'ın kendisi pahalı: `tcall`'da çağrı başına ~45 ns
+(`aot_try_push` + `setjmp`); sıcak döngüde try açıp kapatmak hâlâ önerilmez.
+
+Değerlendirilip bırakılan: alloca'yı bir kez kaçırmak (adresi bir
+global'e). Bütün çağrılar bariyer olur, çağrısız döngüde değer yazmaçta
+kalabilir — teoride daha ucuz; ölçüldü: `tloop` 244,4, `tdizi` 311,1 ms
+(volatile'dan yavaş: kaçan alloca her bilinmeyen saklamayla örtüşebilir
+sayılıyor). On üç adil kıyasın ikilisi düzeltmeden önce ve sonra bayt bayt
+AYNI (hiçbiri try kullanmıyor).
+
+## Geçici dizgiler: sözlük anahtarı ve `toString` birleştirmesi — hashmap 439 → 118 MB (2026-10-01)
+
+Hız karnesinin `hashmap` çekirdeği hash indeksinden (#428) sonra hızlıydı ama
+439 MB tepe bellek ölçüyordu (C 65). Ekleme başına ölçülen yol
+(`m["k" + toString(i)] = i`, kalıcı `m`): `toString` 64 B arena + birleştirme
+64 B arena + `vm_object_set`'in anahtar kopyası 64 B arena + kalıcı kap
+olduğu için bir de malloc kopyası (~80 B) + tablo. Arama başına yine iki
+64 B'lık geçici. Hiçbiri geri alınmıyordu: arena yalnız checkpoint geri
+sarmasıyla küçülüyor ve döngüde checkpoint yok.
+
+Dört ayrı düzeltme, her biri ayrı ölçülebilir:
+
+1. **Birleştirme zorlaması ayırmıyor.** `aot_string_concat_fast` dizgi
+   olmayan tarafı `aot_to_string` ile arenaya kurup kopyalıyordu; artık
+   `aot_value_text` (toString ile AYNI fonksiyon) yığındaki tampona yazıyor.
+   Codegen `S + toString(x)`'i `S + x` olarak buraya getiriyor. Eşitlik her
+   S için geçerli (toString(x) dizgi olduğundan `+` hep birleştirme, o da iki
+   tarafı aynı kuralla zorluyor) — iki taraf da toString ise ikisi de
+   açılıyor. Kutusuz struct (`Ad { ... }` biçimi) ve kullanıcı tanımlı
+   `toString` hariç.
+2. **Geçici anahtar geri bırakılıyor.** Anahtar ifadesi SAF ise (literal,
+   değişken, `+ - * / %`, tekli eksi, toString — çağrı, dizi erişimi, atama
+   YOK: `arr_debox` okuma yolunda dizi başlığına yazabiliyor) codegen
+   anahtardan önce `aot_arena_mark`, erişimden sonra runtime yardımcısı
+   `aot_arena_release`. Okuma hiçbir şey tutmaz; yazma yalnız anahtar
+   zaten varsa ya da kalıcı kabın malloc kopyası alındıysa bırakır.
+   Checkpoint değil: bölgeye ve yığına dokunmuyor, yalnız arena ucunu geri
+   çekiyor (bloklar arası geçişte `aot_arena_rewind_to` ile aynı değişmez).
+3. **Anahtar kopyası.** Önce arama — mevcut anahtarda hiçbir şey
+   ayrılmıyor. Yeni anahtar tek kopya; dizgi NESNESİ verildiyse (`m[k] = v`
+   yolu, `vm_object_set_key`) ve ARC'nin asla serbest bırakmayacağı bir
+   dizgiyse (arena ya da ölümsüz interned literal) kopya hiç yok. Sıradan
+   malloc dizgisi (ref_count 1) kopyalanıyor: async'in `arc_free_object`'i
+   anahtarları bırakıyor.
+4. **Yerleşmiş arena dizgisi.** `aot_arena_reset`/`aot_arena_destroy`'un
+   çağıranı yok; geri sarma yalnız bir `arena_save`'in kaydettiği uca kadar
+   gidiyor. Yani bu thread'de açık checkpoint YOKKEN arenanın canlı kısmında
+   (ucun altında) duran nesne bir daha geri alınamaz. Yazma bariyeri bunu
+   bilmiyordu ve kalıcı kaba yazılan her arena dizgisini kopyalıyordu.
+   Artık yalnız DİZGİ için (değişmez, çocuksuz — paylaşım gözlemlenemez)
+   kopya yok. "Ucun altında" şartı ölü dizgiyi ayırıyor: `arena_drop` ile
+   bırakılmış ama üstüne yazılmamış dizgi ucun ÜSTÜNDE, eskisi gibi
+   kopyalanıp kurtarılıyor. Başka thread'in arenası aranmıyor (kopya), blok
+   yürüyüşü 64 adımla sınırlı (aşılırsa kopya).
+
+| (Ryzen 7 9800X3D, `taskset -c 6,7`, izole dizin, dönüşümlü A/B) | taban `d6ad680f` | yeni |
+|---|---:|---:|
+| `hashmap` en iyi (15 tur) | 196,8 ms | 122,2 ms |
+| `hashmap` ortanca (15 tur) | 230 ms | 162 ms |
+| `hashmap` tepe bellek | 439 MB | 118,8 MB |
+| `parse` en iyi / tepe bellek | 125,6 ms / 440 MB | 124,7 ms / 412 MB |
+| `strcat` tepe bellek | 24,7 MB | 17,4 MB |
+| kapı: 2,9M ek arama | +354 MB | +0 MB |
+| kapı: anahtar başına (iki tur yazma) | 602 B | 122 B |
+
+Makine başka derlemelerle paylaşımlıydı (taban hashmap o gün 170 değil 197
+ms); oran dönüşümlü koşumdan.
+
+**`callfn` 174 → 213 ms bir gerileme DEĞİL.** IR bayt bayt aynı; runtime'ın
+`.cold` bölümleri (kullanıcı kodundan ÖNCE bağlanıyor) büyüdüğü için `main`
+32 bayt kaydı (`main % 64`: 48 → 16). Kaynağa bir yardımcı fonksiyon
+eklenince taban 195,5, yeni 173,8 ms; 0–5 ek fonksiyonla iki derleyici de
+173–213 aralığında geziyor. `call()` döngüsü kod yerleşimine bu kadar
+duyarlı — `callfn` sayısını tek koşumdan okumayın (Tuzaklar 7i ailesi).
+
+**Başlık küçültme — yarısı yapıldı (aynı gün, ayrı PR).** `parse`'ın kalan
+412 MB'ı temsil: parça başına 64 B (56 B `ObjString` + ~6 karakter, 8'e
+yuvarlı). `ObjString::capacity` yalnız YAZILIYORDU (dizgiler değişmez; okuyan
+tek satır yok — alan silinip derlenince çıkan hataların hepsi atamaydı).
+Kaldırıldı, `hash` dolgu boşluğuna kaydı: 56 → 48 B (wasm32 36 → 32). Boy
+codegen'e gömülü tek yerde, `AOTFnRef` (`call()` satır içi yolu: `fp`@48,
+`arity`@56, `nfp`@64, 72 B; #435 sonrası düzen @56/@64/@72, 80 B idi) — static_assert'ler iki genişlikte de kilitli,
+`tests/split_toplu.sh` beklenen parça boyunu 48'den hesaplıyor (kapı boyu
+ölçüyor). Pozitif kontrol: codegen'in `fp` ofseti eski 56'da bırakılınca
+`call_fnref.test.tpr` özete varmadan çöküyor. Ama `nfp` ofseti eski 72'de
+bırakılınca (#435 üstüne yeniden temellendirirken tam bu oldu) HİÇBİR kapı
+kırmızı olmadı: 72 bir sonraki kaydın tip alanına (0) düşüyor, `nfp` null,
+yerel int yolu sessizce tutmuyor — doğru ama yavaş. Kök neden sayıların iki
+dosyada ayrı yazılması; runtime kilidi yalnız kendi tarafını görüyordu.
+Artık ikisi de `src/vm/fnref_layout.h`'yi okuyor (başlıkta yanlış sayı →
+runtime static_assert derlemeyi kırıyor, denendi).
+
+| (taban `e3c601f1`, dönüşümlü, en iyi 5) | 56 B | 48 B |
+|---|---:|---:|
+| `parse` tepe bellek | 412,3 MB | 374,1 MB |
+| `parse` | 124,7 ms | 122,5 ms |
+| `hashmap` tepe bellek | 118,3 MB | 111,1 MB |
+| `callfn` ortanca (15 tur ×2) | 81,7 · 81,6 ms | 81,4 · 81,9 ms |
+
+Yapılmayan yarı: `Obj`'u yeniden sıralamak (32 → 24, `next`'in iki yanındaki
+dolgu) bir −40 MB daha verir ama `ObjArray`/`ObjStructArray` ofsetlerini
+(codegen `obj_header_pad` 28/16, satır içi dizi yolları, wasm32 düzeni)
+değiştiriyor; o yollar aynı gün paralel bir dizi işinde değişiyordu.
+
+Test: `tests/gecici_dizgi.test.tpr` + `tests/gecici_dizgi.sh` (bkz. CHANGELOG).
+
+## Fonksiyon içi `int` yereller: döngüde native gölge + `int[]` iç içe döngü sürümü — qsort 122 → 70 ms (2026-10-01)
+
+Hız karnesinde `qsort` C'nin 2,1 katıydı (122,8 ms / 57,4; dokuz dil arasında
+8.), aynı kod `int[]` ile matmul yazılınca fonksiyon içinde 586 ms. Önce
+ölçüldü (Ryzen 7 9800X3D, `taskset -c 2,3`, 5 tekrarın en iyisi):
+
+| | ms |
+|---|--:|
+| qsort (kıyasın kendisi: `qs` fonksiyonu) | 122,7 |
+| aynı bölme, özyinelemesiz, ana programda — değişkenler blok içinde | 127,0 |
+| aynı, değişkenler ÜST DÜZEYDE (main yereli → native, #431) | 84,9 |
+| C (`gcc -O2`) | 57,4 |
+
+Yani maliyetin büyüğü dizide değil **tamsayı değişkenlerde**. IR
+(`TULPAR_AOT_EMIT_LL=1`) nedenini gösterdi: fonksiyon içindeki `int i = lo;`
+kutulu bir VMValue yuvası. `int` bildirimi değeri ZORLAMIYOR — `int k =
+d["x"]` bir dizgi tutabilir, `k + 1` `"abc1"` verir (ölçüldü; bugünkü anlam,
+değişmedi) — o yüzden codegen her `i + 1`, `a[i] < p`, `i <= j` için iki
+etiket okuması + tür dallanması + `vm_binary_op` geri düşüş çağrısı üretiyor.
+SROA etiketleri phi'ye çeviriyor ama geri düşüş yolunun dinamik etiketi her
+phi'ye karışıyor, katlanamıyor.
+
+**Int yerel gölge sürümü** (`llvm_array_shape.cpp` `tulpar_int_local_plan`,
+codegen `iv_try_version`): en dış uygun `while`/`for` döngüsü için kanıt —
+adın döngüdeki HER bağlanması kesin INT (int sabiti, kanıtlı ad, native int,
+`+ - *`, tekli eksi, kanıtlı `int[]` okuması), `int[]` okuması ancak dizi
+`int[]` ipuçlu, döngüde yeniden bağlanmıyor, döngü şekil-kararlı ve HER eleman
+yazması kesin INT ise kanıtlı (takma ad: başka bir ad aynı diziyi
+gösterebilir). Sayısal kısım döngü başında bir kez: adların etiketi INT,
+okunan dizilerin deposu kutusuz int (`tulpar.int_probe`). Tutarsa hızlı kopya
+(adlar native i64 gölgede; `LocalVar` geçici olarak native'e çevriliyor,
+çıkışta kutulu yuvaya geri yazılıyor), tutmazsa bugünkü kod. Reddedilen:
+kapanış/try/match/await/for-in içeren döngü; döngüde bildirilen ad bir `for`
+kapsamında değilse fonksiyonda döngü dışında geçmemeli (`while` kapsam
+açmıyor).
+
+**Int dizi döngü sürümü** (float planının int kipi, `tulpar_int_loop_plan`):
+iç içe döngünün en içteki `for`u, `X[B + j]` erişimleri ve kesin INT TEK
+eleman yazmasıyla; döngü başında sınır + 32-bit int depo (`tulpar.i32_probe`)
++ değişmez adların INT etiketi. Hızlı gövdede erişim tek GEP + i32
+load/store. i32'ye sığmayan yazma YAPILMADAN genel gövdenin koşuluna
+atlanıyor (tur orada baştan, dizi genişliyor) — bu yalnız yazma gövdenin ilk
+bildirim-dışı deyimiyse doğru (K201'in kuralı).
+
+Ölçülüp atılanlar:
+- **Genişlik dalını kaldırmak** (hızlı kopyayı 32-bit varsayımıyla dalsız
+  üretmek, `shape_want32 = 1`): qsort 70,0 / 70,6 ms — kazanç yok, dal iyi
+  tahmin ediliyor. Gönderilmedi.
+- **Kesin-INT dizi okuması olmayan döngüyü de kopyalamak:** kazanç tur
+  başına bir etiket sınavı; bedel kod. `scene3d_editor` derlemesi 10,4 →
+  11,6 s, ikili %2,4 büyüdü. Plan artık en az bir kanıtlı okuma istiyor:
+  derleme 10,42 s (taban 10,48), ikili tabanla aynı boyutta. Ayrıca
+  1500 düğümden büyük döngü kopyalanmıyor (qsort'un bölme döngüsü 56,
+  int matmul'ün dış döngüsü 66 düğüm).
+
+Sonuç (dönüşümlü A/B, taban `d6ad680f`, ikisi de repo DIŞINDA kendi runtime
+arşiviyle, `taskset -c 2,3`, en iyi):
+
+| | önce | sonra | C |
 |---|--:|--:|--:|
-| matmul N=400 | 481 | 63 | 27 |
-| nbody 1M | 614 | 145 | 46 |
-| mandelbrot 1000 | 168 | 54 | 53 |
-| collatz 1M | 637 | 135 | 200 |
-| qsort 1M | 176 | 123 | 81 |
+| `qsort` (1M, 21 tur) | 122,7 | **70,0** | 57,4 (2,14× → 1,22×) |
+| `int[]` matmul fonksiyonda (N=640, 21 tur) | 585,6 | **120,5** | 69 (int64) · 41 (int32) |
 
-**Koşulsuz ikizleme pahalıydı:** her `int` parametreli fonksiyona `.g` üretmek
-`wings_features` derlemesini 2,6 → 3,7 sn yapıyordu. `num_params_worth_it` bunu
-`float` parametre ya da döngüde kullanılan `int` ile sınırlıyor (≈ 2,9 sn).
-Yalnız "döngüde geçiyor mu" ölçütü `qsort`u kaçırıyordu (123 → 170 ms):
-`int i = lo` aktarımı da sayılmalı.
+Gerileme denetimi, 13 çekirdek, 7 tur: **11'inin ikilisi tabanla bayt bayt
+aynı** (`cmp`) — `intloop` 135,00/135,01 · `fib` 0,65/0,60 · `sieve`
+8,06/8,24 · `strcat` 13,52/13,62 · `mandelbrot` 158,48/158,41 · `matmul`
+37,03/37,31 · `nbody` 187,26/187,46 · `hashmap` 198,12/188,60 ·
+`particles` 52,82/52,67 · `callfn` 170,39/169,11 · `parse` 125,13/124,52;
+bu satırlardaki ±%2–5 aynı ikilinin gürültüsü (elekteki %2,2 dahil — bkz.
+[[Tuzaklar]] 7i). Değişen ikisi: `qsort` ve `arrayiter` (1,37 → 1,33; 41
+turda 1,28/1,30 — 5M'de süreç başlatma baskın; 50M'de 16,29 → 15,55).
 
-**Kalan fark (matmul 2,3x, nbody 3,2x):** iç döngülerde sınır denetimi duruyor
-(sürümleme yalnız en dış döngüde) ve şekil önbelleği 4 dizi alıyor, `nbody` 7
-kullanıyor.
+Kalan:
+- qsort 1,22× C. Bölme döngüleri C'ninkine yakın (sınır `i <u count` +
+  genişlik dalı + yükleme); fark büyük olasılıkla çağrı başına: 863 199
+  özyinelemeli çağrının her biri kutulu ABI, 1,2 KB'lık yığın çerçevesi,
+  `a[(lo + hi) / 2]` genel okuma, şekil doldurma ve gölge sınavı ödüyor
+  (ölçülmedi — perf bu makinede yok).
+- int matmul 1,7× C (int64): iç döngü i32 sığma sınavı (deopt) yüzünden
+  VEKTÖRLEŞMİYOR. Sınavı döngü dışına almak (aralık kanıtı) ayrı iş.
+- `int[]` ipucu ADA bağlı (float sürümüyle aynı): programda bir yerde
+  `int[] a` varsa her `a` aday; doğruluk depo sınavından geliyor.
+
+## `parse`: `Obj` başlığı 32 → 8 B, tek geçişli `split`, iki haneli `itoa` — 121 → 75 ms, 374 → 261 MB (2026-10-02)
+
+Karnenin en büyük kalan açığı `parse` idi: C'nin 2,14 katı, tepe bellek
+374 MB (C 32). Önce aşama aşama ölçüldü (Ryzen 7 9800X3D, `taskset -c 2,3`,
+programın içinde `time_ms()` ile; taban 9dddaf38):
+
+| aşama | taban | C (aynı iş) |
+|---|---:|---:|
+| metni kur (`sb_append` ×10M) | 41 ms | 27 ms |
+| `sb_tostring` | 2 ms | — |
+| `split` (5M parça) | 55 ms | — |
+| `toInt(parts[i])` döngüsü | 21 ms | 29 ms (`strtol` yürüyüşü) |
+
+Üç ayrı maliyet, üç ayrı düzeltme:
+
+**1. Bellek: `Obj` başlığı 32 → 8 bayt.** Eski düzen `ObjType type` (4) +
+dolgu (4) + `Obj *next` (8) + `arena_allocated` / `ref_count` / `is_moved`
+ve dolguları idi. `next` silinmiş VM'in nesne listesiydi: AOT'ta yalnız
+`nullptr` yazılıyordu, okuyan tek yer `vm_create`'i hiç çağrılmayan VM.
+Kaldırıldı; tür tek bayt (`enum : uint8_t`), üç bayt alan yan yana, `ref_count`
+@4. Başlık **her hedefte** 8 bayt (wasm32'de de; eskiden 20). `ObjString`
+48 → 24 B (wasm32 32 → 20), `ObjArray` 64 → 40, `ObjStructArray` 80 → 56.
+5 haneli bir `split` parçası 56 + 16 → 32 + 16 bayt.
+
+Başlık boyu codegen'e gömülü (ObjArray/ObjStructArray GEP'leri ve satır içi
+tür sınavları). `src/vm/obj_layout.h` tek kaynak (fnref_layout.h dersiyle):
+codegen dolguyu (`HEADER - TYPE`) ve tür yüklemesinin genişliğini oradan
+okuyor, runtime `static_assert`'leri struct'la sayının aynı olduğunu
+kilitliyor. Sabotajla denendi: başlığı 16 ya da tür genişliğini 4 yazmak
+derlemeyi kırıyor. Tür sınavı yapan 10 site tek yardımcıdan geçiyor
+(`llvm_load_obj_type`); biri hâlâ `load i32` yapsaydı komşu baytları
+(arena, is_moved, ilklenmemiş dolgu) da okur ve satır içi yol SESSİZCE
+kapanırdı — `tests/obj_baslik.sh` üretilen IR'de bütün tür yüklemelerinin
+`i8` olduğunu ve IR tiplerinin `{ i8, [7 x i8], ... }` olduğunu denetliyor
+(eski derleyicide kırmızı: 14 yüklemenin 14'ü `i32`). Yan bulgu: gdb
+pretty-printer'ı (`tools/gdb/tulpar_printers.py`, `tulpar debug`'a gömülü)
+düzeni elle yazılı tutuyordu; DAP denetimi değerleri `<4143972352 @0x…>`
+diye okuyunca kırmızıya döndü (kapı işini yaptı), düzeltildi.
+
+**2. `split`: tek baytlık ayırıcıda parça başına bir arama.** Eski iki
+geçiş parça başına iki `memchr` çağrısı yapıyordu (ilki boyu toplamak için).
+~6 baytlık parçada çağrı işin kendisinden pahalı. Yeni: 1. geçiş yalnız
+ayırıcıyı SAYAR (dallanmasız, derleyici vektörleştiriyor), ayırma ÜST
+SINIRLA yapılır (`sayı × (sizeof(ObjString) + 8) + karakterler`), 2. geçiş
+parçaları kurar ve artan kuyruk arenaya iade edilir (`aot_arena_trim_last`;
+arena thread_local, ayırma son ayırmaysa `used` geri çekilir). Ayırıcı
+araması ilk 32 bayt için 8'er baytlık kelimeyle (SWAR), sonrası `memchr` —
+uzun satırlı CSV'de vektörlü `memchr` korunur. Tanı satırı iade sonrası boyu
+basıyor; `tests/split_toplu.sh` beklenen boyu kendisi hesaplıyor ve kuyruğun
+iade edildiğini sınıyor (iade kapatılınca "kuyruk iade hayır" → kırmızı;
+sabotajla denendi). İade RSS'i değiştirmiyor — dokunulmayan kuyruk zaten
+yerleşik değil — arenanın sonraki ayırmaları için boşluğu geri veriyor.
+
+**3. Metni kurma: iki haneli `itoa`.** Aynı kodun izole C düzeneğinde 17 ms,
+runtime'da 30 ms sürdüğü sanıldı; ölçüm hatasıydı (düzenek yanlış dalı
+koşuyordu) ve asıl fark algoritmadaydı: eski `aot_itoa` her haneyi bir
+`% 10` / `/ 10` ile geçici tampona tersten yazıp ters kopyalıyordu. Yeni:
+önce hane sayısı (karşılaştırmayla), sonra hedefe sondan başa, her adımda
+`% 100` ve "00".."99" tablosu. 5M beş haneli `sb_append(sb, int)`: 30 →
+17 ms. `toString(int)` ve `"x" + i` aynı fonksiyondan geçiyor
+(`tests/itoa_esdeger.test.tpr`: aot_itoa'dan bağımsız Tulpar başvurusuyla
+~40 bin değer × üç yol; bir tablo hücresini bozan sabotaj kırmızı). Ayrıca
+`sb_append(sb, "<literal>")` artık havuz dizgisi + VMValue + tür sınavı
+yerine doğrudan `aot_stringbuilder_append(sb, baytlar, uzunluk)`: 5M `","`
+ekleme 13–15 → 10–11 ms.
+
+Aşama aşama (aynı düzenek, `parse` en iyi 5):
+
+| adım | `parse` | tepe RSS | split | metin kur |
+|---|---:|---:|---:|---:|
+| taban (9dddaf38) | 120,6 ms | 374,3 MB | 55 ms | 41 ms |
+| + `Obj` 8 B | 114,7 ms | 259,6 MB | 50 ms | 41 ms |
+| + tek geçişli split | 90,7 ms | 260,4 MB | 26 ms | 41 ms |
+| + iki haneli itoa + literal ekleme | **75,2 ms** | **260,5 MB** | 25 ms | 27 ms |
+| C (gcc -O2) | 57,0 ms | 31,7 MB | | 27 ms |
+
+Bellek kapısı (`tests/split_toplu.sh`, rsswrap ile aynı 1M parçalık metnin
+split'li ve split'siz tepe RSS farkı): 5 baytlık parça başına **49 B** (32
+nesne + 16 eleman; eşik 60), eski derleyicide **71 B** (kırmızı). Kapının
+pozitif kontrolü: 21 baytlık parça +15 B ölçülüyor (nesne 32 → 48; en az 10
+beklenir) — kapı gerçekten parça boyunu ölçüyor. İlk sürüm metni
+`StringBuilder` ile kurup 100k / 1M farkına bakıyordu; Linux'ta doğru
+(54 B / +16) ama macOS CI'da 61 B / +8 ölçtü — bırakılan büyüyen tampon
+split'e yeniden veriliyor ve fark ölçümü bozuluyordu. Metin artık `repeat`
+ile tek seferde, serbest bırakılmadan kuruluyor ve iki koşum yalnız split'te
+ayrışıyor.
+
+Gerileme denetimi (13 çekirdek, dönüşümlü A/B, en iyi 5, aynı gün): intloop
+134,7/134,8 · fib 0,6/0,6 · mandelbrot 158,4/158,5 · matmul 37,0/37,2 ·
+nbody 114,9/115,1 · particles 52,8/52,7 · arrayiter 1,3/1,3 (15 tur) —
+aynı. Değişenler: **strcat 13,5 → 9,9** (itoa), **callfn 79,9 → 74,9**,
+**hashmap bellek 111 → 88 MB** (süre 130,4/130,1, 15 tur). `sieve` 7,6 →
+7,8 ve `qsort` 70,0 → 71,5 göründü; makine kodu yalnız `cmpl`→`cmpb` ve alan
+ofsetlerinde farklı, kaynağa zararsız önek konunca fark kayboluyor ya da
+tersine dönüyor (qsort önekli: 68,9/70,3 · 70,1/69,6 · 70,1/69,1; sieve
+önekli: 7,6/7,7 · 7,6/7,5 · 7,6/7,6) — [[Tuzaklar]] 7i, yerleşim, kod değil.
+
+wasm32 düzeni: emsdk bu makinede yok; `vm.hpp` `clang++
+--target=wasm32-unknown-unknown -ffreestanding -fsyntax-only` ile (en az
+`cstdint`/`cstdlib` şimiyle) derlenip `ObjString` 20 / `ObjArray` 28 /
+`ObjStructArray` 40 ve bütün alan ofsetleri `static_assert`'le doğrulandı;
+eski 32 iddiası kırmızı.
+
+Kalan (yapılmadı):
+- Parça hâlâ 32 B nesne + 16 B eleman. Sonraki adımlar temsil değişikliği:
+  karakterleri nesnenin içine alan (işaretçisiz) `ObjString` (−8 B, ama
+  `chars`'a dokunan her yer), ya da dizgi dizisi için 8 baytlık işaretçi
+  deposu (−8 B/eleman; okuma yollarının hepsi `arr_items`'tan geçiyor ve
+  deboxing'e döner) — ikisi de geniş ABI işi.
+- `toInt` döngüsü 20 ms, büyük ölçüde 240 MB'ı baştan sona okumak.
+
+
+## hashmap: indeks büyük tabloda iki kat, büyümede yuva taşıma — 104 → 89 ms, 88,6 → 72,6 MB (2026-10-02)
+
+Resmî koşum (2026-10-02, main a1d5688f): `hashmap` 106,1 ms / 88 MB, C 64,3 /
+64. Bu makinede `perf` yok ve `ptrace_scope=1` (gdb süreç ekleyemiyor); ölçüm
+`LD_PRELOAD` ile yüklenen `ITIMER_PROF` örnekleyicisiyle (her ~1 ms CPU'da
+RIP, `nm` ile çözüm) ve çekirdeği parçalara bölerek yapıldı (Ryzen 7
+9800X3D, `taskset -c 6,7`, izole dizin, en iyi / 9 tur):
+
+| parça (1M) | taban |
+|---|---:|
+| yalnız anahtar kur (`"k" + toString(i)`, `len`) | 13,9 ms |
+| kur + ekle | 43,6 ms |
+| kur + ekle + ara (tam çekirdek) | 100,5 ms |
+
+Arama eklemeden pahalı. Arama ağırlıklı varyantta (1M ekle + 20M ara)
+örnekler: `obj_find` %65 — bunun 716/1465'i TEK komut, indeks yuvasının
+yüklemesi (`mov 0x18(%rcx,%rax,8)`: 32 MB indekste önbellek ıskası) —,
+libc `strcmp` %21 (157 örnek ilk yüklemede: saklı anahtar dizgisinin ıskası),
+FNV döngüsü ~%7, anahtar kurma (`aot_itoa` + birleştirme) ~%7. Yani süre
+bellek: indeks 4M yuva × 8 B = 32 MB + keys 8 + values 16 + dizgiler 32 = 88 MB
+çalışma kümesi (L3 96 MB).
+
+Kök neden indeksin büyüme kuralı: her büyümede kapasite `>= 4 × anahtar`
+(1M'de 4M yuva, doluluk 0,24) ve her büyümede bütün anahtarlar baştan
+hash'leniyordu (`keys[p]` → `ObjString` → `chars`).
+
+Denenen adımlar (aynı düzenek):
+
+| sürüm | 1M | 1M bellek | 300k | ekleme 300k |
+|---|---:|---:|---:|---:|
+| taban | 103,8 ms | 88,6 MB | 25,3 ms | 13,2 ms |
+| v1: her boyda x2 + yuva taşıma + hash bir kez | 94,8 | 72,9 | 28,2 | 16,3 |
+| v2: v1 + 8 baytlık sözcük hash'i (fmix64) | 106,6 | 72,7 | — | — |
+| v3: v1 + `calloc` (boş yuva = 0) | 96,9 | 72,5 | 28,7 | 16,5 |
+| **v4: v3 + 1M yuvanın altında x4** | **88,9** | **72,6** | **25,5** | **13,1** |
+| C (gcc -O2) | 66,6 | 64,5 | | |
+
+- **v1'in 300k gerilemesi** (+%26 ekleme) yükle ilgili değil: 300k'de iki
+  kural da 1M yuvada bitiyor (benzetim: arama yoklaması ikisinde 1,20). Fark
+  büyüme SAYISI: x2 kuralı iki kat yeniden kurma ve her seferinde taze
+  bellek (sayfa hatası + sıfırlama); örneklemede `obj_index_note` 81 → 149.
+  Küçük tabloda (8 MB altı) x4 korununca kayboldu; büyük tabloda bellek
+  önemli, x2 kaldı.
+- **v2 daha yavaş.** FNV-1a'nın son adımı `(X ^ c) * P`: ortak önekli
+  anahtarlar (`k12340`..`k12349`) birbirine ~403 yuva uzaklıkta, yani
+  sıralı ekleme/arama aynı birkaç sayfada geziyor. İyi karıştıran hash bu
+  yerelliği yok ediyor. C kıyası da FNV-1a kullanıyor; değişmedi.
+- `calloc` tek başına ölçülebilir fark vermedi (v1 → v3); kaldı çünkü büyük
+  tabloda sıfır sayfalarını doldurma geçişini kaldırıyor.
+
+N taraması (taban → v4, en iyi): 100k 8,7 → 9,0 ms (indeks boyu aynı; fark
+yerleşim/gürültü), 300k 25,3 → 25,5, 700k (v1) 61,9 → 65,1 ms ama 75 → 59 MB
+(x2 rejimine yeni girmiş), 1M 103,8 → 88,9, 3M (v1) 613 → 510 ms, 309 → 245
+MB. Arama ağırlıklı varyant: örnek sayısı 1465 → 996 (−%32).
+
+Gerileme denetimi (13 çekirdek, taban 6d0dc633 → v7 [v4 + tanı], dönüşümlü,
+7 tur, en iyi; makine o saatte paralel ölçümlerle paylaşımlıydı, bellek
+yoğun çekirdeklerde mutlak sayılar şişik, oran dönüşümlü koşumdan): intloop
+138,3/138,4 · fib 1,5/1,5 · sieve 8,9/9,0 · strcat 11,0/11,1 · arrayiter
+2,2/2,2 · mandelbrot 162,0/162,1 · matmul 38,5/38,4 · nbody 118,1/118,0 ·
+particles 55,2/55,8 · parse 76,5/76,7 (261,6 MB ikisinde) · **hashmap
+150,9 → 113,5** (88,4 → 72,6 MB). Kullanıcı nesnesi 13'ünde de bayt bayt
+AYNI (`.o` karşılaştırması). İki fark yerleşim: **qsort 71,4 → 73,5** —
+`t_qs.f` makine kodu aynı, yalnız runtime'ın soğuk bölümü büyüdüğü için 32
+bayt kaydı; kaynağa zararsız önek konunca (p2) taban da 73,7 ms, aynı
+adreste (…500) iki derleyici aynı süre: p0 71,5/73,8 · p1 71,3/72,3 · p2
+73,7/71,9 ([[Tuzaklar]] 7i). **callfn 82,6 → 77,0** aynı sebeple
+"kazanç" sayılmıyor.
+
+Kapı `tests/sozluk_indeksi.sh` (build.sh suites): `TULPAR_OBJ_TANI=1`
+büyüme başına taşınan yuva / yeniden hash'lenen anahtar / en büyük indeks
+boyunu basıyor (yalnız yeniden kurmada sayılır — sıcak eklemeye maliyeti
+yok). 1M anahtarda 2 097 152 yuva + yeniden hash 16 (ilk kuruluş) ve 300k'de
+1 048 576 iddia ediliyor; RSS ayağı anahtar başına 72 B (#454 satır içi
+dizgi karakteriyle birlikte 64 B; eşik 73, Linux). Pozitif kontrol aynı
+sondayı `TULPAR_OBJ_INDEKS_X4=1` (eski kural) ile koşuyor: 4 194 304 yuva,
+90 B (#454 ile 82 B — eşik ikisinin ortasına bu yüzden çekildi). Taban derleyicide kırmızı (tanı yok, 90 B);
+`kObjIndexBig = 1 << 30` sabotajında kırmızı (4 194 304, 90 B).
+`tests/gecici_dizgi.sh`'nin ekleme ayağı da (iki tur yazma) 89 → 71 B
+gösteriyor; eşiği (192) bu PR'da sıkılaştırılmadı, kendi kapısı var.
+
+#454 (satır içi dizgi karakteri, önce birleşti) üstüne yeniden
+temellendirildikten sonra (aynı gün, dönüşümlü 15 tur, makine paylaşımlı):
+main cde985df 101,1 ms / 81,0 MB → bu dal **94,9 ms / 65,1 MB** — tepe
+bellek C ile aynı (64,5 MB).
+
+Kalan: aramanın yarısı hâlâ yuva ıskası + anahtar dizgisi ıskası — C ile
+aynı yapı (C de `keys[h]` → dizgi). Anahtar kurma (`aot_itoa` + arena
+birleştirme, ~7 ns) C'nin elle `kfmt`inden pahalı.
+
+## `ObjString` karakterleri nesnenin içinde — parse 261,7 → 223,4 MB, 76,0 → 72,5 ms (2026-10-02)
+
+#449'un "kalan" listesindeki iki temsil adımı kıyaslandı (parse'ta parça =
+24 B nesne + ~6 B karakter → 32 B, + 16 B dizi elemanı):
+
+| | (a) satır içi karakter | (b) dizgi dizisi için 8 B işaretçi deposu |
+|---|---|---|
+| kazanç | her dizgi −8 B (parse −38 MB **ölçüldü**; hashmap −8 MB) | yalnız dizi elemanı −8 B (parse −40 MB, hesap) |
+| değişen sözleşme | 8 atama + ölü VM + ARC + `AOTFnRef` + LLVM tip gövdesi | `idata`'ya dördüncü eleman türü |
+| sessiz bozulma riski | düşük: `chars`'a ATAYAN her yer derleme hatası verdi (esnek diziye atanamaz); okuyanlar değişmedi | yüksek: `idata`'ya dokunan 76 runtime + 57 codegen sitesi `elem_bits`'e bakmak zorunda (F64'te "idata = tamsayı" varsayımı bir kez kırıldı); her genel okuma (`arr_items`) diziyi kutuya çevirir — geçişte iki depo birden canlı |
+| codegen | dizgi karakterine dokunmuyor (yalnız `call()` havuz ofsetleri) | parça okuması için yeni hızlı yol gerekir |
+
+(a) seçildi. Codegen dizginin içine hiç bakmıyor: `struct.ObjString` yalnız
+işaretçi tipi; karakterlerin ofsetini kullanan tek gömülü sayı `AOTFnRef`'in
+(`call()` satır içi yolu) ofsetleri. Esnek dizili struct başka bir struct'ın
+ortasında duramadığı için kayıt başlığı alan alan taşıyor + adın 88 baytı +
+giriş noktaları (`fp`@104, `arity`@112, `nfp`@120, 128 B); sayılar
+`fnref_layout.h`'de, runtime static_assert'leri başlık ofsetlerini
+`ObjString`'le kilitliyor. 88+ karakterlik ad havuza girmiyor (yavaş ama
+doğru yol, testli).
+
+Aşama aşama ölçüm gerekmedi — tek mekanizma. Dönüşümlü A/B (taban
+6d0dc633, 7 tur, en iyi): `parse` 76,0 → 72,5 ms, 261,7 → 223,4 MB; kaynağa
+0/1/2 önek satırıyla 76,6/73,4 · 76,7/73,0 · 77,5/73,6 — kazanç yerleşimden
+bağımsız (split'te 5M × 8 B daha az yazma). `hashmap` bellek 88,4 → 80,7 MB
+(`"k123456"` anahtarı 32 → 24 B). Öteki çekirdekler (intloop 137,0/136,5 ·
+fib 1,0/1,0 · sieve 8,1/8,2 · strcat 10,3/10,4 · arrayiter 1,7/1,8 ·
+mandelbrot 160,5/160,6 · matmul 37,7/37,6 · nbody 118,3/118,3 · qsort
+71,1/71,3 · particles 55,8/55,3) aynı; kullanıcı `.o`'ları callfn dışında
+bayt bayt aynı. **callfn 80,4 → 66,8 bir kazanç DEĞİL:** `.o` yalnız havuz
+ofsetlerinde farklı; 0–7 önek satırıyla taban {81,4 64,5 75,8 75,6 65,5 66,8
+119,4 65,5}, yeni {67,3 119,4 64,9 65,3 66,6 81,6 65,4 76,2} — aynı dört
+düzey, ikisinde de 119'luk kötü yerleşim var ([[Tuzaklar]] 7i; callfn'in
+yerleşim duyarlılığı "Geçici dizgiler" bölümünde de ölçülmüştü).
+
+Kapılar: `tests/split_toplu.sh` (S = 16, 5 baytlık parça 40 B < 45; taban
+derleyicide 48 B + tanı boyları tutmuyor → kırmızı; parça boyuna +8 B
+sabotajında kırmızı), `tests/dap_audit.py` (eski printer'la `ad`/`j`
+okunamıyor → kırmızı; yeni printer karakterleri ofsetten okuyor). wasm32:
+`clang++ --target=wasm32-unknown-unknown -ffreestanding -fsyntax-only` ile
+(`cstdint`/`cstdlib` şimi) `sizeof(ObjString) == 16`, `chars` @16, hizalama
+4; eski `20` iddiası kırmızı.
+
+Yan bulgu: `arc_free_string` malloc'lu dizgide `free(str->chars)` da
+çağırıyordu; persist / `string_pin` / anahtar kopyası karakterleri `p + 1`'e
+koyduğu için bu bir iç işaretçiyi serbest bırakmaktı. Kod okumasıyla
+bulundu; tetikleyen program ölçülmedi. Artık tek blok, tek `free`.
+
+Kalan: (b) — dizgi dizisi işaretçi deposu, parse'ta −40 MB daha; yukarıdaki
+risk sütunu yüzünden ayrı iş. **Yapıldı 2026-10-06** — aşağıdaki bölüm.
+
+## parse: kutusuz dizgi deposu — 223,4 → 185,1 MB, 71,6 → 69,2 ms (2026-10-06)
+
+Yukarıdaki (b): `split` parça tablosu `ObjString *` (`ARR_ELEM_STR`, eleman
+16 B `VMValue` yerine 8 B). Önce ÖLÇÜLDÜ, sonra yapıldı: yalnız `split` +
+bekçili okuma + `arr_debox` ile prototip parse'ta 223,4 → 184,0 MB (−17,4 %)
+ve 71,5 → 69,2 ms verdi — görevin "%15'ten az bellek ya da sıcak yolda
+gerileme varsa yapma" eşiğinin üstünde. Alternatif "dilim" temsili (parçalar
+tek blokta, eleman = ofset) daha çok kazandırırdı ama `parts[i]` her okumada
+bir `ObjString` üretmek (ayırmak) zorunda kalırdı; döngüde okunan her parça
+yeniden ayrılır — elendi.
+
+Riskin (K'nin 76 + 57 sitesi) gerçek boyu ölçülünce küçüldü: `idata`'yı
+TAMSAYI sanan yerler bir avuç ve hepsi aynı kalıptaydı — "32 ise i32, F64
+ise double, DEĞİLSE i64":
+
+| yer | eski varsayım | şimdi |
+|---|---|---|
+| codegen şekil doldurma / tazeleme, `int_probe` (döngü sürümü) | `eb != F64` = tamsayı | `eb > 0` (tek karşılaştırma, aynı maliyet) |
+| codegen bekçili yazma (`a[i] = <int>`) | `eb != F64` iken ham yaz | `eb > 0` |
+| codegen bekçili okuma | son dal i64 | `eb == STR` dalı (int[]/float[] adında yavaş yola) |
+| runtime `push(<int>)` | `elem_bits != F64` | `elem_bits > 0` |
+| `pop`, `remove_at`, `print`/`toString`, `vm_array_get` | son dal i64 / `arr_items` | `arr_unboxed_get` (tek yer) |
+| `json`, `join`, `contains`, `indexOf`, `at`, `csv_emit`, dilim | `arr_items` (KUTUYA çevirir) | `arr_get` (çevirmez) |
+| kalıcı kopya (`aot_persist`) | kaynağı kutuya çevirip kutulu kopya | dizgi deposu → dizgi deposu |
+| `arc_free_array` | yalnız `items_` | dizgi deposunun elemanları da bırakılır |
+
+Geri kalan `arr_items` kullanıcıları DOĞRU (diziyi kutuya çevirir), yalnız o
+an 16 B'ye çıkar. Kutusuz okuma artık tek fonksiyonda (`arr_unboxed_get`,
+vm.hpp); yeni bir depo işareti oraya ve `arr_debox`'a eklenir.
+
+Ölçüm (Ryzen 7 9800X3D, `taskset -c 6,7`, `TULPAR_AOT_NOCACHE=1`, repo
+dışında izole dizin, taban a4462a91 — #472 öncesi, farkı yalnız gömülü kitaplık import satırları; en iyi 7): kaynağa 0–3
+önek satırıyla `parse` {71,6 72,0 71,4 71,9} → {69,2 69,7 69,6 69,6} ms,
+bellek her düzende 223,4 → 185,1 MB. **Düzeltme (aynı gün):** o önekler YORUM
+satırıydı ve yorum ikiliyi değiştirmiyor (`cmp` aynı) — dört tekrar ölçümdü,
+dört yerleşim değil ([[Tuzaklar]] 7s). KOD satırı önekiyle (`int onek_i =
+toInt(env(..)) + i;`, ikililer farklı) yeniden: {72,6 72,3 72,8 71,3} →
+{69,9 70,7 69,5 68,8} ms — kazanç gerçekten yerleşimden bağımsız (split'te
+5M × 8 B daha az yazma). 13 çekirdek (en iyi 7; eski/yeni ms): callfn
+80,6/81,2 · hashmap 78,4/79,1 · qsort 71,7/70,3 · intloop 136,2/136,3 ·
+strcat 9,8/10,0 · nbody 116,5/116,3 · mandelbrot 155,8/156,0 · particles
+36,4/36,5 · arrayiter 1,2/1,1 · fib 0,4/0,4 · matmul 36,3/36,4 · sieve
+7,5/7,4; bellekler aynı. Tekrarlarda strcat {9,6 9,7 9,7}/{9,5 9,4 9,4},
+hashmap {79,4 79,4}/{79,3 79,9}, callfn {80,8 80,8}/{81,3 75,0} — gürültü
+(callfn'in yerleşim duyarlılığı [[Tuzaklar]] 7i). qsort'ta ilk sürüm (her
+bekçili okumaya satır içi dizgi bloğu) sıcak fonksiyonu 102 B büyütüp
+%0,7 yavaşlatmıştı (71,8 → 72,4, üç tur); `int[]`/`float[]` bildirilmiş
+adda blok üretilmiyor (dizgi deposu orada yavaş ama doğru yola düşer).
+
+Kapılar: `tests/split_toplu.sh` (5 baytlık parça 32 B < 37; `TULPAR_NO_STRARR=1`
+ile aynı koşumda 40 B — fark ≥ 6 değilse kapı depoyu ölçmüyor; tanı satırı
+`depo dizgi`; taban derleyicide 41 B + tanı yok → kırmızı),
+`tests/dizgi_dizisi_deposu.test.tpr` (okuma yolları, push/pop/remove_at,
+elle insert + sıralama, karışık türe dönüşme, global/json/kalıcı kopya,
+checkpoint, 4 thread; taban derleyicide yeşil — anlam aynı; beş sabotajın
+beşi de kırmızı: `push`'un tamsayı koşulu, `arr_unboxed_get`'in dizgi dalı,
+codegen yazma sınavı, şekil doldurma sınavı, `pop`), `tests/dap_audit.py`
+(`sp = split(...)`: eski printer işaretçileri tamsayı basıyordu → kırmızı).
+Motor: `engine_dalga` 2400 kare `[kapi] kare=972 dalga=4 … hata=0`,
+`engine_aksiyon` 3200 kare `uyari=0` + `TAMAM`, `engine_bridge` 27/27.
+
+A/B tuzağı (ölçerken yakalandı): taban derleyiciyi DEPO İÇİNDEN koşmak eski
+codegen'i yeni runtime'la bağlıyor — `build_link_search_dirs` exe dizinindeki
+arşivden yeniyse `./build-linux`'u önce arıyor. Eski codegen yeni `split`'in
+dizgi deposunu tamsayı okuyup işaretçi bastı; "taban derleyicide kırmızı"
+sanıldı. Repo dışında izole dizinde taban yeşil.
+
+## particles: struct dizisi döngü sürümü + satır içi `push` / `toFloat` — 53,4 → 37,3 ms, Rust ile aynı (2026-10-02)
+
+`particles` Rust'ın (36,9) ve C'nin (42,1) gerisindeydi (53,4 ms). Önce maliyet
+ikiye ayrıldı: aynı program `s < 0` ile (yalnız kurulum) ve `s < 150` ile
+(adım başına eğim) — Ryzen 7 9800X3D, `taskset -c 10,11`, en iyi:
+
+| | kurulum (1M `push`) | 50 adım | toplam |
+|---|--:|--:|--:|
+| Tulpar (önce) | 9,1 | ~44 | 53,4 |
+| C (gcc -O2) | 3,3 | ~39 | 42,1 |
+| Rust | 3,3 | ~33 | 36,1 |
+
+İki ayrı açık, ikisi de IR'dan okundu (`TULPAR_AOT_EMIT_LL=1`):
+
+1. **İç döngüde kanıtsız struct dizisi erişimi.** `SarrCacheScope` başlığı
+   döngü başında bir kez okuyordu ama her `ps[i]` yine `i <u count` sınavı +
+   yavaş yol (`aot_sarr_elem_ptr` çağrısı) kopyası taşıyordu. LLVM sınavların
+   çoğunu birleştiriyor ama turda üç dal ve döngü sınırı `n`'in (üst düzey
+   `int` → global) her turda bellekten okunması kalıyordu: yavaş yoldaki çağrı
+   her şeyi yazabilir sayılıyor.
+2. **Kurulumda opak çağrılar.** Eleman başına dört `aot_to_float_ptr`
+   (`toFloat(i % 1000)` — argüman kesin INT, ama çağrı runtime'a) ve bir
+   `aot_sarr_push_ptr`.
+
+Yapılanlar:
+
+- **Struct dizisi döngü sürümü** (`tulpar_sarr_loop_plan` + `sv_try_version`,
+  float sürümünün struct karşılığı). Biçim: `for (i = E; i < UB; i = i + K)`
+  (ya da `<=`, `i++`, `i += K` — parser 2026-10-02'den beri onu `i = i + K`'ye
+  açıyor, tüm döngü planları bu yüzden aynı biçimi görüyor; K > 0 sabit), UB sabit / döngüde atanmayan ad /
+  `len(X)`, `i` gövdede hiç atanmıyor / artırılmıyor (`tulpar_loop_rebinds_name`
+  yalnız atama / bildirime bakıyor; burada `++` / `--` da sayılıyor), gövde
+  şekli değiştiremiyor (`tulpar_loop_shape_stable`).
+  Döngü başında bir kez: `i` INT ve `>= 0`, UB INT ve i32'ye sığar, her A
+  için `UB' <= count(A)` (önbellekteki count; struct dizisi değilse 0 → sınav
+  ancak gövde hiç dönmezken tutar). Tutarsa HIZLI gövde: `A[i]` (indeks ÇIPLAK
+  `i`, AYNI yuva — gölge değil) tek `inbounds` GEP, sınav da yavaş yol da yok;
+  koşul döngü başındaki UB ile (global `n` her turda okunmuyor). Tutmazsa
+  GENEL gövde — bugünkü bekçili yol, sınır dışı hata orada. İç içe en fazla
+  iki kat; genel gövdede iç içe sürüm yok; 1500 düğüm sınırı (#438 ile aynı).
+- **`push(d, e)` satır içi:** yer varsa (`count < capacity`, eleman boyu ve
+  alan sayısı derleme zamanındakiyle aynı) `memcpy` + `count++`; yoksa
+  (büyüme, yanlış tür) eski çağrı.
+- **`toFloat` satır içi:** INT → `sitofp`, FLOAT → olduğu gibi, gerisi
+  (bool, dizgi) runtime kuralı. Etiket derleme zamanında biliniyorsa LLVM
+  dalları katlıyor.
+
+Pay (ardışık turlar, her biri 7 koşu en iyi; kurulum `s < 0` ile):
+
+| | kurulum | toplam |
+|---|--:|--:|
+| önce | 8,6 | 52,6 |
+| + struct dizisi sürümü | 8,6 | 47,5 |
+| + `toFloat` satır içi | 7,1 | 45,4 |
+| + `push` satır içi | 4,7 | **36,2** |
+| Rust / C | 3,5 / 3,4 | 36,0 / 41,9 |
+
+İç döngünün makine kodu sürümden sonra Rust'ınkiyle aynı biçimde (iki
+`movupd` yükleme, `addpd`/`mulpd`, iki `ucomisd`, seyrek yollarda skaler
+saklama; sınav yok). ⚠ **Son satırdaki 9 ms'nin yalnız ~2,4'ü kurulum**:
+`push` satır içi olunca 50 adımlık döngü de hızlandı (adım başına 0,76 →
+0,63 ms; L2'de kalan N=10k'da da %7), oysa iki ikilinin iç döngüsü komut
+komut aynı, veri adresleri (`realloc` dizisi) aynı. Sayaçlar (perf yok;
+`perf_event_open` ile kullanıcı alanı): yavaş ikili daha AZ komutla daha çok
+döngü harcıyor, dal kaçırma / L1 kaçırma / ön-uç beklemesi aynı — yani
+arka uç; sebep bulunamadı. Üç ayrı kod hizalamasında (kaynağa önek) satır
+içi `push` 36,1 / 40,9 / 36,9, çağrılı 45,9 / 45,9 / 45,6 — sonuç tutarlı,
+ama "kurulum 6 ms kazandırdı" diye okunmamalı.
+
+Pozitif kontroller (`tests/struct_dizi_surum.sh`, 23 kapı): karar iki yönde
+(11 biçim; `push`, kullanıcı fonksiyonu, `i = i + 1`, `i++`, sınır ataması,
+`a[k]` kopya indeks, `a[i + 1]` → sürüm YOK), sınır dışı hızlı sürümlü
+döngüde hâlâ yakalanıyor (üst / `<=` / negatif başlangıç / üst düzey global
+sınır), IR'da `sv.ep` / `spush.fast` / `tof.i2f` var ve `TULPAR_NO_SVER=1` /
+`TULPAR_NO_SPUSH_INLINE=1` ile yok, üç derlemenin çıktısı aynı. Sabotaj:
+`UB' <= count` sınavı kaldırılınca kapı kırmızı (`malloc(): invalid size` —
+sınır dışı yazma yığını bozuyor). Anlam: `tests/struct_dizi_surum.test.tpr`
+(9 test; her senaryo bekçili ikiziyle ALAN ALAN karşılaştırılıyor).
+
+Gerileme denetimi (13 çekirdek, dönüşümlü A/B, 9 tur, en iyi; taban
+`6d0dc633`, ikisi de repo dışında kendi runtime arşiviyle): IR'ı DEĞİŞEN
+yalnız üç çekirdek — **particles 53,4 → 37,3**, **mandelbrot 158,7 → 154,4**
+(piksel başına iki `toFloat`), **matmul 37,2 → 36,8** (kurulumdaki
+`toFloat`). Kalan on çekirdeğin IR'ı bayt bayt aynı (intloop 135,2/135,0 ·
+sieve 7,7/7,8 · qsort 69,8/70,0 · callfn 80,5/80,2 · parse 73,9/74,0 …).
+Derleme: `scene3d_editor` 9,16 → 9,22 s (3 koşu en iyi), ikili bayt bayt aynı boyutta (6 153 688 B).
+
+Kalan: kurulum 4,7 ms (Rust 3,5) — büyüyen dizi (`realloc` + yarısı 4 KB
+sayfada: THP kapsaması Tulpar 14 MB, Rust/C 30 MB), Rust'ın `collect`'i tek
+ayırma. `int` üst düzey değişkenleri terfi etmek bu çekirdekte de geriletiyor
+(36 → 43 ms; iç döngü yine aynı makine kodu) — `int` kuralı global kalıyor.
+
+## Soğuk yol indeksi: LSR'in soğuk adresler için kurduğu sayaçlar — fonksiyon içi elek 10,0 → 8,0 ms, üst düzey diziler main yereli (2026-10-02)
+
+#431 üst düzey `int` ve dizi bildirimlerini global bırakmıştı: hepsi terfi
+edilince elek 7,6 → 9,4 ms geriliyordu ve aynı elek bir FONKSİYONUN içinde
+eski derleyicide de 9,7 ms'ydi ("dizi erişim yolunun açığı"). Kök neden
+ölçüldü (Ryzen 7 9800X3D, `taskset -c 10,11`; perf yok, sayaçlar
+`perf_event_open` ile kullanıcı alanından):
+
+- Şekil önbellekli erişimin GENEL yolu (dizi döngüde tür / genişlik
+  değiştirirse ya da sınır dışıysa) adresleri `items + 16*k`, `idata + 8*k`,
+  `idata + 4*k` olarak hesaplıyor. `k` bir döngü sayacıysa bunlar onun afin
+  fonksiyonu ve **LSR** (llc içinde; `TULPAR_AOT_EMIT_LL` çıktısında
+  görünmez, `objdump` ile okundu) her biri için sıcak döngüye ayrı sayaç
+  koyuyor. Elekte iç döngü `k = k + i` — adım değişken, yani her sayacın
+  adımı bir yazmaç; yetmeyince yığına taşıyor: iç döngü 4 sayaç, ikisinin
+  adımı `add 0x30(%rsp)` gibi bellekten.
+- Üst düzey elekte `n` ve `i` global olduğu için iç döngü onları her turda
+  bellekten okuyordu; bellekten gelen değer SCEV'i durduruyor, LSR hiçbir
+  şey yapamıyordu. Global'in "hızı" buydu.
+
+Çözüm (`cold_index_opaque`): genel yolun 8/16 bayt adımlı adresleri
+indeksi `volatile` bir yığın yuvasından (fonksiyon başına tek yuva)
+geçiriyor; SCEV onu çözemiyor, LSR o adresler için sayaç kurmuyor. 4 bayt
+adımlı (u32) adres ve sınır sınavı ham indeksle kalıyor — sıcak yolla aynı
+sayacı paylaşıyorlar; ilk sürüm onları da gizliyordu ve qsort'ta sıcak
+döngüye komut ekledi (+%4 komut, sayaçla ölçüldü). Maliyet yalnız soğuk
+yolda. Ek olarak önbellekli dalın iki koluna ağırlık (2000:1): ağırlıksız
+yerleşim soğuk blokları sıcak döngünün arasına koyuyordu.
+
+Ölçüm (en iyi, 15 koşu):
+
+| | önce | sonra | clang -O2 C | gcc -O2 C |
+|---|--:|--:|--:|--:|
+| elek, fonksiyon içi | 10,0 | **8,0** | 8,3 | 7,4 |
+| elek, üst düzey (diziler artık main yereli; 31 koşu) | 7,6 | 7,5 | | |
+| üst düzey `int[]` + döngüde kullanıcı çağrısı (`oyun.tpr`, 1M × 20) | 43,5 | **37,7** | | |
+
+`TULPAR_NO_COLD_IX=1` fonksiyon içi eleği 11,1'e döndürüyor;
+`TULPAR_NO_ML_ARR=1` `oyun.tpr`'yi 43,9'a. Son satırın programı:
+`int[] a, b` üst düzey, `for (...) { a[i] = adim(a[i] + b[i]); }` — çağrı
+global'i ezebilir sayıldığı için global dizi tutamacı (ve başlığı) her turda
+yeniden okunuyordu; main yereli yazmaçta kalıyor.
+
+**Dizi bildirimleri artık main yereli** (yalnız main'de görülenler; kural
+#431 ile aynı, güvenlik ağı aynı). **`int` global kalıyor — yeniden
+ölçüldü:** yalnız `int`leri terfi etmek elek 7,7 → 8,2–8,8 (dış döngüde
+`i * i` için LSR'in kurduğu karesel sayaçlar dış döngünün HER turunda — 5M
+tur — ilerliyor; aynı C kaynağını clang -O2 de birebir böyle derliyor, 8,4)
+ve `particles` 36 → 43 (iç döngü komut komut aynı; arka uç, sebep
+bulunamadı). `callfn`'de beklenen kazanç da yok: `acc` zaten phi'de, global
+saklama turda bir `store`; terfi edilince 83,4 / global 80,2 (README'deki
+"63,5" bugünkü kodla tekrarlanmadı).
+
+qsort uyarısı (Tuzaklar 7i): IR farklı, resmî kaynakta 70,0 → 71,3
+göründü. Kaynağa zararsız önek (1–3 satır) ile dört yerleşimde: önce 69,7 /
+70,3 / 72,6 / 72,5, sonra 71,2 / 70,0 / 70,4 / 69,9 — ortalama 71,3 → 70,4.
+Sayaçlar: komut −%6, dal −%16 (atlama azaldı), döngü ±%1, fark ön-uç
+beklemesinde. Yerleşim, kod değil.
+
+Gerileme denetimi (13 çekirdek, dönüşümlü A/B, 9 tur, en iyi; taban bu
+dalın altındaki struct dizisi PR'ı): IR'ı değişen sieve 7,7/7,7, arrayiter
+1,4/1,4 (31 tur), matmul 36,6/36,6, nbody 119,6/119,2, qsort (yukarıda),
+parse 74,9/73,8 (11 tur; 9 turluk koşuda gürültü 73,9/78,2). Kalan altısının
+IR'ı aynı. Derleme: `scene3d_editor` 9,25 → 9,21 s, ikili +48 bayt.
+
+Kapı: `tests/soguk_indeks.sh` (13; IR'da `load volatile` var /
+`TULPAR_NO_COLD_IX=1` ile yok, yalnız main'deki `int[]`/`float[]`/`array`
+global değil / fonksiyonda geçen global / `TULPAR_NO_ML_ARR=1` ile global,
+`int` global, dört derlemenin çıktısı aynı, sınır dışı yakalanıyor) +
+`tests/soguk_indeks.test.tpr` (soğuk yolu GERÇEKTEN koşturan geçişler:
+32 → 64 bit genişleme, int depoya float yazma → kutulu, double depoya int
+yazma; fonksiyonda ve üst düzeyde, beklenen değerle). Sabotaj: gizlenen
+indekse +1 eklenince paket kırmızı (`expected 5000000000 got 1`,
+`malloc(): invalid next size`) — soğuk yol testte gerçekten koşuyor. LSR'in
+kaç sayaç kurduğu IR'da görünmediği için ETKİ kapıda değil, bu bölümde.
+
+
+## Derleme hızı: kullanılmayan gömülü fonksiyonlar optimizasyondan önce atılıyor (2026-10-05)
+
+**Sorun.** `examples/wings_groups_test.tpr` (28 satır) `TULPAR_AOT_TIME=1` ile:
+codegen 16 ms, optimize 449 ms, emit-obj 380 ms, link 48 ms. İkilide 164 dış görünür
+`t_` fonksiyonu vardı — wings + router + middleware + http_utils'in hepsi. İki sebep
+üst üste: kitaplık fonksiyonları dış görünür, VE `main`'in girişindeki
+`aot_register_func(ad, ptr)` kayıtları (call() önbelleği, Pass 1a.5) her fonksiyona
+bir IR kullanımı veriyor — `default<O3>`'ün kendi GlobalDCE'si hiçbirini atamıyordu.
+
+**Çözüm** (`strip_unused_embedded`, `llvm_backend.cpp`): optimizasyon basamaklarından
+ÖNCE, yalnız gömülü stdlib modüllerinin fonksiyonları için: programın HERHANGİ bir
+yerinde (ana program ya da herhangi bir modül) adı dizgi literali, tanımlayıcı ya da
+nesne anahtarı olarak geçmeyen ve birleştirmeye giren (`"on_" + olay`) 3+ harfli bir
+dizginin önü/sonu olmayan fonksiyonun kaydı çıkarılır, sembolleri `internal` olur,
+`globaldce` koşar, doğrudan çağrıyla canlı kalanlar aynı yerde yeniden kaydedilir
+(`aot_func_name_of` / async iz adları için). Ana programın ve diskten/eklentiden
+gelen modüllerin fonksiyonlarına dokunulmaz. Ön/son kuralı ilk sürümde BÜTÜN dizgi ve
+tanımlayıcılara uygulanıyordu: wings'in 160 adayından 63'ü kök sayılıyordu (`body`
+anahtarı → `_wings_parse_body`); yalnız birleştirmeye giren dizgilerle 20.
+
+**Ölçüm** (Ryzen 7 9800X3D, `tulpar build` tüm süreç, 7 tekrarın medyanı, ms; eski =
+main e272efee):
+
+| program | eski | yeni |
+|---|---|---|
+| examples/wings_groups_test | 876 | 665 |
+| examples/api_wings_crud | 857 | 685 |
+| examples/wings_todo_api | 878 | 695 |
+| tests/accessors.test (`import "test"`) | 111 | 75 |
+| tests/json.test | 119 | 95 |
+| tests/strings.test | 151 | 121 |
+| examples/01_hello_world | 64 | 60 |
+
+wings programında tanımlı fonksiyon 332 → 122; optimize 449 → 372, emit-obj
+380 → 233 ms. `benchmarks/fair`'in 13 çekirdeği gömülü kitaplık import etmiyor:
+`TULPAR_AOT_EMIT_LL` çıktısı eski ve yeni sürücüde bayt bayt aynı, derleme süreleri
+gürültü içinde — çalışma hızı değişmedi.
+
+**Kalan ve denenmeyen.** wings'in kalanı `serve()`'den gerçekten erişilebilir
+(dispatch/check/listen/openapi, her biri 1,5–5 bin IR satırı). Emit-obj'u `llc -O0`
+seviyesine indirmek 0,39 → 0,09 s olurdu ama çalışma hızından öder — yapılmadı.
+Link (~45–50 ms, test paketinde sürenin yarısı) `-fuse-ld=lld` 64 ms, `mold` 46 ms:
+kazanç yok.
+
+**Kapı** `tests/gomulu_ayiklama.sh`: ayıklama etkin (fonksiyon sayısı düşüyor),
+`call("created")` ve kurulan ad çalışıyor, `TULPAR_AOT_STRIP_SINAMA=kok-yok` ile aynı
+program DÜŞÜYOR, `TULPAR_AOT_KEEP_ALL=1` kapatıyor. Bulgu: aynı sabotajla bütün
+`build.sh suites` paketleri ve `build.sh test` örnekleri YEŞİL kaldı — hiçbiri gömülü
+bir fonksiyonu adla çağırmıyor; tek koruma bu kapı. Sabotajı ölçerken
+`TULPAR_AOT_NOCACHE=1` şart: önbellek anahtarı ortam değişkenlerini görmüyor, ilk
+deneme önbellekten eski ikilileri koşturup "yeşil" dedi.
+
+## Derleme hızı: bölümlü (paralel) nesne üretimi — wings 627 → 463 ms, ikili aynı (2026-10-05)
+
+**Ölçüm önce.** `TULPAR_AOT_NOCACHE=1 TULPAR_AOT_TIME=1`, Ryzen 7 9800X3D, LLVM 23,
+5 koşunun en iyisi: wings_groups_test optimize 327 + emit-obj 220 ms, loop_versioning
+511 + 300, nbody 157 + 189. `-time-passes` (geçici ölçüm kancası, depoda yok):
+optimize'da InstCombine %18, SROA %8, DSE/Inliner/EarlyCSE/GVN/IPSCCP ~%6'şar — tek
+pahalı geçiş yok, O3'ün olağan dağılımı; emit'te isel %37, greedy RA %14, gerisi
+dağınık. İkisi de fonksiyon başına doğrusal. Komut sayısı (optimize öncesi → sonrası):
+wings 45 890 → 30 280 (122 → 58 fonksiyon), nbody 15 704 → 16 772 (`t_advance.f` tek
+başına 8 688 — döngü sürüm kopyaları), loop_versioning 56 429 → 34 135. Ayrıca
+optimize'ın içinde basamak merdiveni için modül KLONU 15–19 ms + eski modülün
+yıkımı 4 ms ve emit'te ikinci bir tam doğrulama 2 ms var.
+
+**Neden yalnız emit.** O3'ü bölmek satır içi açma / GlobalOpt / MergeFunctions
+kararlarını değiştirir (modül geneli) — kod değişir. Kod üretimi ise fonksiyon
+başına; optimize edilmiş modül bölünürse her fonksiyon aynı makine koduna iner.
+
+**Nasıl** (`src/aot/llvm_bolum.cpp`): O3 bütün modülde koştuktan sonra fonksiyonlar
+MODÜL SIRASIYLA komut sayısına göre dengeli K bitişik aralığa ayrılır (K = komut /
+4000, en çok 8 — makineden bağımsız), globallerin hepsi son bölümde. Modül bir kez
+bitcode'a yazılır (use-list sırası korunarak), her işçi kendi `LLVMContext`'inde
+TEMBEL okur, yalnız kendi gövdelerini açar. Bölümler arası kullanılan yerel
+fonksiyona gizli takma ad (Mach-O'da gizli global), yerel değişkene gizli global
+(Mach-O'da adresi önemsiz sabitler kopyalanır). Nesneler bölüm sırasıyla linklenir,
+yani linker `.text`'i tek nesnedeki sırayla diziyor.
+
+**Sonuç** (aynı makine, 5 koşu en iyi, toplam süreç ms; eski = `TULPAR_AOT_BOLUM=1`):
+
+| program | eski toplam | yeni toplam | emit-obj eski → yeni | bölüm |
+|---|---|---|---|---|
+| examples/wings_groups_test | 627 | 463 | 220 → 54 | 7 |
+| tests/loop_versioning.test | 882 | 650 | 300 → 59 | 8 |
+| tests/wings_features.test | 693 | 508 | 262 → 63 | 8 |
+| tests/array_shape_cache.test | 333 | 292 | 100 → 48 | 3 |
+| benchmarks/fair/nbody | 404 | 336 | 189 → 123 | 3 |
+| tulpar-engine engine_aksiyon (`--ext`) | 970 | 679 | 397 → 88 | 8 |
+| tulpar-engine engine_dalga (`--ext`) | 622 | 468 | 238 → 71 | 6 |
+| benchmarks/fair/qsort, hello world | 123 / 52 | aynı | bölünmüyor | 1 |
+
+nbody'nin sınırı `t_advance.f`: modülün %52'si tek fonksiyon, en uzun bölüm 122 ms.
+4 çekirdekle sınırlanınca (`taskset -c 0-3`, CI benzetimi) wings emit 88 ms;
+`build.sh suites` 4 işçi 57,9 → 57,7 s, `build.sh test` 15,1 → 14,7 s — doymuş
+makinede kazanç yok ama kayıp da yok.
+
+**Çalışma hızı — ikili AYNI.** `tests/bolumlu_emit.sh` tek nesne ve bölümlü ikiliyi
+karşılaştırıyor: her fonksiyon aynı adreste, `.text`'in NOP dolgusu dışındaki komut
+akışı aynı, `.rodata`/`.data` bayt bayt aynı, çıktı aynı (wings'te `.text` dolgu
+dahil BAYT BAYT aynı; nbody / loop_versioning'de yalnız 11–44 bayt fonksiyonlar arası
+dolgu — bölüm sınırında NOP'u birleştirici değil linker yazıyor). Motorun dört
+örneğinde (engine_aksiyon/dalga/arena/karakter) de aynı; engine_aksiyon `[kapi]`
+satırları (kare=3200 … uyari=0, TAMAM) aynı. Mach-O (arm64) ve MinGW COFF yerelde
+linklenemediği için nesne düzeyinde ölçüldü: aynı `.ll` o hedefe tek nesne ve
+bölümlü yazılıp fonksiyon fonksiyon karşılaştırıldı — wings / nbody /
+loop_versioning / wings_features'ta 0 farklı fonksiyon. Pozitif kontroller:
+`TULPAR_AOT_BOLUM_SINAMA=ters` (ters link sırası) kapıyı kırmızıya çeviriyor;
+`dso_local` düzeltmesi geri alınınca nesne karşılaştırması arm64'te GOT (`adrp+ldr`),
+MinGW'de `.refptr` farkını gösteriyor. Bulunan üç sessiz mekanizma: Tuzaklar 7o.
+
+**Güncelleme 2026-10-06 — Linux'ta varsayılan link `ld.lld` (varsa); aşağıdaki
+"çalışma hızından öder" yargısı yerleşim gürültüsüydü.** Ölçüm (Ryzen 7
+9800X3D, `taskset -c 6,7`, en iyi 5): link hello 42 → 15 ms (mold 14, gold 27),
+motor oyunu (`engine_dalga`, eklentili) 68 → 22 ms. Kod: aynı programın bfd ve
+lld ikilileri `objdump` ile fonksiyon fonksiyon karşılaştırıldı (adresler
+maskeli) — kullanıcı fonksiyonları ve `main` komut komut aynı; runtime'da 2070
+fonksiyonun 29'u farklı (libstdc++ iç, soğuk yol), fark adres yüklemesinin
+gevşetme biçimi (`mov r, imm32` ↔ `lea r, [rip+d]`) ve dolgu (nop ↔ int3).
+Yerleşim: callfn'e (en duyarlı çekirdek) kaynağın başına 0–7 KOD satırı
+eklenerek 8 farklı yerleşim (iki tur, dönüşümlü): bfd {81/76, 64, 120, 64,
+77/100, 66/64, 66, 65}, lld {67/65, 64, 120, 65, 105/87, 77, 66, 65} — **iki
+bağlayıcı aynı düzeyleri geziyor** ({64–66, 75–81, 87–105, 120}); hangisine
+düşüleceği yerleşime bağlı, bağlayıcıya değil (Tuzaklar 7i). Aşağıdaki "callfn
++%19–22" o günkü yerleşimin lld'de kötü düzeye düşmesiydi; bugünkü kodda tam
+tersi (13 çekirdek, 3 tur: callfn bfd 80,5–81,5 / lld 65–67; diğer 12 ±%1,
+hashmap her iki bağlayıcıda 85–102 gürültü). `-z keep-text-section-prefix`
+bfd gibi `.text.hot`/`.text.unlikely` gruplamak için. TULPAR_LD=bfd eski
+yol, =lld/=mold zorlar; TULPAR_CC verilmişse dokunulmaz. Bölümlü üretimde lld
+`.eh_frame`'i yeniden yazmadığı için tek nesne ile bölümlü ikili arasında
+`.text` 64 B kayabiliyor (wings) — `tests/bolumlu_emit.sh` kimlik ölçümünü bfd
+ile yapıyor, lld ayağında adres hariç komut akışını karşılaştırıyor. **macOS ve
+Windows değişmedi** — CI'da ölçüldü (#480, hello, en iyi 5): macOS arm64 ld64 84 ms,
+lld 78, ld64.lld 81 — kazanç yok. Windows MinGW ld.bfd 155 ms, lld 79 (MSYS2
+`mingw-w64-x86_64-lld` kurularak) — ~2 kat, AMA orada çalışma hızı A/B'si ve
+suitlerin lld ile koşumu yok, lld de kullanıcının MinGW kurulumunda varsayılan
+değil: ayrı iş (ölçüm + `windows` dalında aynı otomatik seçim). Motor uyumu:
+`tools/tulpar_dogrula.sh`'nin eksik arşiv kontrolü bağlayıcı hata BİÇİMİNİ okuyor
+(`undefined reference to` / ld64); lld `undefined symbol:` diyor — motor
+tulpar-engine#89 ile üç biçimi de sayıyor (bu değişiklikten önce girmeli).
+
+**Link tabanı (~40 ms, her programda): `lld` daha hızlı ama ÇALIŞMA HIZINDAN öder —
+yapılmadı.** *(2026-10-05; yukarıdaki güncelleme yargıyı düzeltiyor.)* Bir önceki bölümdeki "lld 64 ms" ölçümü tutmadı: `TULPAR_CC="clang++
+-fuse-ld=lld"` ile link 40 → 14 ms (mold 15 ms; hello / wings / json.test, 5 koşu en
+iyi). ld.bfd'nin kendisi 31,6 ms, clang++ sürücüsü ~5 ms; `--gc-sections`,
+`--no-keep-memory`, `-O0` bfd'yi hızlandırmıyor. AMA yerleşim değişiyor: kullanıcı
+fonksiyonları 64 baytta aynı hizada kalsa da adresler (bfd 0x40xxxx, lld 0x22xxxx) ve
+runtime arşivinin dizilişi farklı. `benchmarks/fair` A/B (`taskset -c 2,3`, dönüşümlü,
+en iyi 7–9): **callfn +%19–22** (dolaylı çağrı, dal tahmini adres bitlerine bağlı),
+**hashmap +%8** (`-z keep-text-section-prefix` ile eşitleniyor — bfd `.text.unlikely`
+/ `.text.hot`'u grupluyor, lld gruplamıyor); diğer 11 çekirdek ±%1. mold'da callfn
++%22. Kod aynı, yalnız yerleşim — ama kullanıcıya giden ikili yavaşlıyor, yani
+bağlayıcı değişmedi.
+
+**Kalan.** optimize artık derlemenin ~%70'i (wings 328 / 463) ve aynı kodu üreterek
+bölünemez. Merdivenin modül klonu (15–19 ms) bitcode anlık görüntüsüyle
+değiştirilebilir ama klonun kullanım sırası O3'ün girdisi — çıktının aynı kaldığı
+ayrıca kanıtlanmalı. nbody gibi tek dev fonksiyonlu programda sınır o fonksiyonun
+boyu (döngü sürüm kopyaları).
+
+## int matmul: i32 sığma sınavı döngü başına — aralık kanıtı — 120,8 → 53,7 ms (2026-10-06)
+
+**Önce ölçüldü** (Ryzen 7 9800X3D, `taskset -c 2,3`, en iyi 5; `int[]` matmul
+fonksiyon içinde, N = 640 — 2026-10-01 bölümündeki program): 120,8 ms, 3 000 M komut
+/ 626 M döngü; C `gcc -O2` int64 67,6 ms (skaler, 6 komut/tur), clang -O2 int32
+25,8 ms (vektörleşiyor). Örnekleme: iç döngü 11 komut/tur ve sıcak üç komut
+`add` + `movslq` + `cmp`/`jne` — #438'in deopt sınavı `sext(trunc v) == v`
+(sığmazsa genel gövdeye atla) örneklerin %79'u. Erken çıkışlı döngü
+vektörleşmiyor.
+
+**Denenip atılanlar** (C prototipi, `clang -O3`, aynı veri):
+
+| | ms |
+|---|--:|
+| bugünkü biçim (eleman başına sınav + erken çıkış) | 119,2 |
+| iki geçiş: salt okuma sığma indirgemesi (i64) + sınavsız yazma | 141,1 |
+| tek geçiş, sınav dalsız birikiyor (yanlış anlam, yalnız tavan) | 141,3 |
+| min/max taraması + i32 döngü | 120,7 |
+| **OR(x ^ (x >> 31)) taraması + i32 döngü** | **51,1** |
+
+i64 aritmetiği SSE2'de vektörleşince skalerden yavaş (64-bit çarpma öykünülüyor);
+kazanç ancak i32 aritmetiğinde. min/max taraması SSE2'de karşılaştır+harmanla
+öykünmesi — tarama döngünün kendisinden pahalı. OR taraması üç komut/4 eleman.
+
+**Çözüm** (`fv_try_version`, `iavb_bound`): döngü başında yazılan değerin bit boyu
+üst sınırı K(E) — sabit, değişmez ad (`|v|`), okunan `X[B + j]` aralığının OR
+taraması; `x ± y` → max + 1, `x * y` → toplam. K(E) ≤ 30 ise E'nin ve her ara
+değerin mutlak değeri ≤ 2^30: i64 işlem i32'de birebir, yazma her zaman sığar →
+sınavsız üçüncü gövde (`iavb_fast`; LLVM i32'ye daraltıp vektörleştiriyor).
+Tutmazsa bugünkü deopt'lu gövde, o da tutmazsa genel gövde. Kanıt taranan
+değerlerin döngüde değişmemesine dayanıyor: yazılan dizinin okumaları yazmayla
+AYNI indekste (her tur kendi elemanını önce okur sonra yazar), öteki dizilerin
+deposu yazılanınkinden farklı (çalışma zamanı sınavı — `carp(a, a, a)` eski
+gövdeye düşüyor). j değerde: int planı bunu zaten kabul etmiyor.
+
+**Sonuç** (dönüşümlü, 3 tur, en iyi 5): **120,8 → 53,7 ms** (3 000 → 1 794 M komut,
+626 → 276 M döngü; C int64 67,6). Kalan sürenin ~%40'ı iki OR taraması (c ve b
+satırı, her iç döngü girişinde) — b hiç yazılmıyor, taraması dış döngüye
+taşınabilir (yapılmadı). `benchmarks/fair` 13 çekirdek + `recursion/` 6 program:
+ikili BAYT BAYT aynı (hiçbiri deopt'lu int dizi döngüsü içermiyor); motorun
+engine_aksiyon / engine_dalga betiklerinde de aralık kanıtı yok (`TULPAR_DBG_VER`).
+Derleme süresi yalnız bu kalıbı içeren programda: int matmul 105 → 116 ms,
+`tests/int_golge.test.tpr` 308 → 319 ms (üçüncü gövde + taramalar); wings ve
+loop_versioning aynı. Üçüncü kopya yerine deopt'lu gövdeyi kaldırmak derlemeyi
+eski boyda tutardı ama değerleri 2^30–2^31 arasında olan (sınır tutmaz, eleman
+sığar) döngüleri genel gövdeye düşürürdü — çalışma hızından ödemek, yapılmadı.
+
+**Kapılar:** `tests/int_aralik.test.tpr` (10 test, sürümsüz tipsiz ikize karşı
+ELEMAN ELEMAN: küçük, büyük (deopt + genişleme), sınırın içi K ≤ 30, sınır geçişi
+(önce kanıt, sonra deopt), negatif, takma ad, boş/tek, j'li ifade, yazılan dizinin
+başka indeksi) ve `tests/int_golge.sh` (`[iavb]` kararı, IR'da `iavb_fast` +
+`iavb.tara`, `TULPAR_NO_IAVB=1` iki yönlü, dört kip aynı çıktı, anlam paketi açık
+ve kapalı geçiyor, `TULPAR_IAVB_SINAMA=sinir` (eşik 62) sabotajı paketi kırmızıya
+çeviriyor — 3 test).
+
+## qsort: çağrı başına maliyet — yerel giriş noktası `t_<ad>.n` — 70,5 → 65,3 ms (2026-10-06)
+
+**Önce ölçüldü** (Ryzen 7 9800X3D, `taskset -c 2,3`, 5 tekrarın en iyisi; perf bu
+makinede yok — `perf_event_open` ile kendi örnekleyici/sayaç sarmalayıcımız):
+qsort 70,5 ms, 646,6 M komut / 366 M döngü; C (`gcc -O2`) 57,1 ms, 283,8 M /
+296 M. Döngü örneklemesi: `t_qs.f` %91,5, içinde prolog + epilog %14, bölme
+döngüleri %78. Çerçeve 1272 B (`sub $0x4f8,%rsp`): her yavaş yol için ayrı
+VMValue geçicisi. Prologun içeriği IR'dan okundu: `int lo` / `int hi` kutulu
+geliyor, her girişte bool→int ve float→int zorlaması (etiket karşılaştırması,
+`cvttsd2si`), `(lo + hi) / 2` etiket dağıtımı (dizgi birleştirme kolu dahil),
+`lo < j` ve iki özyinelemeli çağrının argümanları kutulu.
+
+**Neden kutulu.** Native (i64) ABI yalnız tümü-`int` parametreli, `: int` dönüşlü
+ve gövdesi native alt kümesindeki fonksiyonlara açık; `qs(int[] a, int lo, int hi)`
+dizi parametresi ve dönüşsüzlüğü yüzünden kutulu `t_qs.f`de. `int` bildirimi
+değeri ZORLAMIYOR (bool/float dışında: dizgi dizgi kalır, `cat("ab", 2)` → `"ab2"`),
+yani parametreyi kutusuz yapmak anlamı değiştirirdi — bu yüzden İKİNCİ gövde:
+
+- `t_<ad>.n`: `int` parametreler ham i64, ötekiler VMValue (değer ABI'si). Gövde
+  `.f` ile AYNI kod yolundan (codegen_statement) üretiliyor; tek fark `int`
+  parametrelerin native yerel olması. Koşul: parametre gövdede yeniden
+  bağlanmıyor / dizi tabanı / alıcı / çağrı adı değil; gövdede lambda / match
+  yok; kapanış yakalamıyor; async / main / struct parametre-dönüş değil;
+  `--debug` değil. INT etiketli değer kutulu gövdede de fonksiyon boyunca INT
+  kalırdı → anlam aynı.
+- Doğrudan çağrı: argüman statik INT/bool/float ise `.n` (float `.f`nin
+  zorlamasıyla aynı `fptosi`); kutulu argümanda satır içi etiket sınavı
+  (INT/BOOL → `.n`, öteki → `.f`).
+- `t_<ad>.f`: zorlamadan sonra `int` parametrelerin hepsi INT ise `.n`ye gider
+  — `call()`, fonksiyon değeri, `aot_func_lookup` (motor kancaları) da hızlı
+  gövdeye iniyor. Kalan `.f` gövdesi yalnız dizgi/nesne gelince koşuyor:
+  SOĞUK, döngü sürümleri (iv/fv/fvn/sv, for-len) orada üretilmiyor.
+
+**Sonuç** (dönüşümlü A/B, 3 tur, en iyi 7):
+
+| | ms | komut | döngü |
+|---|--:|--:|--:|
+| qsort önce | 70,5 | 646,6 M | 366 M |
+| qsort sonra | **65,3** | 586,1 M | 339 M |
+| C (`gcc -O2`) | 57,1 | 283,8 M | 296 M |
+
+`t_qs.n`in çerçevesi 680 B, özyineleme `.n`den `.n`ye; prolog artık komutların
+%7'si. Küçük, döngüsüz tipli fonksiyon (`get(int[] a, int i, int k): int`, 20 M
+çağrı döngüde) 58,8 → 44,0 ms. Kalan qsort farkı bölme döngülerinde (komutların
+%59'u): tur başına 9 komut (C 6) — `i <u count` sınır sınavı ve 32-bit genişlik
+dalı (`mov $1,%r12d` / `test`); sınırın kaldırılması aralık kanıtı ister, genişlik
+dalının kaldırılması 2026-10-01'de ölçüldü ve ödemedi.
+
+**Denenip atılan:** gövdenin üst düzeyinde bildirilen `int i = lo;` gibi
+yerelleri de fonksiyon boyunca native yapmak (kanıt: her bağlanma kesin INT) —
+qsort'ta komut sayısı ve süre AYNI (586,1 M): döngü gölgesi + SROA zaten aynı
+koda iniyor. Gönderilmedi. `.f` soğuk gövdesine `minsize/optsize`: derleme süresi
+değişmedi.
+
+**Derleme süresi — bedel.** `.n` gövdeyi ikinci kez üretiyor. İlk sürümde
+(eşiksiz, `.f` sürümlü) wings_groups_test 474 → 537 ms (+%13): `listen`,
+`_wings_dispatch_inner` (557 AST düğümü) gibi büyük sunucu fonksiyonları
+kopyalanıyordu — çağrı başına kazancı olmayan gövdeler. Şimdi: gövde ≤ 100 AST
+düğümü (`TE_MAX_NODES`; qs 87) ve `.f` soğuk/sürümsüz. Ölçüm (7 koşu en iyi,
+`tulpar build` toplam): wings_groups_test 479 → 483, wings_features 512 → 506
+(gürültü), qsort **127 → 142 ms** (`t_qs` gövdesi iki kez: optimize 40 → 48, emit
+35 → 42). qsort'ta derleme +15 ms, çalışma −5,2 ms: kalan bedel gövdenin kendi
+boyunda (21 satırlık `qs` optimizasyon öncesi ~2000 IR komutu — her `a[i]` ~12
+blok) ve IR şişkinliği işinde ele alınıyor. `benchmarks/fair`'in öteki 12
+çekirdeğinde ve `recursion/` altındaki 6 programda ikili BAYT BAYT aynı.
+
+**Kapılar:** `tests/yerel_giris.test.tpr` (12 test: qsort 7 boyda referans
+sıralamayla ELEMAN ELEMAN, 64-bit depo, bool/float/dizgi zorlaması statik ve
+kutulu argümanla, `call()` + fonksiyon değeri, yöntem sözdizimi, sınır dışı,
+sıfıra bölme, i64 taşması, argüman sırası, karşılıklı özyineleme, yeniden
+bağlanan parametre) ve `tests/yerel_giris.sh` (IR'da `.n` + main'den doğrudan
+çağrı + `.f` dağıtımı, uygun olmayanda yok, `TULPAR_NO_YEREL_GIRIS=1` iki yönlü,
+açık == kapalı, `TULPAR_YEREL_GIRIS_SINAMA=etiket` sabotajı kırmızı). Eski
+derleyiciyle yapı denetimleri ve sabotaj kırmızı. `tests/int_golge.sh`in matmul
+kararı: `n` artık `.n`de native — gölge sayısı yerel giriş kapalıyken ölçülüyor.
+
+## Derleme hızı: okuma yavaş yolundan sonra şekil tazelemesi yok — nbody 345 → 268 ms (2026-10-06)
+
+**Ölçüm önce** (#471'in bulgusu: derlemenin ~%70'i optimize, nbody'de `t_advance.f`
+modülün %52'si). Optimizasyon sonrası IR'ı blok adı ailesine göre saydık
+(`t_advance.f`, 8 760 komut): en büyük kalem **satır içi açılmış şekil tazelemesi**
+— `ld`/`ty` blokları 2 836 komut (%32), 144 kopya. Kaynağı: her dizi erişiminin
+YAVAŞ yolu (runtime çağrısı) dönüşte döngünün şekil önbelleğindeki BÜTÜN diziler
+için modül-yerel `tulpar.shape_refill`i çağırıyor (`t_advance.f`te 132 çağrı) ve
+LLVM onu her yerde açıyor (~20 komut). Kutulu ikili işlemler (`op_*`) %12, sürüm
+kopyalarının kendisi bunların arkasında.
+
+**Neden vardı, neden artık gereksiz.** Tazeleme bir zamanlar okumada da ŞARTTI:
+`vm_array_get` kutusuz diziyi okurken kutuya çeviriyor ve `idata`yı serbest
+bırakıyordu (sarkan önbellek, "malloc(): unsorted double linked list corrupted").
+O yol kapandı — okuma kutusuz diziden kutulamadan okuyor, sınır dışında hata
+veriyor; json / dizgi / struct dizisi okuması bir ObjArray'in deposuna dokunmuyor.
+Yazma yolları (genişletme, kutulama) tazelemeye devam ediyor. Değişmez artık iki
+yerde yazılı: `emit_shape_refresh_after_read` ve `vm_array_get`in başı.
+
+**Sonuç** (`tulpar build` toplam, 7 koşu en iyi; taban = main 90dc7351):
+
+| program | önce | sonra | optimize | emit-obj |
+|---|--:|--:|--:|--:|
+| benchmarks/fair/nbody | 345 | **268** | 160 → 111 | 126 → 99 |
+| benchmarks/fair/matmul | 91 | 85 | 23 → 20 | 18 → 15 |
+| tests/loop_versioning.test | 667 | 646 | 531 → 505 | 61 → 64 |
+| tests/wings_features.test | 511 | 500 | 353 → 346 | 66 → 64 |
+| examples/wings_groups_test | 480 | 481 | 337 → 340 | 58 → 58 |
+| tests/array_shape_cache.test | 291 | 291 | 182 → 172 | 49 → 58 |
+
+nbody optimizasyon sonrası IR 16 722 → 11 557 komut. Çalışma hızı (resmî
+`BENCH_N`, dönüşümlü 3 tur × en iyi 5): değişen ikililer arrayiter 1,14/1,14 ·
+matmul 36,0/35,9 · nbody 114,7/115,2 · parse 68,2/68,1 · qsort 69,1/68,4 · sieve
+7,22/7,17 ms — gürültü içinde; öteki 7 çekirdek ve `recursion/` 6 program ikili
+bayt bayt aynı. **wings değişmedi**: orada döngü önbelleği az; IR kutulu kodun
+kendisi (586 kutulu ikili işlem, 846 dizgi sabiti) ve çalışma hızından ödemeyen
+bir kaldıraç bulunamadı (aşağıda).
+
+**Denenip atılanlar:**
+- *Kutulu ikili işlemin yavaş yolunu (dizgi sınavı + `aot_string_concat_fast` /
+  `vm_binary_op`) modül-yerel noinline yardımcıya taşımak:* wings derlemesi
+  479 → 446 ms, wings_features 499 → 470. AMA tipsiz yavaş yol mikro kıyasında
+  (dizgi + dizgi, dizgi ==, float + int; 3M tur) komut **+%16** (değer ABI'si) /
+  **+%8,5** (işaretçi ABI'si), süre +%3: her dizgi birleştirmeye bir çağrı seviyesi
+  ekleniyor. Derleme süresi için çalışma hızından ödemek — gönderilmedi.
+- *İç içe float sürümünün (fvn) GENEL dış gövdesinde iç döngüleri sürümlememek*
+  (iv'nin soğuk kopya kuralı): nbody optimizasyon öncesi IR 15 794 → 14 386 ama
+  sonrası yalnız 16 965 → 16 722, derleme süresi ölçülebilir değişmedi; genel
+  gövde dış sınavın tutmadığı (ama iç sınavın tutabileceği) durumda koşuyor —
+  çalışma hızı riski kazançsız. Gönderilmedi.
+- Elek (`sieve`) bu deneylerde bir ikilide 7,37 → 7,85 ms gösterdi: iç döngü
+  KOMUT KOMUT aynı, adresi 64 baytlık çizgide 0x00 → 0x30; kaynağa 0–3 zararsız
+  önek satırı eklenince iki derleyici de 7,28–7,68 arasında karışık sıralandı —
+  hizalama (Tuzaklar 7i), kod değil.
+
+**Kapı** `tests/okuma_tazeleme.sh` (`build.sh suites`): IR'da tazeleme çağrısı
+46 → 8 (`TULPAR_OKUMA_TAZELE=1` eski sayıyı geri getiriyor); okuma yavaş yolu
+(çalışma zamanı dizgi indeksi, kutulu dizi, dizgi hedef) alınan önbellekli döngüde
+hızlı okuma/yazma doğru — varsayılan / tazelemeli / sürümsüz derleme aynı ve
+Python'la bağımsız hesaplanan değer; pozitif kontrol: aynı biçim YAZMA yavaş
+yoluyla (int depoya float → kutulama, `idata` serbest) ve
+`TULPAR_YAZMA_TAZELEME_SINAMA=atla` ile sonuç BOZULUYOR — test bayat önbelleği
+gerçekten yakalıyor. Eski derleyiciyle IR denetimi kırmızı.
+`tests/bolumlu_emit.sh`in nbody eşiği (en büyük bölümün payı) %60 → %75: modül
+küçülünce bölünemeyen `t_advance.f`in payı %52 → %71 oldu (bölüm sayısı yine 2).
+
+## Struct dizisi döngü sürümü `while` biçiminde — 59,5 → 18,9 ms (2026-10-06)
+
+#453'ün sürümü (`ps[i]` erişimleri döngü başında tek sınavla kanıtlı, hızlı
+gövdede tek GEP) yalnız `for (i = E; i < UB; i = i + K)` biçimini tanıyordu.
+Aynı oyun döngüsü `int i = 0; while (i < n) { ...ps[i]...; i += 1; }` yazılınca
+her erişim sınır sınavı + yavaş yol kopyası ödüyordu. Ölçüldü (Ryzen 7 9800X3D,
+`taskset -c 2,3`, en iyi 7; particles adımı fonksiyonda, 200 000 parçacık × 50
+adım): `for` 15,0 ms, aynı gövde `while` ile **59,5 ms** (1 536 M komut).
+
+**Kanıt** (`tulpar_sarr_while_plan`, `sv_plan_core` — `for` ile ortak): koşul
+`i < UB` / `i <= UB`, gövdenin SON deyimi `i = i + K` / `i += K` / `i++` (K > 0
+sabit), öncesinde `i` hiç bağlanmıyor, UB sabit / döngüde atanmayan ad /
+`len(X)`, gövde şekil-kararlı. Gövde iki kopyada da `while` olarak üretiliyor
+(`codegen_while_body`) — `continue` artımı atlıyor ve `i` değişmiyor: aralık
+kanıtı yine geçerli (i yalnız artıyor ya da duruyor, her erişim `i < UB` iken).
+Sayısal kısım `for` ile aynı: döngü başında `i` INT ve ≥ 0, UB' ≤ count(A).
+
+İlk sürümde (yalnız kanıtlı erişim) 59,5 → 50,5 ms: `for`un değişkeni init'in
+native yuvası, `while`ınki fonksiyonun KUTULU `int` yereli — `i += 1` ve
+`ps[i]`'nin indeksi her turda etiketli kutudan geçiyordu (int gölge sürümü
+burada açılmıyor: kesin-INT `int[]` okuması yok). Hızlı kopyada `i` artık native
+gölgede (etiketi döngü başında sınandı, tek bağlanması `i = i + K`, taşma yok:
+i < UB ≤ count ≤ INT32_MAX); döngü çıkışında kutulu yuvaya geri yazılıyor
+(`break` de çıkıştan geçer, `return` fonksiyondan çıkar; `try` içeren / içindeki
+döngüde gölge yok). Sonuç **59,5 → 18,9 ms**, 1 536 → 516 M komut — `for`
+biçimiyle AYNI komut sayısı (516,1 M); kalan 15,0 / 18,9 farkı aynı komut
+akışında döngü sayısı (75 / 95 M) — yerleşim/hizalama (Tuzaklar 7i), kod değil.
+
+Gerileme: `benchmarks/fair` 13 + `recursion/` 6: ikili bayt bayt aynı; motor
+betiklerinde bu biçim yok. Derleme süresi yalnız bu kalıpta: adım programı
+85 → 91 ms (gövde iki kopya — `for` sürümüyle aynı bedel). Üst düzeyde (`main`)
+yazılan `while` 46,6 → 44,5 ms: orada `int i` native global (gölge gereksiz,
+bellek trafiği global olmasından).
+
+**Kapılar:** `tests/struct_dizi_while.test.tpr` (8 test: `for` ikiziyle alanlar
+ELEMAN ELEMAN, adım 3 + `<=` + başlangıç > 0 + hiç koşmayan, break / return /
+continue sonrası `i`, parametre `i`, gövdede `i`nin dizgi/aritmetik kullanımı, iç
+içe) ve `tests/struct_dizi_surum.sh` "while" bölümü (karar iki yön — artım son
+deyim değil / ortada atama / sınır değişiyor / push / azalan: sürüm yok; sınır
+dışı hâlâ yakalanıyor (üst, `<=`, negatif başlangıç); IR'da `sv.ep` +
+`sver_golge_cikis`, `TULPAR_NO_SVER_WHILE=1` iki yönlü; sürümlü / sürümsüz /
+`for` biçimi aynı çıktı; anlam paketi açık ve kapalı geçiyor,
+`TULPAR_SVER_WHILE_SINAMA=golge` (geri yazma atlanıyor) 5 testi kırmızıya
+çeviriyor). Eski derleyiciyle kapının 10 denetimi kırmızı.
+
+## Sayı yuvaları — yerel `int`/`float` ham makine sayısı (2026-12-25)
+
+Fonksiyon içindeki `int`/`float` yereli 16 baytlık kutuda duruyordu; döngü
+sürümleri (fv/iav/iv/sv) yalnız tanıdıkları kalıpta bunu aşıyordu. Artık yuva
+baştan `i64`/`double`.
+
+**Kanıt** (`llvm_num_types.cpp`, yalnız AST): bir ad ancak ona yazılan HER ŞEY
+sayıysa aday. `int x = o["k"]`, kapanışın yakaladığı ad, for-in değişkeni ve
+catch adı kutulu kalır (null/dizgi taşıyabilsin). `float` yereline int yazmak
+SIToFP; int yereline float yazmak aralık denetimli kırpma.
+
+**Yerel giriş `t_<ad>.n` genişledi:** `float` parametre de ham `double` geçiyor
+ve gövdede yeniden atanan (hep sayı kalan) parametre artık engel değil. Döngüde
+kullanılan sayı parametresi varsa düğüm eşiği 100 → 400.
+
+Ölçüldü (Xeon 2,3 GHz 4 çekirdek, LLVM 18, bir önceki `main` ile yan yana, ms):
+
+| Test | önce | sonra | C (gcc -O2) |
+|---|--:|--:|--:|
+| matmul | 195 | 17,5 | 27 |
+| mandelbrot | 169 | 54 | 53 |
+| collatz | 616 | 135 | 200 |
+| nbody | 82,5 | 53 | 46 |
+| Newton karekökü | 195 | 33 | — |
+| qsort | 105 | 101 | 81 |
+| sieve | 43 | 30 | — |
+| `s[i]` gezme (1M) | 26 | 12 | — |
+
+intloop, structs, fib, arrayiter, hmap, words: değişmedi (±%5).
+
+Döngü sürümleri duruyor: native yerelin gölgeye ihtiyacı yok, o yüzden
+`[iver] ... 0 golge` artık normal. Gölge kodunu ölçen kapılar
+`TULPAR_NO_SAYI_YUVASI=1` ile koşuyor. Sürüm kararı "gölgelenecek yerel yok"
+diye düşmesin diye fonksiyon yereli ayrı sınıf (`TIV_NATIVE_YEREL`).
+
+**Kapılar:** `tests/native_sayilar.test.tpr`, `tests/yerel_giris.sh`,
+`tests/int_golge.sh`, `tests/struct_dizi_surum.sh`, `tests/float_ic_ice.sh`.

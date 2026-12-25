@@ -54,7 +54,11 @@ enum DataType {
 struct IntLiteral {
     long long value;
     SourceLocation loc;
-    
+    // K027: `Renk.MAVI` katlamasindan geldiyse enum'un adi (typeinfer nominal
+    // denetimi ve `match` tamligi icin); duz sayi literalinde bos. Kodgen
+    // gormez (enum hala int).
+    std::string enum_name;
+
     IntLiteral(long long v, SourceLocation l) : value(v), loc(l) {}
 };
 
@@ -165,6 +169,9 @@ struct FunctionCall {
     std::optional<std::vector<std::string>> argument_names;
     std::unique_ptr<ASTNode> receiver; // For method calls
     std::unique_ptr<ASTNode> callee;   // For calling arbitrary expressions (indirect calls)
+    // Acik jenerik tip argumanlari: `ilk<int>(xs)` (2026-11-26). Kodgen gormez
+    // (tip silme); typeinfer T'yi bunlarla on-baglar.
+    std::vector<DataType> type_args;
     SourceLocation loc;
     
     FunctionCall(const std::string& n,
@@ -186,7 +193,15 @@ struct Parameter {
     std::string name;
     DataType type;
     std::optional<std::string> custom_type;
-    
+    // `Dusman[] d` — dizi tipinin ELEMAN struct adi (P1.1). Yalniz dizi
+    // tipleri icin dolu; codegen tipli struct dizisi yerelini bundan tanir.
+    std::optional<std::string> elem_custom_type;
+    std::optional<std::string> enum_type;   // K027: `func f(Renk r)` (tip int kalir)
+    // JENERIK (2026-11-26): `func f<T>(T x, T[] xs)` — "T" ya da "T[]".
+    // Kodgen gormez (tip silinir: parametre tipsiz/`array`); typeinfer cagri
+    // yerinde T'yi baglar.
+    std::string generic;
+
     Parameter(const std::string& n, DataType t)
         : name(n), type(t) {}
 };
@@ -195,6 +210,10 @@ struct VariableDecl {
     std::string name;
     DataType data_type;
     std::optional<std::string> custom_type;
+    std::optional<std::string> elem_custom_type;  // `Dusman[] d` (P1.1)
+    std::optional<std::string> enum_type;         // K027: `Renk r` (tip int kalir)
+    // `Kutu<int> k` (jenerik struct ornegi): tip argumanlari, typeinfer icin.
+    std::vector<DataType> generic_args;
     std::unique_ptr<ASTNode> initializer;
     bool is_moved;
     // `const int x = 5;` — yeniden atama YASAK. Denetim ayristiricida
@@ -202,6 +221,10 @@ struct VariableDecl {
     // bugun codegen'i etkilemiyor; AST'de durmasinin sebebi LSP/fmt gibi
     // sonraki tuketicilerin bilgiyi KAYBETMEMESI.
     bool is_const;
+    // `@thread_local int x = 0;` (K040): her thread'in kendi kopyasi. Yalniz
+    // ust duzey global'de anlamli; baslatici ana thread'de kosar, diger
+    // thread'ler sifirdan baslar.
+    bool is_thread_local = false;
     SourceLocation loc;
     
     VariableDecl(const std::string& n, DataType dt,
@@ -275,9 +298,18 @@ struct FunctionDecl {
     std::vector<Parameter> parameters;
     DataType return_type;
     std::optional<std::string> return_custom_type;
+    std::optional<std::string> return_enum_type;   // K027: `func f(): Renk`
+    std::vector<std::string> type_params;          // `func f<T, U>` (jenerik)
+    std::string return_generic;                    // "T" / "T[]" / ""
     std::unique_ptr<ASTNode> body;
     std::optional<std::string> receiver_type; // For methods
     bool is_async = false;                     // `async func` — coroutine
+    // `@frame` (K038): govde bir arena kontrol noktasinda kosar — ayristirici
+    // arena_save/drop + try/catch olarak SEKER acar; bayrak LSP/typeinfer icin.
+    bool is_frame = false;
+    // `@no_alloc` (K041): govde (gecisli) yigin ayirmasi yapmamali —
+    // typeinfer statik olarak denetler.
+    bool no_alloc = false;
     SourceLocation loc;
 
     FunctionDecl(const std::string& n, std::vector<Parameter> params,
@@ -437,9 +469,38 @@ struct TypeDecl {
     std::vector<DataType> field_types;
     std::vector<std::optional<std::string>> field_custom_types;
     std::vector<std::unique_ptr<ASTNode>> field_defaults;
+    // K037/K035: alanin DEPOLAMA genisligi (bit). 0 = varsayilan (8 baytlik
+    // yuva: int/bool i64, float double). 32 = `f32` (field_types FLOAT) /
+    // `i32` (field_types INT) — 4 baytlik depolama; degerin dildeki tipi yine
+    // float/int (yuklemede genisler, yazmada daralir). Bos ya da kisa vektor =
+    // hepsi 0 (sentezlenen tuple struct'lari doldurmaz).
+    std::vector<unsigned char> field_bits;
+    // `@repr(C)` (K036): yerlesim C'ninki olmak ZORUNDA — butun alanlar
+    // skaler, `bool` 1 bayt (field_bits 8). Kodgen struct'i compact sayar.
+    bool repr_c = false;
+    // `struct Kutu<T> { T deger; }` (jenerik): tip parametreleri ve alan
+    // basina hangi parametreye bagli oldugu (-1 = somut tip).
+    std::vector<std::string> type_params;
+    std::vector<int> field_generic;
     SourceLocation loc;
-    
+
     TypeDecl(const std::string& n, SourceLocation l) : name(n), loc(l) {}
+};
+
+// `enum Ekran { MENU, OYUN = 5, AYAR }` — adlandirilmis tamsayi sabitleri
+// (P0.2, 2026-09-21). Uyeler bildirim sirasinda, degerleriyle. Ayristirici
+// her `Ekran.MENU` erisimini IntLiteral'e KATLAR ve `Ekran` tip adini
+// TYPE_INT'e cozer; yani bu dugum codegen/typeinfer icin bir sey ifade
+// etmez (AST_ENUM_DECL, no-op). Dugum yine de AST'de duruyor: LSP
+// (tamamlama/hover), `tulpar doc` ve bicimlendirici bilgiyi KAYBETMESIN.
+// Kapsam: yalniz ust duzey ve ayni dosya — import edilen modulun enum'u
+// ice aktaran dosyada gorunmez (v2: modul cozumlemesi ayristiriciya girer).
+struct EnumDecl {
+    std::string name;
+    std::vector<std::pair<std::string, long long>> members;
+    SourceLocation loc;
+
+    EnumDecl(const std::string& n, SourceLocation l) : name(n), loc(l) {}
 };
 
 // ============================================================================
@@ -481,7 +542,8 @@ struct ASTNode {
         ImportStatement,
         TypeDecl,
         LambdaExpr,
-        MatchExpr>;
+        MatchExpr,
+        EnumDecl>;
 
     Variant value;
 

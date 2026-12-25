@@ -213,6 +213,208 @@ func run_gather_reject() {
     assert_eq_str(got, "gboom");
 }
 
+// Parametre sayisi (2026-09-27). call_user_fn 16'dan sonrasini bilmiyordu:
+// stderr'e not basip VOID donuyordu, `await` 0 veriyordu, surec 0 ile
+// cikiyordu. 9-16 icin de depoda kalici test yoktu. Switch artik call() ile
+// ortak (src/vm/boxed_call.hpp, tavan 32); tavanin ustu cagri yerinde
+// FIRLATIR. Agirlikli toplam: kaymis/eksik bir isaretci sonucu degistirir,
+// bir await noktasi da coroutine'in gercekten askiya alinip dondugunu sinar.
+async func on_alti(int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8, int a9, int a10, int a11, str a12, float a13, int a14, int a15, int a16): int {
+    await sleep_async(1);
+    return a1 + a9*9 + a10*10 + len(a12) + toInt(a13) + a16*16;
+}
+async func yirmi(int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8, int a9, int a10, int a11, int a12, int a13, int a14, int a15, int a16, int a17, int a18, int a19, int a20): int {
+    await sleep_async(1);
+    return a1 + a17*17 + a20*20;
+}
+async func otuz_uc_async(int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8, int a9, int a10, int a11, int a12, int a13, int a14, int a15, int a16, int a17, int a18, int a19, int a20, int a21, int a22, int a23, int a24, int a25, int a26, int a27, int a28, int a29, int a30, int a31, int a32, int a33): int {
+    return a1 + a33;
+}
+func run_sixteen_params() {
+    // 1 + 81 + 100 + len("on iki")=6 + 13 + 256 = 457
+    assert_eq_int(await on_alti(1,2,3,4,5,6,7,8,9,10,11,"on iki",13.5,14,15,16), 457);
+}
+func run_twenty_params() {
+    // 1 + 289 + 400 = 690 (16'nin ustu: eskiden VOID -> 0)
+    assert_eq_int(await yirmi(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20), 690);
+}
+func _async_tavan_ustu() {
+    int r = await otuz_uc_async(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33);
+}
+func run_over_cap_throws() {
+    assert_throws("_async_tavan_ustu", "32");
+}
+
+// Thread basina zamanlayici (K265 (2), 2026-09-27). Zamanlayici durumu
+// (hazir kuyrugu, zamanlayicilar, zamanlayici baglami) surec-global'di: iki
+// thread ayni anda async kod kosturunca biri otekinin baglamina
+// swapcontext ile donuyordu — olculdu: 4 thread x 50 tur gather, uc kosumda
+// uc cokme ("stack smashing detected" / SIGSEGV). listen_pool iscisinde async
+// handler ayni durum. Beklenen: her tur 2*id + 6, 50 tur -> 100*id + 300;
+// id 0,10,20,30 -> 7200.
+async func _th_bekle(int ms, int v): int {
+    await sleep_async(ms);
+    return v;
+}
+async func _th_zincir(int x): int {
+    int a = await _th_bekle(1, x);
+    int b = await _th_bekle(2, a + 1);
+    return b;
+}
+func _th_isci(int id): int {
+    int t = 0;
+    int i = 0;
+    while (i < 50) {
+        var r = await gather(_th_zincir(id), _th_zincir(id + 1), _th_bekle(1, 3));
+        t = t + r[0] + r[1] + r[2];
+        i = i + 1;
+    }
+    return t;
+}
+func run_async_in_threads() {
+    array th = [];
+    int k = 0;
+    while (k < 4) {
+        push(th, thread_create(_th_isci, k * 10));
+        k = k + 1;
+    }
+    int top = 0;
+    k = 0;
+    while (k < 4) {
+        top = top + thread_join(th[k]);
+        k = k + 1;
+    }
+    assert_eq_int(top, 7200);
+}
+
+// --- Fonksiyon icinde tipli await (2026-11-30) ------------------------------
+// `: int` donuslu, int parametreli bir fonksiyon native (i64) ABI'ye dusuyordu;
+// native yol her yereli ciplak i64'te tuttugu icin `var p = double_it(x)`
+// promise'in etiketini kaybediyordu ve `int a = await p` promise'in ADRESINI
+// donduruyordu (gorev hazir kuyrukta kaliyordu). Ana thread ve thread_create
+// iscisi ayni. Bu fonksiyonlarin sekli native kapiyi gecmeli — subscript,
+// tek basina cagri, else ekleme; yoksa test kutulu yolu olcer.
+func _ta_int(int x): int {
+    var p = double_it(x);
+    int a = await p;
+    return a;
+}
+func _ta_var(int x): int {
+    var p = double_it(x);
+    var a = await p;
+    return a;
+}
+func _ta_dogrudan(int x): int {
+    int a = await double_it(x);
+    return a + 1;
+}
+func _ta_donus(int x): int {
+    return await double_it(x);
+}
+async func _ta_selam(str ad) {
+    return "merhaba " + ad;
+}
+func _ta_str(int x): str {
+    var p = _ta_selam("dunya");
+    str s = await p;
+    return s;
+}
+async func _ta_paket(int x) {
+    return {"v": x, "w": x + 1};
+}
+func _ta_json(int x): int {
+    var p = _ta_paket(x);
+    json j = await p;
+    return j["v"] + j["w"];
+}
+func run_typed_await_in_function() {
+    assert_eq_int(_ta_int(3), 6);
+    assert_eq_int(_ta_var(4), 8);
+    assert_eq_int(_ta_dogrudan(5), 11);
+    assert_eq_int(_ta_donus(6), 12);
+    assert_eq_str(_ta_str(0), "merhaba dunya");
+    assert_eq_int(_ta_json(7), 15);
+}
+func run_typed_await_in_thread() {
+    var t1 = thread_create(_ta_int, 21);
+    var t2 = thread_create(_ta_donus, 50);
+    assert_eq_int(thread_join(t1), 42);
+    assert_eq_int(thread_join(t2), 100);
+}
+
+// --- Zaman asimi + iptal (K112, plan 06 PR6, 2026-09-28) -------------------
+// Hata degerleri yerelden bagimsiz, iki dilli sabit metin: "zaman asimi /
+// timeout", "iptal edildi / cancelled".
+int g_iptal_adim = 0;
+async func _ip_uzun(): int {
+    int i = 0;
+    while (i < 200) {
+        await sleep_async(5);
+        g_iptal_adim = g_iptal_adim + 1;
+        i = i + 1;
+    }
+    return 99;
+}
+async func _ip_yakalayan(): str {
+    try {
+        await sleep_async(5000);
+        return "bitti";
+    } catch (e) {
+        return "yakaladi: " + toString(e);
+    }
+}
+func run_timeout_fast_path() {
+    // Zamaninda biten is: sonucu gelir; 60 sn'lik zamanlayici programi
+    // BEKLETMEZ (bag erken bitince zamanlayici kaldiriliyor).
+    int a = await with_timeout(after(5, 7), 60000);
+    assert_eq_int(a, 7);
+    assert_eq_int(await with_timeout(42, 10), 42); // promise olmayan: aynen
+}
+func run_timeout_fires_and_cancels() {
+    g_iptal_adim = 0;
+    str m = "YOK";
+    float t0 = clock_ms();
+    try {
+        int b = await with_timeout(_ip_uzun(), 30);
+        m = "ULASILMAMALI " + toString(b);
+    } catch (e) {
+        m = toString(e);
+    }
+    assert_contains(m, "timeout");
+    assert(clock_ms() - t0 < 1000.0, "zaman asimi 30 ms'de dusmeli, 1 sn'den once");
+    // Sarilan is IPTAL edildi: adim sayaci artik artmiyor.
+    int o_an = g_iptal_adim;
+    await sleep_async(50);
+    assert_eq_int(g_iptal_adim, o_an);
+    assert(o_an < 200, "is bitmeden kesilmeli");
+}
+func run_cancel_is_catchable() {
+    var p = _ip_yakalayan();
+    await sleep_async(5);
+    assert_eq_bool(cancel(p), true);
+    assert_eq_str(await p, "yakaladi: iptal edildi / cancelled");
+    assert_eq_bool(cancel(p), false); // bitmis gorev
+}
+func run_cancel_before_start() {
+    var q = after(5, 1);
+    assert_eq_bool(cancel(q), true);
+    str m = "YOK";
+    try { int r = await q; m = "ULASILMAMALI"; } catch (e) { m = toString(e); }
+    assert_contains(m, "cancelled");
+}
+func run_cancel_gather_cancels_children() {
+    g_iptal_adim = 0;
+    var g = gather(_ip_uzun(), _ip_uzun());
+    await sleep_async(12);
+    cancel(g);
+    str m = "YOK";
+    try { var r = await g; m = "ULASILMAMALI"; } catch (e) { m = toString(e); }
+    assert_contains(m, "cancelled");
+    int o_an = g_iptal_adim;
+    await sleep_async(40);
+    assert_eq_int(g_iptal_adim, o_an); // iki cocuk da durdu
+}
+
 print("=== async/await tests ===");
 test("basic spawn + await", "run_basic");
 test("await non-promise identity", "run_identity");
@@ -226,4 +428,15 @@ test("reject re-raises on await", "run_reject_caught");
 test("reject propagates through coroutine", "run_reject_propagates");
 test("coroutine catches own throw", "run_reject_self_heal");
 test("gather child rejection re-raises", "run_gather_reject");
+test("async in 4 threads concurrently (per-thread scheduler)", "run_async_in_threads");
+test("with_timeout: fast path + non-promise", "run_timeout_fast_path");
+test("with_timeout: fires, rejects, cancels inner work", "run_timeout_fires_and_cancels");
+test("cancel: catchable at await point, one-shot", "run_cancel_is_catchable");
+test("cancel: before start rejects, body never runs", "run_cancel_before_start");
+test("cancel: gather cancels its children", "run_cancel_gather_cancels_children");
+test("typed await inside a native-shaped function", "run_typed_await_in_function");
+test("typed await inside a thread_create worker", "run_typed_await_in_thread");
+test("16-param async fn", "run_sixteen_params");
+test("20-param async fn (was VOID past 16)", "run_twenty_params");
+test("33-param async fn throws at call site", "run_over_cap_throws");
 test_summary();

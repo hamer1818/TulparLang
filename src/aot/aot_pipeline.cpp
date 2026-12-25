@@ -1,11 +1,16 @@
 #include "aot_pipeline.hpp"
 #include "../lexer/lexer.hpp"
 #include "../parser/parser.hpp"
+#include "../common/version.hpp"
 #include "../common/localization.hpp"
+#include "../common/import_resolve.hpp"
 #include "../common/platform.h"
 #include "../pkg/manifest.hpp"  // [android] bölümü: paket adi/ikon/yon/surum
 #include "../lsp/document_index.hpp"
+#include "../ext/extensions.hpp"   // yerel eklentiler (K303): link bayraklari
+#include "aot_cache.hpp"           // derleme onbellegi (calistirma yolu)
 #include "llvm_backend.hpp"
+#include "win_ascii_yol.hpp"       // Windows: ld'ye ASCII yol
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,19 +20,39 @@
 #ifndef S_ISDIR  // MSVC S_ISDIR makrosunu tanımlamaz
 #define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)
 #endif
-#if !PLATFORM_WINDOWS
-#include <csignal>   // SIGINT
+// `<vector>` STANDART C++: platform ayrimi ISTEMEZ. Windows'ta yalniz baska
+// bir basligin dolayli olarak cekmesiyle derleniyordu — kirilgan ve yanlis
+// yerdeydi.
 #include <vector>
-#include <sys/wait.h> // WIFSIGNALED / WTERMSIG on system() status
-#include <dirent.h>  // find_android_ndk: NDK klasör taraması
-#include <unistd.h>  // find_android_ndk: access() ile llvm-ar denetimi
+// dirent/unistd: newest_subdir + warn_if_prebuilt_archive_stale (dizin
+// taramasi) ve ndk_usable (access(X_OK)) bunlari KOSULSUZ kullaniyor, yani
+// Windows'ta da derlenmeleri gerekiyor. MinGW-w64 ikisini de saglar; MSVC
+// saglamaz (bu depoda MSVC derlemesi zaten yok, bkz. CLAUDE.md).
+//
+// NEDEN BOZULDU: bu iki fonksiyon, `build-windows` CI isi 3.13.0'da
+// silindikten SONRA eklendi. Derleme sistemi Windows'u desteklemeyi
+// surdurdugu halde hicbir sey Windows'ta derlemeyi DENEMEDIGI icin kirik
+// aylarca gorunmedi — is 2026-09-21'de geri gelince ilk kosumda cikti.
+#if !PLATFORM_WINDOWS || defined(__MINGW32__)
+#include <dirent.h>
+#include <unistd.h>
 #endif
+#if PLATFORM_WINDOWS
+#include <process.h>  // _getpid (tulpar_run_tmp.<pid>)
+#endif
+#if !PLATFORM_WINDOWS
+#include <csignal>    // SIGINT
+#include <sys/wait.h> // WIFSIGNALED / WTERMSIG — POSIX; MinGW'de YOK
+#endif
+#include <cctype>   // tolower (windows_bash_bul)
 #include <chrono>
+#include <filesystem>
 #include <string>
 
 #include <llvm-c/Core.h>
 #include <llvm-c/Target.h>
 #include <llvm-c/TargetMachine.h>
+#include <llvm-c/Transforms/PassBuilder.h>
 
 #if PLATFORM_MACOS
   #include <mach-o/dyld.h>
@@ -99,7 +124,14 @@ struct AOTPhaseTimer {
 // runner started actually invoking `tulpar --aot`. The flag is gated on
 // `TULPAR_HAS_TLS` so a TLS-disabled build (no OpenSSL on the host) still
 // produces a working linker line.
-#if defined(TULPAR_HAS_TLS)
+//
+// `TULPAR_TLS_IN_RUNTIME` (macOS, CMake): OpenSSL'in statik arsivleri
+// libtulpar_runtime.a'nin ICINE katilmis — `-lssl -lcrypto` ve OpenSSL -L'leri
+// link satirina GIRMEZ. Girerse ld64 Homebrew dizinindeki .dylib'i secer ve
+// uretilen ikili /opt/homebrew/opt/openssl@3/lib/libssl.3.dylib'e baglanir
+// (olculdu 2026-10-05, macOS CI); openssl@3 olmayan Mac'te ise link duser.
+// Kapi: tests/kullanici_ikili_bag.sh (Linux + macOS CI).
+#if defined(TULPAR_HAS_TLS) && !defined(TULPAR_TLS_IN_RUNTIME)
   #if PLATFORM_WINDOWS
     // MSYS2's static libcrypto.a pulls in CertFindCertificateInStore,
     // CertCloseStore, CertOpenSystemStoreW (winstore_store provider) +
@@ -108,7 +140,10 @@ struct AOTPhaseTimer {
     // a parade of `undefined reference to __imp_CertFindCertificateInStore`.
     // ws2_32 is already in the Windows base flags below, so we don't
     // duplicate it here.
-    #define AOT_TLS_LINK_FLAGS " -lssl -lcrypto -lcrypt32"
+    // -lbcrypt (2026-11-22, UCRT64 gocu): UCRT64'un statik libcrypto.a'si rastgele sayi icin BCryptGenRandom kullaniyor
+    // (libdefault-lib-rand_win.obj); MINGW64 derlemesi kullanmiyordu. CI'da olculdu: 37_async_http / api_wings_tls
+    // `undefined reference to BCryptGenRandom` ile dustu. bcrypt.dll Windows'un kendi DLL'i (Vista+).
+    #define AOT_TLS_LINK_FLAGS " -lssl -lcrypto -lcrypt32 -lbcrypt"
   #else
     #define AOT_TLS_LINK_FLAGS " -lssl -lcrypto"
   #endif
@@ -139,17 +174,26 @@ struct AOTPhaseTimer {
   // order had ws2_32 before libssl and produced a wall of
   // `undefined reference to __imp_WSAGetLastError` once OpenSSL was
   // available at build time on Windows.
-  // YIGIN BOYU 8 MB (-Wl,--stack): Windows PE varsayilani 1 MB, Linux'un
-  // varsayilani 8 MB. Fark kullanicinin programinda GORUNUR: Linux'ta gecen
-  // derin ozyineleme Windows'ta yigini tasirip sureci OLDURUYOR — olculdu
-  // (2026-09-18, tests/self_recursion.test.tpr "derin ozyineleme cokmuyor",
-  // 100 000 seviye: Linux OK, Windows olum). Ayni sayiyi vererek dilin
-  // davranisini platformdan bagimsiz tutuyoruz.
+  // YIGIN BOYU ACIKCA VERILIYOR (8 MB). Windows'ta bir PE'nin varsayilan
+  // yigin AYRIMI 1 MB; Linux'ta kabuk sinirinin varsayilani 8 MB. Fark
+  // dilin kendi ozyineleme kapasitesine dogrudan yansiyor: 100 000
+  // seviyelik `derin()` ozyinelemesi (tests/self_recursion.test.tpr) Linux
+  // ve macOS'ta geciyor, Windows'ta YIGIN TASMASIYLA cokuyordu — ayni
+  // kaynak, ayni derleyici, yalniz farkli bir varsayilan. OLCULDU
+  // 2026-09-21, Windows CI ilk kez suitleri kosunca. 8 MB'a cikarmak iki
+  // platformu ayni davranisa getiriyor; bedeli yalniz ADRES ALANI ayrimi
+  // (taahhut degil), yani gercek bellek kullanimi degismiyor.
   #define AOT_LINK_LIB_FLAGS \
-      "-Wl,--export-all-symbols -Wl,--stack,8388608 " \
-      "-static -static-libgcc -static-libstdc++ " \
-      "-ltulpar_runtime" AOT_TLS_LINK_FLAGS \
-      " -lws2_32 -lwsock32"
+      "-Wl,--export-all-symbols " \
+      "-Wl,--stack,8388608 " \
+      "-static -static-libgcc -static-libstdc++"
+  // Kitapliklar kullanici bayraklarindan (TULPAR_AOT_LINK_FLAGS) SONRA:
+  // libtulpar_runtime.a varsayilan bir UTF-8 manifesti tasir; programin kendi
+  // manifesti ondan sonra gelirse GNU ld COKUYOR (binutils 2.41, SIGSEGV —
+  // Tuzaklar 7af), once gelirse kullanicininki kazanir. Secenekler onde
+  // kaliyor ki kullanici `-Wl,--stack` gibi birini yine ezebilsin.
+  #define AOT_LINK_SON_KITAPLIKLAR \
+      " -ltulpar_runtime" AOT_TLS_LINK_FLAGS " -lws2_32 -lwsock32"
   #define AOT_LINK_PIE_FLAG ""
   #define AOT_EXE_SUFFIX ".exe"
   #define AOT_TMP_RUN_BASE ".tulpar_run"
@@ -203,8 +247,35 @@ struct AOTPhaseTimer {
   #define AOT_LINK_PIE_FLAG "-no-pie"
   #define AOT_EXE_SUFFIX ""
   #define AOT_TMP_RUN_BASE "/tmp/.tulpar_run"
+#elif PLATFORM_MACOS
+  // macOS (ld64): Linux'taki `--exclude-libs,ALL` + `--gc-sections` ciftinin
+  // karsiligi `-hidden-ltulpar_runtime` + `-dead_strip`.
+  //
+  // `-rdynamic` ld64'te `-export_dynamic` demek ve calistirilabilirde HER
+  // global sembolu dead-strip KOKU yapiyor; bu yuzden tek basina
+  // `-dead_strip` hicbir sey atmiyordu (olculdu: TLS programi 5 585 296 ->
+  // 5 585 040 bayt). Runtime arsivi `-hidden-l` ile baglaninca onun (ve
+  // icine katilan OpenSSL'in, TULPAR_TLS_IN_RUNTIME) sembolleri gizli olur,
+  // kok sayilmaz ve kullanilmayanlar atilir. Kullanici nesnesinin sembolleri
+  // (`t_<ad>`) disa acik kalir: `call()` onlari dlsym'liyor ve runtime'in
+  // kendisini hic dlsym'lemiyor — Linux da runtime sembollerini gizliyor.
+  //
+  // Olculdu (2026-10-05, macOS CI arm64, PR #465, tools/tls_boyut_olc.sh):
+  // TLS programi 5 585 296 -> 4 451 776 bayt (-%20), sade `print` programi
+  // 390 168 -> 50 616 bayt (-%87); ikisi de calisiyor. Yalniz gizleme
+  // (dead_strip'siz) 5 362 048; yalniz dead_strip 5 585 040. Yayin CI'inda
+  // OpenSSL ayrica kucuk derleniyor (tools/openssl_kucuk_derle.sh): ikisi
+  // birlikte TLS programi 3 190 480 bayt (-%43).
+  // `-Wl,-x` (yerel semboller) 3 886 200'e indiriyordu ama cokme raporunda
+  // runtime fonksiyon adlarini siliyor — Linux da sembol silmiyor, eklenmedi.
+  #define AOT_LINK_LIB_FLAGS \
+      "-rdynamic -Wl,-dead_strip " \
+      "-Wl,-hidden-ltulpar_runtime -lm -lpthread -ldl" AOT_TLS_LINK_FLAGS
+  #define AOT_LINK_PIE_FLAG "-no-pie"
+  #define AOT_EXE_SUFFIX ""
+  #define AOT_TMP_RUN_BASE "/tmp/.tulpar_run"
 #else
-  // macOS (ld64) ve diger Unix'ler: GNU'ya ozgu bayraklarin HICBIRI yok.
+  // Diger Unix'ler: GNU'ya ozgu bayraklarin HICBIRI yok.
   // Bu, Linux'un acilis optimizasyonlarindan once de calisan baglanti
   // satirinin ta kendisi; kasitli olarak muhafazakar tutuluyor. macOS'a
   // ayni kazanci getirmek isteyen once ld64 karsiligini (`-dead_strip`,
@@ -288,9 +359,6 @@ static std::string build_link_search_dirs() {
   auto add_dev = [&](const char *rel) {
     dev_dirs.push_back(std::string("./") + rel);
     if (!exe_dir.empty()) dev_dirs.push_back(exe_dir + "/" + rel);
-    // engine/ arsivleri (libengine_*.a) build-<platform>/engine altinda (add_subdirectory).
-    dev_dirs.push_back(std::string("./") + rel + "/engine");
-    if (!exe_dir.empty()) dev_dirs.push_back(exe_dir + "/" + rel + "/engine");
   };
 #if PLATFORM_WINDOWS
   add_dev("build-windows");
@@ -322,10 +390,6 @@ static std::string build_link_search_dirs() {
   if (!exe_dir.empty()) {
     add(exe_dir);          // installer drops libtulpar_runtime.a here
     add(exe_dir + "/lib"); // package-manager-style /lib subdir variant
-    // engine/ arsivleri (libengine_*.a): exe build-<platform>/ icindeyse motor
-    // alt dizininde (add_subdirectory(engine)); kurulumda lib/engine altinda.
-    add(exe_dir + "/engine");
-    add(exe_dir + "/lib/engine");
   }
   if (!dev_first) {
     for (const auto &d : dev_dirs) add(d);
@@ -356,6 +420,12 @@ static std::string build_link_search_dirs() {
   //      Aynı makinede derlenip kullanılan tulpar için kesin cevap.
   //   2. Dağıtılan ikili BAŞKA bir makinede koşuyor olabilir, o yüzden
   //      standart konumlar da deneniyor.
+  //
+  // TULPAR_TLS_IN_RUNTIME (macOS): OpenSSL runtime arsivinin icinde, link
+  // satirinda -lssl yok — bu -L'ler de yok. Eklenirse ld64 o dizindeki
+  // libssl.3.dylib'i gorur ve `-lssl` olmasa bile baska bir sey degismez,
+  // ama Homebrew yoluna isaret eden bir -L'nin satirda isi yok.
+#if !defined(TULPAR_TLS_IN_RUNTIME)
   {
     auto add_if_dir = [&](const std::string &d) {
       if (d.empty()) return;
@@ -375,8 +445,220 @@ static std::string build_link_search_dirs() {
       add_if_dir(env);
     }
   }
+#endif
 
   return out;
+}
+
+#ifndef AOT_LINK_SON_KITAPLIKLAR
+#define AOT_LINK_SON_KITAPLIKLAR ""  // yalniz Windows'ta ayri
+#endif
+
+// Link driver for native targets. `clang++` by default; `TULPAR_CC`
+// overrides it (e.g. `g++`, a versioned `clang++-18`, a cross or wrapper
+// driver like `ccache clang++`). Until 2026-09-27 the name was hard-coded in
+// all three link commands, so a machine whose clang is only reachable under
+// another name (MSYS2 without the clang package, distros shipping
+// `clang++-NN` only) could not build a single program. Web (em++) and
+// Android (NDK clang++) keep their own drivers. Gate: tests/aot_smoke.sh
+// (a bogus TULPAR_CC must make the link fail — proves the variable is read).
+//
+// macOS: varsayilan `/usr/bin/clang++` (Apple'in, Xcode CLT), PATH'teki
+// `clang++` DEGIL. `brew link llvm@18` (ya da `brew install llvm` + PATH)
+// olan makinede PATH'teki clang++ Homebrew'unki ve urettigi her ikili
+// /opt/homebrew/opt/llvm@18/lib/libunwind.1.dylib'e baglaniyordu — Homebrew
+// LLVM'i olmayan Mac'te acilmayan program (olculdu 2026-10-05, macOS CI,
+// tests/kullanici_ikili_bag.sh). Apple surucusu SDK'nin kendi libc++/libunwind'ini
+// (libSystem) kullaniyor. Homebrew clang'i isteyen TULPAR_CC ile secer.
+//
+// LINUX: `ld.lld` VARSA ONUNLA BAGLA (2026-10-06). Her programin odedigi
+// sabit link bedeli ld.bfd'de ~42 ms, lld'de ~15 ms (hello world; Ryzen 7
+// 9800X3D, en iyi 5) — hello'nun derlemesinin cogu. Uretilen makine kodu
+// AYNI: kullanici fonksiyonlarinin komut akisi bayt bayt, runtime'da 2070
+// fonksiyonun 29'u (libstdc++ ic, soguk yol) — fark adres yuklemesinin
+// gevsetme bicimi (`mov r, imm32` / `lea r, [rip+d]`) ve dolgu (nop/int3).
+// Yerlesim farkli; bunun calisma hizina etkisi olculdu: callfn (dolayli
+// cagri, yerlesime en duyarli cekirdek) kaynagi 8 farkli kaydirmayla iki
+// bagliyicida da AYNI duzeylerde geziyor ({64-66, 75-81, 87-105, 120} ms;
+// hangisine dusecegi yerlesime bagli, bagliyiciya degil — Tuzaklar 7i).
+// Performance.md "Link tabani". `-z keep-text-section-prefix`: bfd gibi
+// `.text.hot`/`.text.unlikely`'yi grupla.
+// TULPAR_LD=bfd kapatir (eski yol), =lld / =mold zorlar (yoksa link duser —
+// sessiz geri donus yok); TULPAR_CC verilmisse ona dokunulmaz.
+// macOS (ld64) ve Windows (MinGW ld) DEGISMEDI: orada olculmedi.
+#if PLATFORM_LINUX
+static bool aot_path_has(const char *exe) {
+  const char *path = getenv("PATH");
+  if (!path || !*path) return false;
+  std::string p(path);
+  size_t s = 0;
+  while (s <= p.size()) {
+    size_t e = p.find(':', s);
+    if (e == std::string::npos) e = p.size();
+    std::string d = p.substr(s, e - s);
+    if (!d.empty() && access((d + "/" + exe).c_str(), X_OK) == 0) return true;
+    s = e + 1;
+  }
+  return false;
+}
+#endif
+
+static const char *aot_link_driver() {
+  const char *cc = getenv("TULPAR_CC");
+  if (cc && *cc) return cc;
+#if PLATFORM_MACOS
+  if (access("/usr/bin/clang++", X_OK) == 0) return "/usr/bin/clang++";
+#endif
+#if PLATFORM_LINUX
+  static std::string drv;
+  if (drv.empty()) {
+    drv = "clang++";
+    const char *ld = getenv("TULPAR_LD");
+    const std::string want = (ld && *ld) ? ld : "";
+    if (want == "lld" || (want.empty() && aot_path_has("ld.lld")))
+      drv += " -fuse-ld=lld -Wl,-z,keep-text-section-prefix";
+    else if (want == "mold")
+      drv += " -fuse-ld=mold -Wl,-z,keep-text-section-prefix";
+    else if (!want.empty() && want != "bfd")
+      drv += " -fuse-ld=" + want;  // bilinmeyen ad: surucu karar verir (duserse gorunur)
+  }
+  return drv.c_str();
+#else
+  return "clang++";
+#endif
+}
+
+// Link komutunu kosturur. Windows'ta ASCII disi yollar once cevrilir (win_ascii_yol.hpp).
+static int aot_link_kostur(const char *cmd) {
+#if PLATFORM_WINDOWS
+  tulpar::aot::WinAsciiYol y(cmd);
+  const int rc = y.bitir(system(y.komut()));
+  if (rc != 0 && y.basarisiz())
+    fprintf(stderr, "%s\n",
+            tulpar::i18n::tr_en(
+                "[AOT] Yol ASCII disi karakter iceriyor ve baglayici icin gecici baglanti acilamadi (ag dizini ya da "
+                "%ProgramData% yazilamiyor). Projeyi C:\\Tulpar gibi bir dizine tasiyin.",
+                "[AOT] The path has non-ASCII characters and no temporary link could be made for the linker (network "
+                "directory, or %ProgramData% is not writable). Move the project to a directory such as C:\\Tulpar."));
+  return rc;
+#else
+  return system(cmd);
+#endif
+}
+
+// WINDOWS CRT DENETIMI (2026-11-22, UCRT64 gocu): MSYS2 MINGW64 ortamini kaldiriyor (msys2.org/news 2026-10-24); tulpar.exe ve
+// yaninda gelen libtulpar_runtime.a UCRT64'te derleniyor. Kullanicinin PATH'teki clang++'i MINGW64'unkiyse (msvcrt) iki C calisma
+// zamani AYNI programa karisir — link bazen GECER ve program FILE*/errno/locale sinirinda bozulur. Bu yuzden link oncesi bir kez
+// surucunun CRT'si sorulur (`-dM -E -include _mingw.h`: UCRT basliklari `_UCRT` tanimlar) ve tulpar'in KENDI derlendigi CRT ile
+// karsilastirilir (runtime arsivi ayni arac zinciriyle derleniyor). Uyusmazsa net hata. Surucu sorgulanamazsa (bilinmeyen surucu,
+// cikti yok) ENGELLENMEZ: yanlis alarm, link hatasindan kotu. TULPAR_CRT_DENETIMI=0 kapatir.
+#if PLATFORM_WINDOWS && defined(__MINGW32__)
+static bool aot_windows_crt_uyumlu(const char *driver) {
+  static int sonuc = -1;   // -1 bilinmiyor, 0 uyusmaz, 1 uyumlu
+  if (sonuc >= 0) return sonuc == 1;
+  sonuc = 1;
+  const char *kapali = getenv("TULPAR_CRT_DENETIMI");
+  if (kapali && kapali[0] == '0') return true;
+#if defined(_UCRT)
+  const bool ben_ucrt = true;
+#else
+  const bool ben_ucrt = false;
+#endif
+  std::string cmd = std::string(driver) + " -dM -E -x c -include _mingw.h NUL 2>NUL";
+  FILE *p = popen(cmd.c_str(), "r");
+  if (!p) return true;
+  char satir[512];
+  bool gordu = false, ucrt = false;
+  while (fgets(satir, sizeof satir, p)) {
+    gordu = true;
+    if (!strncmp(satir, "#define _UCRT", 13) && (satir[13] == ' ' || satir[13] == '\n' || satir[13] == '\r' || satir[13] == 0)) ucrt = true;
+  }
+  pclose(p);
+  if (!gordu) return true;
+  if (ucrt == ben_ucrt) return true;
+  sonuc = 0;
+  fprintf(stderr, "%s\n",
+          ben_ucrt ? tulpar::i18n::tr_en(
+                         "[AOT] Hata: PATH'teki clang++ MSYS2 MINGW64'un (msvcrt), tulpar ise UCRT64 ile derlenmis. Iki C calisma zamani "
+                         "ayni programa karisir. MSYS2 UCRT64 kabugunda: pacman -S mingw-w64-ucrt-x86_64-clang ve ucrt64\\bin'i PATH'e "
+                         "mingw64\\bin'den ONCE koyun (ya da TULPAR_CC ile UCRT64 clang++'i secin).",
+                         "[AOT] Error: the clang++ on PATH is MSYS2 MINGW64's (msvcrt) but tulpar was built with UCRT64. Two C "
+                         "runtimes would mix in one program. In an MSYS2 UCRT64 shell: pacman -S mingw-w64-ucrt-x86_64-clang and put "
+                         "ucrt64\\bin on PATH BEFORE mingw64\\bin (or pick the UCRT64 clang++ with TULPAR_CC).")
+                   : tulpar::i18n::tr_en(
+                         "[AOT] Hata: PATH'teki clang++ UCRT64'un, tulpar ise MINGW64 (msvcrt) ile derlenmis. Iki C calisma zamani "
+                         "ayni programa karisir; tulpar'i guncelleyin (tulpar update) ya da TULPAR_CC ile MINGW64 clang++'i secin.",
+                         "[AOT] Error: the clang++ on PATH is UCRT64's but tulpar was built with MINGW64 (msvcrt). Two C runtimes "
+                         "would mix in one program; update tulpar (tulpar update) or pick the MINGW64 clang++ with TULPAR_CC."));
+  return false;
+}
+#endif
+
+// Onbellek anahtari bu ikisinden turetiliyor (aot_cache.cpp): link satiri
+// degisirse anahtar da AYNI kaynaktan degisir.
+const char *aot_cache_link_driver(void) { return aot_link_driver(); }
+std::string aot_cache_link_search_dirs(void) { return build_link_search_dirs(); }
+
+// --- AddressSanitizer (K166) --------------------------------------------------
+// `TULPAR_AOT_LINK_FLAGS=-fsanitize=address` yalnız ASan RUNTIME'ını
+// bağlıyordu; üretilen IR enstrümante edilmediği için Tulpar kodunun kendi
+// yığın/yığıt erişimleri hiç denetlenmiyordu (Tuzaklar 6o sınıfı: yığından
+// taşan okuma çıktı testiyle yakalanmıyor). `--sanitize=address` IR'ı da
+// enstrümante ediyor. Runtime arşivi (libtulpar_runtime.a) enstrümante
+// DEĞİL — onun için tests/run_asan.sh var; ama malloc/free ASan'ın
+// araya girmesinden geçtiği için çift/geçersiz free orada da yakalanır.
+static int g_sanitize_address = 0;
+
+void aot_set_sanitize_address(int enable) { g_sanitize_address = enable; }
+
+// Optimizasyondan SONRA koşar (clang'ın sırası: asan optimize edilmiş IR'ı
+// enstrümante eder; önce koşarsa optimizasyon denetimleri kısmen siler).
+static bool aot_apply_address_sanitizer(LLVMBackend *backend) {
+  LLVMModuleRef m = backend->module;
+  unsigned kind = LLVMGetEnumAttributeKindForName("sanitize_address", 16);
+  LLVMContextRef ctx = LLVMGetModuleContext(m);
+  int n = 0;
+  for (LLVMValueRef f = LLVMGetFirstFunction(m); f; f = LLVMGetNextFunction(f)) {
+    if (LLVMIsDeclaration(f)) continue;
+    LLVMAddAttributeAtIndex(f, LLVMAttributeFunctionIndex,
+                            LLVMCreateEnumAttribute(ctx, kind, 0));
+    n++;
+  }
+  // Varsayılan ASan seçenekleri: SIZINTI DENETİMİ KAPALI. Tulpar'ın bellek
+  // modeli arena + ölümsüz kalıcılar; süreç sonunda serbest bırakılmayan her
+  // şey LeakSanitizer'a "sızıntı" görünüyor ve boş bir program bile çıkış 1
+  // veriyordu (ölçüldü 2026-09-27: 5 ayırma, 440 bayt). `ASAN_OPTIONS`
+  // ortam değişkeni bunu ezer (`detect_leaks=1`). Enstrümantasyondan ÖNCE
+  // eklenir; kendisi `sanitize_address` taşımaz (declaration değil ama
+  // yalnız sabit döndürüyor).
+  {
+    LLVMTypeRef ptr_t = LLVMPointerTypeInContext(ctx, 0);
+    const char opts_txt[] = "detect_leaks=0";
+    LLVMValueRef str = LLVMConstStringInContext(ctx, opts_txt,
+                                                (unsigned)sizeof(opts_txt) - 1, 0);
+    LLVMValueRef g = LLVMAddGlobal(m, LLVMTypeOf(str), "tulpar.asan.opts");
+    LLVMSetInitializer(g, str);
+    LLVMSetGlobalConstant(g, 1);
+    LLVMSetLinkage(g, LLVMPrivateLinkage);
+    LLVMTypeRef fty = LLVMFunctionType(ptr_t, nullptr, 0, 0);
+    LLVMValueRef fn = LLVMAddFunction(m, "__asan_default_options", fty);
+    LLVMBasicBlockRef bb = LLVMAppendBasicBlockInContext(ctx, fn, "entry");
+    LLVMBuilderRef b = LLVMCreateBuilderInContext(ctx);
+    LLVMPositionBuilderAtEnd(b, bb);
+    LLVMBuildRet(b, g);
+    LLVMDisposeBuilder(b);
+  }
+  LLVMPassBuilderOptionsRef opts = LLVMCreatePassBuilderOptions();
+  LLVMErrorRef err = LLVMRunPasses(m, "asan", nullptr, opts);
+  LLVMDisposePassBuilderOptions(opts);
+  if (err) {
+    char *msg = LLVMGetErrorMessage(err);
+    fprintf(stderr, "[AOT] Hata: AddressSanitizer gecisi basarisiz: %s\n", msg);
+    LLVMDisposeErrorMessage(msg);
+    return false;
+  }
+  AOT_PROGRESS("[AOT] AddressSanitizer: %d fonksiyon enstrumante edildi\n", n);
+  return true;
 }
 
 // Optional extra flags spliced into the final clang++ AOT link command. Set
@@ -389,90 +671,11 @@ static std::string aot_extra_link_flags() {
   return std::string(" ") + e;
 }
 
-// Kabuk icin guvenli tirnaklama. Link ve calistirma komutlari `system()` ile
-// kosuyor; yolda BOSLUK varsa komut iki argumana bolunuyordu. Olculdu
-// 2026-09-18 (`tulpar --aot "bos luk.tpr"`): Linux'ta
-// "input file 'bos' is the same as output file", Windows'ta
-// "cannot find luk.exe" — yani hata IKI PLATFORMDA da vardi, ama Windows'ta
-// cok daha sik karsilasilir ("Program Files", "Masaustu", OneDrive yollari).
-static std::string aot_shell_quote(const std::string &s) {
-#if PLATFORM_WINDOWS
-  // cmd.exe: cift tirnak yeter ve ters bolu KACIS DEGILDIR (yol ayiricisidir),
-  // yani kacislamak yolu bozardi. Yol icinde " karakteri Windows'ta zaten yasak.
-  return "\"" + s + "\"";
-#else
-  std::string out = "\"";
-  for (char c : s) {
-    if (c == '"' || c == '\\' || c == '$' || c == '`') out += '\\';
-    out += c;
-  }
-  out += '"';
-  return out;
-#endif
-}
-
-// Link adiminda kullanilan SURUCU. Nesne dosyasini LLVM kendi uretiyor; bu
-// program yalnizca "linkleyici surucusu" olarak cagriliyor (C++ calisma zamani
-// + sistem kutuphanelerini dogru sirayla baglasin diye).
-//
-// Varsayilan clang++ — ama sabit olmasi Windows'ta yolu tikiyordu: orada
-// PATH'teki clang++ cogunlukla MSVC hedefli olur ve bayraklarimiz
-// (-static-libgcc, -Wl,--export-all-symbols, -lws2_32) MinGW'nindir. Ayrica
-// capraz gelistirmede uretilen .exe ile libtulpar_runtime.a'nin AYNI ABI'de
-// (GCC/MSVCRT) bulusmasi gerekiyor. TULPAR_CC bunu cagirana birakiyor;
-// verilmezse davranis oncekiyle bit bit ayni.
-static const char *aot_link_driver() {
-  const char *e = getenv("TULPAR_CC");
-  if (e && *e) return e;
-#if PLATFORM_WINDOWS && (defined(__MINGW32__) || defined(__MINGW64__))
-  // MinGW ile derlenmis bir tulpar.exe icin varsayilan clang++ YANLIS ve
-  // ustelik SESSIZ yanlis. Iki ayri sebep:
-  //   1. Cogu Windows kurulumunda PATH'te hic clang++ yoktur; o zaman her
-  //      `tulpar x.tpr` "AOT derleme/baglama basarisiz: clang ve
-  //      libtulpar_runtime.a mevcut mu?" diyor — yani KULLANICIYI eksik bir
-  //      runtime arsivi aramaya yolluyor, oysa eksik olan LINKLEYICI.
-  //      (Olculdu 2026-09-19, MSYS2 MINGW64 uzerinde yerel derlemede.)
-  //   2. clang++ VARSA daha kotusu oluyor: bayraklarimiz (-static-libgcc,
-  //      -Wl,--export-all-symbols) MinGW'nin; clang nesneleri GCC'nin
-  //      libstdc++'iyla karisinca istisna yolu bozuluyor ve `catch` icinden
-  //      atilan hata `call()` sinirini gecerken surec SESSIZCE (cikis kodu 0)
-  //      oluyor — Tuzaklar 9f, windows/README "GCC zorunlu, clang degil".
-  // Bu yuzden MinGW yapisinda varsayilan g++. TULPAR_CC hala her seyi ezer.
-  return "g++";
-#else
-  return "clang++";
-#endif
-}
-
-// Cikti adina platform uzantisini ekler — AMA ZATEN VARSA EKLEMEZ.
-// `tulpar build oyun.tpr oyun.exe` Windows'ta `oyun.exe.exe` uretiyordu:
-// kullanicinin yazdigi uzantiya bir daha eklendigi icin. Web hedefinde ayni
-// sorun cozulmus (yazilan `.html` kirpiliyor), native Windows'ta kirpma
-// YOKTU. Karsilastirma buyuk/kucuk harf duyarsiz: Windows dosya sistemi oyle
-// ve kullanici `OYUN.EXE` de yazabilir.
-static std::string aot_exe_output_name(const char *exe_filename) {
-  std::string out(exe_filename ? exe_filename : "");
-  const std::string suffix = AOT_EXE_SUFFIX;
-  if (suffix.empty()) return out;
-  if (out.size() >= suffix.size()) {
-    bool same = true;
-    size_t off = out.size() - suffix.size();
-    for (size_t i = 0; i < suffix.size(); i++) {
-      char a = out[off + i], b = suffix[i];
-      if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
-      if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
-      if (a != b) { same = false; break; }
-    }
-    if (same) return out;
-  }
-  return out + suffix;
-}
-
 // --- Web hedefi (wasm32-unknown-emscripten) ---------------------------------
 // `tulpar build --target=web` main.cpp'den bu bayrağı kurar. Codegen'e
 // backend->target_web olarak taşınır (VMValue ABI'sini sret+byval'a çevirir
 // ve emit'te wasm32 triple'ı seçer); link adımı clang++ yerine em++ ile
-// wasm/dist arşivlerine (build_tame_web.sh çıktıları) yapılır.
+// wasm/dist arşivlerine (build_runtime_web.sh çıktıları) yapılır.
 static int g_target_web = 0;
 
 void aot_set_target_web(int enable) {
@@ -500,7 +703,10 @@ static long long file_size_bytes(const char *path) {
 // o yüzden web'in aksine backend'e ayrı bir bayrak taşınmaz.
 static int g_target_android = 0;
 
-void aot_set_target_android(int enable) { g_target_android = enable ? 1 : 0; }
+void aot_set_target_android(int enable) {
+  g_target_android = enable ? 1 : 0;
+  llvm_backend_set_target_android(g_target_android);
+}
 
 // `--apk`: staging'in ardından android/package_apk.sh'yi de çalıştır → tek
 // komutta imzalı, kurulabilir .apk. Betik WSL/Windows-interop ayrıntılarını
@@ -511,6 +717,105 @@ static int g_android_aab = 0;
 
 void aot_set_android_apk(int enable) { g_android_apk = enable ? 1 : 0; }
 void aot_set_android_aab(int enable) { g_android_aab = enable ? 1 : 0; }
+
+// PAKETLEME BETIKLERINI CALISTIRAN BASH (A8, 2026-12-12).
+//
+// package_apk.sh / package_aab.sh bash betikleri. Linux/macOS: PATH'teki
+// `bash` (değişmedi). Windows: system() cmd.exe'dir ve PATH'teki ilk
+// `bash.exe` çoğu makinede C:\Windows\System32\bash.exe — WSL başlatıcısı:
+// betiği WSL'in içinde, Windows yollarıyla koşturur ve anlamsız bir hatayla
+// düşer (ya da WSL kurulu değilse kurulum mesajı basar). O yüzden Windows'ta
+// bash AÇIKÇA aranır: TULPAR_BASH → PATH (System32 ve WindowsApps atlanır) →
+// Git for Windows → MSYS2. Bulunamazsa AÇIK hata: staging dizini hazır,
+// paketleme yapılmadı. Sessizce düşmek yok.
+#if PLATFORM_WINDOWS
+static std::string windows_bash_bul() {
+  auto var = [](const char *n) {
+    const char *v = getenv(n);
+    return std::string(v ? v : "");
+  };
+  auto dosya = [](const std::string &p) {
+    std::error_code ec;
+    return !p.empty() && std::filesystem::is_regular_file(p, ec);
+  };
+  std::string elle = var("TULPAR_BASH");
+  if (!elle.empty()) return dosya(elle) ? elle : std::string();
+  std::string path = var("PATH");
+  size_t i = 0;
+  while (i <= path.size()) {
+    size_t j = path.find(';', i);
+    if (j == std::string::npos) j = path.size();
+    std::string dir = path.substr(i, j - i);
+    i = j + 1;
+    if (dir.empty()) continue;
+    std::string kucuk = dir;
+    for (char &c : kucuk) {
+      c = (char)tolower((unsigned char)c);
+      if (c == '/') c = '\\';
+    }
+    if (kucuk.find("\\system32") != std::string::npos ||
+        kucuk.find("\\windowsapps") != std::string::npos)
+      continue;  // WSL başlatıcısı / Store takma adı
+    std::string aday = dir + "\\bash.exe";
+    if (dosya(aday)) return aday;
+  }
+  for (const char *pf : {"ProgramW6432", "ProgramFiles"}) {
+    std::string kok = var(pf);
+    if (!kok.empty() && dosya(kok + "\\Git\\bin\\bash.exe"))
+      return kok + "\\Git\\bin\\bash.exe";
+  }
+  if (dosya("C:\\msys64\\usr\\bin\\bash.exe")) return "C:\\msys64\\usr\\bin\\bash.exe";
+  return "";
+}
+#endif
+
+static int android_system(const std::string &cmd);  // asagida, NDK yardimcilariyla
+
+// Betiği koştur; dönüş betiğin çıkış kodu, bash bulunamazsa -1 (hata basıldı).
+static int android_paketle(const std::string &script, const std::string &stage,
+                           const std::string &out) {
+#if PLATFORM_WINDOWS
+  std::string bash = windows_bash_bul();
+  if (bash.empty()) {
+    fprintf(stderr,
+            tulpar::i18n::tr_en(
+                "[AOT] Hata: APK/AAB paketleme betikleri bash ister ve Windows'ta "
+                "bash.exe bulunamadi (System32\\bash.exe WSL baslaticisidir, "
+                "kullanilmaz). Git for Windows ya da MSYS2 kurun veya TULPAR_BASH "
+                "ile bash.exe'yi gosterin%s. Staging dizini hazir: %s\n",
+                "[AOT] Error: the APK/AAB packaging scripts need bash and no "
+                "bash.exe was found on Windows (System32\\bash.exe is the WSL "
+                "launcher and is not used). Install Git for Windows or MSYS2, or "
+                "point TULPAR_BASH at bash.exe%s. The staging dir is ready: %s\n"),
+            getenv("TULPAR_BASH") ? " (TULPAR_BASH yok/missing)" : "", stage.c_str());
+    return -1;
+  }
+  // MSYS2'nin usr\bin\bash.exe'si kendi PATH'ini kurmaz: betiğin ls/sort/
+  // dirname'i ancak bash'in dizini PATH'teyse bulunur. Git'in bin\bash.exe'si
+  // bir başlatıcı (PATH'i kendi kuruyor); başa eklemek ona zarar vermez.
+  AOT_PROGRESS("[AOT] bash: %s\n", bash.c_str());
+  fflush(stdout);
+  std::string eski_path = getenv("PATH") ? getenv("PATH") : "";
+  std::string bash_dizin = bash.substr(0, bash.find_last_of("\\/"));
+  _putenv(("PATH=" + bash_dizin + ";" + eski_path).c_str());  // CRT kopyalar
+  // bash'e Windows ters bölüleri yerine `C:/...` (MSYS/Cygwin ikisini de
+  // kabul eder; betik içinde `${STAGE%_apk}` gibi işlemler düz kalır).
+  auto duz = [](std::string p) {
+    for (char &c : p)
+      if (c == '\\') c = '/';
+    return p;
+  };
+  std::string cmd = "\"" + bash + "\" \"" + duz(script) + "\" \"" + duz(stage) +
+                    "\" \"" + duz(out) + "\"";
+  int rc = android_system(cmd);
+  _putenv(("PATH=" + eski_path).c_str());
+  return rc;
+#else
+  std::string cmd = "bash \"" + script + "\" \"" + stage + "\" \"" + out + "\"";
+  int rc = system(cmd.c_str());
+  return rc == -1 ? 127 : rc;  // -1 Windows'taki "bash yok" anlamina ayrildi
+#endif
+}
 
 // Paketleme betiğini bul: TULPAR_ANDROID_TOOLS ortam değişkeni (dizin), sonra
 // tulpar'ın yanı (kurulum düzeni), sonra çalışma dizini (dev-tree). `name` =
@@ -532,32 +837,100 @@ static std::string find_android_script(const char *name) {
   return ok(std::string("./android/") + name);
 }
 
-// NDK kökü. Boş dönerse çağıran hata basar. Android hedefi şimdilik yalnız
-// Linux/macOS host'tan derleniyor (Windows host'ta VMValue codegen'i sret
-// ABI'sine kayar — NDK arşivleriyle uyumsuz olur), Windows'ta boş döner.
+// NDK kökü. Boş dönerse çağıran hata basar.
 //
-// ARAMA android/build_tame_android.sh ile AYNI yerlere bakmalı. Eskiden ikisi
+// WINDOWS HOST (A8, 2026-12-12). Eskiden burada "Windows'ta boş döner"
+// yazıyordu: codegen VMValue ABI'sini HOST'a göre seçiyordu (Windows = sret)
+// ve Windows'tan üretilen Android objesi NDK arşivleriyle uyuşmazdı. Karar
+// artık hedefe göre (llvm_backend.cpp codegen_hedef_windows) ve Windows host
+// bu yolu kullanıyor: araç zinciri `prebuilt/windows-x86_64`, araçlar `.exe`.
+//
+// ARAMA android/build_runtime_android.sh ile AYNI yerlere bakmalı. Eskiden ikisi
 // de yalnız `~/Android/android-ndk-*`'a (tek başına indirilen NDK) bakıyordu;
 // Android Studio ise NDK'yı SDK'nın İÇİNE, `<sdk>/ndk/<sürüm>` altına koyuyor.
 // Sonuç ölçüldü: makinede çalışır bir NDK dururken hem betik hem sürücü
 // "NDK bulunamadı" diyordu. Bir kural iki yerde yazılınca ikisi de aynı
 // eksikle yaşıyor — burada tam olarak bu oldu.
-// WINDOWS'TA YOK: Android capraz derlemesi Windows HOST'tan desteklenmiyor —
-// find_android_ndk() orada zaten "" donuyor, yani bu iki yardimci tamamen olu
-// kod. dirent.h de Windows'ta yok (include'lari zaten `#if !PLATFORM_WINDOWS`
-// ile korunuyordu; korumasiz kalan bu iki govdeydi ve capraz derleme tam
-// burada patliyordu).
-#if !PLATFORM_WINDOWS
+//
+// AYNI DERS host etiketinde de: `linux-x86_64` hem ndk_usable'da hem link
+// satırında AYRI ayrı yazılıydı; ilki Windows'u bilseydi bile ikincisi
+// bilmezdi. Etiket, araç uzantısı ve araç çağrısı artık YALNIZ aşağıdaki
+// yardımcılardan geliyor. Betikteki karşılığı build_runtime_android.sh
+// HOSTTAG; o betik Windows'u bilmiyor ve bilmesi gerekmiyor: Windows'taki
+// kurulum arşivleri Linux'ta üretilmiş Android kitinden alıyor.
+static const char *ndk_host_tag() {
+#if PLATFORM_MACOS
+  return "darwin-x86_64";   // arm64 Mac'te de (NDK evrensel ikili dağıtır)
+#elif PLATFORM_WINDOWS
+  return "windows-x86_64";
+#else
+  return "linux-x86_64";
+#endif
+}
+
+static std::string ndk_toolchain_bin(const std::string &ndk) {
+  return ndk + "/toolchains/llvm/prebuilt/" + ndk_host_tag() + "/bin/";
+}
+
+// NDK aracının kabuk komutundaki adı. Linux/macOS: düz yol (eskisiyle bayt
+// bayt aynı). Windows: `.exe` + tırnak (%LOCALAPPDATA% altında boşluklu
+// kullanıcı adı olabilir); komutun tamamı android_system'de bir kez daha
+// sarılır (cmd.exe /c'nin tırnak soyma kuralı, bkz. aot_run_binary_at).
+static std::string ndk_tool(const std::string &tc, const char *name) {
+#if PLATFORM_WINDOWS
+  return "\"" + tc + name + ".exe\"";
+#else
+  return tc + name;
+#endif
+}
+
+// Hedef triple'lı C++ sürücüsü. Linux/macOS: NDK'nın `<triple>-clang++`
+// sarmalayıcısı (değişmedi). Windows'ta sarmalayıcı bir `.cmd`
+// (`clang++.exe --target=<triple> %*`); cmd'nin `%*` ve tırnak kuralına
+// takılmamak için aynı şeyi doğrudan yazıyoruz.
+static std::string ndk_clangxx(const std::string &tc, const char *triple) {
+#if PLATFORM_WINDOWS
+  return ndk_tool(tc, "clang++") + " --target=" + triple;
+#else
+  return tc + triple + "-clang++";
+#endif
+}
+
 static bool ndk_usable(const std::string &dir) {
   if (dir.empty()) return false;
-  // Araç zinciri klasörü ana bilgisayara göre adlanıyor.
-#if PLATFORM_MACOS
-  const char *host = "darwin-x86_64";
+#if PLATFORM_WINDOWS
+  // UCRT _access yalnız 0/2/4/6 kabul eder; X_OK (1) geçersiz parametre.
+  std::string ar = ndk_toolchain_bin(dir) + "llvm-ar.exe";
+  return access(ar.c_str(), 0) == 0;
 #else
-  const char *host = "linux-x86_64";
-#endif
-  std::string ar = dir + "/toolchains/llvm/prebuilt/" + host + "/bin/llvm-ar";
+  std::string ar = ndk_toolchain_bin(dir) + "llvm-ar";
   return access(ar.c_str(), X_OK) == 0;
+#endif
+}
+
+// Android yolunun kabuk komutları. Windows'ta system() cmd.exe /c'dir ve
+// komut tırnakla başlıyorsa ilk ve son tırnağı soyar: bütün komut bir çift
+// tırnak daha sarılır (aot_run_binary_at ile aynı kural). POSIX'te değişmedi.
+static int android_system(const std::string &cmd) {
+#if PLATFORM_WINDOWS
+  return system(("\"" + cmd + "\"").c_str());
+#else
+  return system(cmd.c_str());
+#endif
+}
+
+// `mkdir -p` / `cp` yerine std::filesystem: Windows'ta system() cmd.exe'dir,
+// `mkdir -p a/b` orada "-p" adlı bir dizin de açar, `cp` yoktur.
+static bool android_mkdirs(const std::string &dir) {
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  return std::filesystem::is_directory(dir, ec);
+}
+
+static bool android_copy_file(const std::string &src, const std::string &dst) {
+  std::error_code ec;
+  return std::filesystem::copy_file(
+      src, dst, std::filesystem::copy_options::overwrite_existing, ec);
 }
 
 // `base` altındaki EN YENİ alt klasör (sürüm dizinleri: 27.x, 30.x ...).
@@ -587,12 +960,8 @@ static std::string newest_subdir(const std::string &base, const char *prefix) {
   closedir(d);
   return best;
 }
-#endif // !PLATFORM_WINDOWS
 
 static std::string find_android_ndk() {
-#if PLATFORM_WINDOWS
-  return "";
-#else
   if (const char *env = getenv("TULPAR_ANDROID_NDK"); env && *env) {
     if (ndk_usable(env)) return env;
   }
@@ -608,15 +977,23 @@ static std::string find_android_ndk() {
     spots.push_back({h + "/Library/Android/sdk/ndk", ""}); // Android Studio (macOS)
     spots.push_back({h + "/Android", "android-ndk-"});     // tek başına indirme
   }
+#if PLATFORM_WINDOWS
+  // Android Studio (Windows) varsayılanı: %LOCALAPPDATA%\Android\Sdk\ndk\<sürüm>.
+  if (const char *lad = getenv("LOCALAPPDATA"); lad && *lad)
+    spots.push_back({std::string(lad) + "/Android/Sdk/ndk", ""});
+#endif
   for (const auto &sp : spots) {
     std::string got = newest_subdir(sp.first, sp.second);
     if (!got.empty()) return got;
   }
   return "";
-#endif
 }
 
-// android/dist/<abi> arama yolu: dev-tree, exe yanı, TULPAR_ANDROID_LIB_DIR.
+// android/dist/<abi> arama yolu: TULPAR_ANDROID_LIB_DIR, exe yanı, çalışma dizini.
+// AÇIK EZME ÖNCE: -L sırası = ilk bulan kazanır. 2026-12-12'ye kadar değişken EN
+// SONDAYDI ve kurulu kit (exe yanı) her zaman onu gölgeliyordu — Windows'ta kendi
+// NDK 27 derlemesini bu değişkenle gösteren kullanıcı yine kurulu (NDK 30'la
+// derlenmiş, NDK 27'de linklenmeyen) arşivleri aldı. Gate: tests/android_ndk_taban.sh.
 static std::string build_android_link_search_dirs(const char *abi) {
   std::string out;
   auto add = [&](const std::string &dir) {
@@ -625,11 +1002,11 @@ static std::string build_android_link_search_dirs(const char *abi) {
     out += dir;
     out += "\" ";
   };
+  if (const char *env = getenv("TULPAR_ANDROID_LIB_DIR"); env && *env)
+    add(std::string(env) + "/" + abi);
   std::string exe_dir = get_executable_dir();
   if (!exe_dir.empty()) add(exe_dir + "/android/dist/" + abi);
   add(std::string("./android/dist/") + abi);
-  if (const char *env = getenv("TULPAR_ANDROID_LIB_DIR"); env && *env)
-    add(std::string(env) + "/" + abi);
   return out;
 }
 
@@ -643,9 +1020,65 @@ struct AndroidAppConfig {
   std::string orientation = "landscape";   // landscape | portrait | sensor
   std::string version_code = "1";
   std::string version_name = "1.0";
+  // Hedef API düzeyi. 34'tü; Google Play 31 Ağustos 2026'dan beri yeni uygulama
+  // ve güncellemede API 36 (Android 16) istiyor (developer.android.com/google/
+  // play/requirements/target-sdk, 2026-10-13'te okundu) — 34 hedefli bir AAB
+  // Play Console'da reddedilir. toml `target_sdk` / TULPAR_ANDROID_TARGET_SDK ezer.
+  // minSdk 26 kalır (adaptive ikon + AAudio tabanı).
+  std::string target_sdk = "36";
+  // Doğrulama hatası (boş = geçerli). versionCode gibi alanlarda sessiz
+  // varsayılana düşmek Play'de "bu sürüm kodu zaten kullanıldı" diye dönerdi;
+  // o yüzden geçersiz değer derlemeyi DURDURUR.
+  std::string error;
   bool has_icon = false;                   // res/mipmap/ic_launcher.png kondu
   std::string splash_color = "#10121A";    // açılış/splash arka planı (koyu lacivert)
+  // Ekran çentiği (API 28+ windowLayoutInDisplayCutoutMode): default | shortEdges | never.
+  // Neden seçenek, varsayılan değil: Huawei P20 Pro'da (2026-10-08, tulpar-engine
+  // geri bildirim #17) pencere 2240 yerine 2159 piksel açılıyordu — solda çentik
+  // şeridi siyah. shortEdges onu açar ama çentik pencerenin İÇİNE girer; güvenli
+  // alanı bilmeyen eski bir oyunun arayüzü çentiğin altında kalırdı.
+  std::string cutout = "default";
+  // TULPAR_ANDROID_DEBUGGABLE=1: <application android:debuggable="true"> — hata
+  // ayıklama derlemesi (run-as, motorun yalnız-debug tanıları). Yalnız açıkça
+  // istenince: Play bu APK'yı reddeder, sürücüler hata ayıklanabilir süreçte ek
+  // katman yükleyebilir.
+  bool debuggable = false;
+  // android.permission.INTERNET. Varsayilan VAR (eski davranis: http_get /
+  // cevrimici skor tablosu kullanan bir oyun sessizce kirilmasin). toml
+  // `[android] internet = false` ya da TULPAR_ANDROID_INTERNET=0 kaldirir.
+  // Neden secenek (tulpar-engine oyunu, 2026-10-16): interneti hic
+  // kullanmayan oyunun magaza sayfasi ag erisimi gosteriyor, Play Veri
+  // guvenligi formu da izni aciklamayi istiyordu.
+  bool internet = true;
+  // Yerel ag (ayni Wi-Fi'da UDP yayini ile oyuncu bulma): CHANGE_WIFI_MULTICAST_STATE.
+  // Cogu telefonun Wi-Fi surucusu yayin/coklu yayin paketlerini MulticastLock yokken
+  // suzer; kilidi almak bu izni ister (normal izin, kurulumda verilir). Varsayilan YOK.
+  // `[android] lan = true` / TULPAR_ANDROID_LAN=1 acar; INTERNET'siz istenirse HATA (soket EACCES ile acilmaz,
+  // izinli manifest yine de sessizce "ag var" gibi gorunurdu). tulpar-engine N2a,
+  // 2026-10-23.
+  bool lan = false;
+  // Bildirim: android.permission.POST_NOTIFICATIONS (Android 13+ calisma zamaninda da sorulan izin;
+  // daha eski surumlerde etkisiz). Varsayilan YOK. `[android] bildirim = true` / TULPAR_ANDROID_BILDIRIM=1.
+  // tulpar-engine eng_notify (Warlords of Era, 2026-11-09).
+  bool bildirim = false;
+  // URL semasi (deep link): bos degilse etkinlige VIEW + DEFAULT + BROWSABLE intent-filter'i ve
+  // launchMode="singleTask". Tarayicidaki "oyuna don" baglantisi (woe://... ya da intent://...;scheme=woe)
+  // calisan oyunu ONE GETIRIR; singleTask olmadan Chrome'un gorevinde ikinci bir NativeActivity acilirdi.
+  // Kural: [a-z][a-z0-9+.-]* ve http/https/file/content/intent/javascript degil (yanlis yazim derlemeyi DURDURUR).
+  // `[android] url_scheme = "woe"` / TULPAR_ANDROID_URL_SCHEME. Warlords of Era Google girisi, 2026-11-09.
+  std::string url_scheme;
 };
+
+// URL semasi gecerli mi (RFC 3986 scheme, kucuk harf; tarayicinin kendi semalari yasak).
+static bool android_url_scheme_gecerli(const std::string &s) {
+  if (s.empty() || s.size() > 32 || !(s[0] >= 'a' && s[0] <= 'z')) return false;
+  for (char c : s)
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '.' || c == '-')) return false;
+  static const char *yasak[] = {"http", "https", "file", "content", "intent", "javascript", "data", "about", "android-app"};
+  for (const char *y : yasak)
+    if (s == y) return false;
+  return true;
+}
 
 // Çıktı adından geçerli bir paket kimliği türet: "dev.tulparlang.<ad>".
 //
@@ -723,6 +1156,17 @@ static void write_android_manifest(const std::string &stage,
   FILE *f = fopen(path.c_str(), "wb");
   if (!f) return;
   std::string icon_attr;
+  // URL semasi (cfg.url_scheme dogrulanmis): singleTask + VIEW/BROWSABLE filtresi
+  std::string launch_attr, scheme_filter;
+  if (!cfg.url_scheme.empty()) {
+    launch_attr = "\n        android:launchMode=\"singleTask\"";
+    scheme_filter = "      <intent-filter>\n"
+                    "        <action android:name=\"android.intent.action.VIEW\"/>\n"
+                    "        <category android:name=\"android.intent.category.DEFAULT\"/>\n"
+                    "        <category android:name=\"android.intent.category.BROWSABLE\"/>\n"
+                    "        <data android:scheme=\"" + xml_escape(cfg.url_scheme) + "\"/>\n"
+                    "      </intent-filter>\n";
+  }
   // İkon varsa hem klasik hem yuvarlak (roundIcon) slotu — ikisi de adaptive
   // ic_launcher'ı gösterir (res/mipmap-anydpi-v26/ic_launcher.xml).
   if (cfg.has_icon)
@@ -734,32 +1178,53 @@ static void write_android_manifest(const std::string &stage,
           "    package=\"%s\"\n"
           "    android:versionCode=\"%s\" android:versionName=\"%s\">\n"
           "  <uses-sdk android:minSdkVersion=\"26\" "
-          "android:targetSdkVersion=\"34\"/>\n"
+          "android:targetSdkVersion=\"%s\"/>\n"
           // titret()/vibrate() için; normal izin — kurulumda otomatik verilir.
           "  <uses-permission android:name=\"android.permission.VIBRATE\"/>\n"
           // İnternet: online skor tablosu / http_get gibi ağ çağrıları için
-          // (normal izin, kurulumda otomatik verilir; kullanılmasa da zararsız).
-          "  <uses-permission android:name=\"android.permission.INTERNET\"/>\n"
+          // (normal izin, kurulumda otomatik verilir). Varsayılan VAR; toml
+          // `[android] internet = false` / TULPAR_ANDROID_INTERNET=0 kaldırır.
+          "%s%s%s"
+          // appCategory="game": Android 16 (API 36 hedefi) büyük ekranda
+          // (sw600dp+) screenOrientation'ı yok sayıyor — oyunlar muaf; bu
+          // öznitelik olmadan tablette yatay oyun dikey açılabilirdi.
+          // enableOnBackInvokedCallback="false": API 36 hedefinde öngörülü geri
+          // (predictive back) varsayılan açık — sistem KEYCODE_BACK'i NativeActivity'ye
+          // HİÇ göndermiyor, geri tuşu etkinliği kapatıyor (oyun menüsüne dönmek yerine
+          // uygulamadan çıkıyordu; ölçüldü 2026-10-16, Pixel 10 Pro XL emülatörü API 37,
+          // tulpar-engine yayın adımı 8). NativeActivity'de OnBackInvokedCallback yok
+          // (hasCode=false), bu yüzden eski KEYCODE_BACK yoluna dönülür.
           "  <application android:label=\"%s\" android:hasCode=\"false\"\n"
+          "      android:appCategory=\"game\"\n"
+          "      android:enableOnBackInvokedCallback=\"false\"\n"
           "      android:theme=\"@style/TulparSplash\"\n"
-          "      android:extractNativeLibs=\"true\"%s>\n"
+          "      android:extractNativeLibs=\"true\"%s%s>\n"
           "    <activity android:name=\"android.app.NativeActivity\"\n"
           "        android:theme=\"@style/TulparSplash\"\n"
           "        android:configChanges=\"orientation|keyboardHidden|screenSize\"\n"
           "        android:screenOrientation=\"%s\"\n"
-          "        android:exported=\"true\">\n"
+          "        android:exported=\"true\"%s>\n"
           "      <meta-data android:name=\"android.app.lib_name\" "
           "android:value=\"tulpargame\"/>\n"
           "      <intent-filter>\n"
           "        <action android:name=\"android.intent.action.MAIN\"/>\n"
           "        <category android:name=\"android.intent.category.LAUNCHER\"/>\n"
           "      </intent-filter>\n"
+          "%s"
           "    </activity>\n"
           "  </application>\n"
           "</manifest>\n",
           xml_escape(cfg.package).c_str(), xml_escape(cfg.version_code).c_str(),
-          xml_escape(cfg.version_name).c_str(), xml_escape(cfg.label).c_str(),
-          icon_attr.c_str(), xml_escape(cfg.orientation).c_str());
+          xml_escape(cfg.version_name).c_str(), xml_escape(cfg.target_sdk).c_str(),
+          cfg.internet
+              ? "  <uses-permission android:name=\"android.permission.INTERNET\"/>\n"
+              : "",
+          cfg.lan ? "  <uses-permission android:name=\"android.permission.CHANGE_WIFI_MULTICAST_STATE\"/>\n"
+                  : "",
+          cfg.bildirim ? "  <uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\"/>\n" : "",
+          xml_escape(cfg.label).c_str(),
+          icon_attr.c_str(), cfg.debuggable ? " android:debuggable=\"true\"" : "",
+          xml_escape(cfg.orientation).c_str(), launch_attr.c_str(), scheme_filter.c_str());
   fclose(f);
 }
 
@@ -773,8 +1238,7 @@ static void write_android_resources(const std::string &stage,
   std::string color = valid_hex_color(cfg.splash_color) ? cfg.splash_color
                                                         : std::string("#10121A");
   std::string vdir = stage + "/res/values";
-  std::string mk = "mkdir -p \"" + vdir + "\"";
-  if (system(mk.c_str()) != 0) return;
+  if (!android_mkdirs(vdir)) return;
 
   // colors.xml — splash + adaptive-icon arka planı aynı renk.
   {
@@ -802,16 +1266,34 @@ static void write_android_resources(const std::string &stage,
       fclose(f);
     }
   }
+  // Çentik (API 28+): aynı stil values-v28'de ek öğeyle — eski sürümler
+  // özniteliği tanımıyor, ana values/ onu taşımamalı.
+  if (cfg.cutout != "default") {
+    std::string v28 = stage + "/res/values-v28";
+    if (android_mkdirs(v28)) {
+      std::string p = v28 + "/styles.xml";
+      if (FILE *f = fopen(p.c_str(), "wb")) {
+        fprintf(f,
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n"
+                "  <style name=\"TulparSplash\" "
+                "parent=\"@android:style/Theme.NoTitleBar.Fullscreen\">\n"
+                "    <item name=\"android:windowBackground\">"
+                "@color/tulpar_splash_bg</item>\n"
+                "    <item name=\"android:windowLayoutInDisplayCutoutMode\">%s</item>\n"
+                "  </style>\n</resources>\n",
+                cfg.cutout.c_str());
+        fclose(f);
+      }
+    }
+  }
   // Adaptive icon (ikon varsa): ön plan = kullanıcının PNG'si, arka plan =
   // splash rengi. PNG'yi foreground adı (ic_fg) ile de kopyala — ic_launcher
   // API26+'da bu XML'e çözülür, foreground kendine referans veremez.
   if (cfg.has_icon) {
-    std::string cp = "cp \"" + stage + "/res/mipmap/ic_launcher.png\" \"" +
-                     stage + "/res/mipmap/ic_fg.png\" 2>/dev/null";
-    (void)!system(cp.c_str());
+    (void)android_copy_file(stage + "/res/mipmap/ic_launcher.png",
+                            stage + "/res/mipmap/ic_fg.png");
     std::string adir = stage + "/res/mipmap-anydpi-v26";
-    std::string mk2 = "mkdir -p \"" + adir + "\"";
-    if (system(mk2.c_str()) == 0) {
+    if (android_mkdirs(adir)) {
       std::string p = adir + "/ic_launcher.xml";
       if (FILE *f = fopen(p.c_str(), "wb")) {
         fprintf(f,
@@ -828,9 +1310,8 @@ static void write_android_resources(const std::string &stage,
 }
 
 // Oyun asset'lerini (ses/sprite/font dosyaları) staging assets/'ine kopyala.
-// package_apk.sh bunu `aapt2 link -A` ile APK'ya koyar; raylib Android'de
-// AAssetManager üzerinden AYNI göreceli yollarla okur — yani masaüstünde
-// çalışan `load_texture("top.png")` cihazda değişiklik istemez. Kaynak dizin:
+// package_apk.sh bunu `aapt2 link -A` ile APK'ya koyar; programin NativeActivity
+// kabugunu getiren eklenti onlari AAssetManager uzerinden okur. Kaynak dizin:
 // TULPAR_ANDROID_ASSETS env'i (web'in TULPAR_WEB_ASSETS'inin eşi) ya da
 // tulpar.toml [android] assets anahtarı.
 static void stage_android_assets(const std::string &stage,
@@ -850,15 +1331,30 @@ static void stage_android_assets(const std::string &stage,
   // APK'da assets/assets/top.png. Mutlak yol verilirse taban adı kullanılır
   // (göreceli referans ancak öyle eşleşebilir).
   std::string mount = dir;
+#if PLATFORM_WINDOWS
+  for (char &c : mount)
+    if (c == '\\') c = '/';
+#endif
   while (!mount.empty() && mount.back() == '/') mount.pop_back();
-  if (!mount.empty() && mount[0] == '/') {
+  // Mutlak yol: POSIX'te `/...`, Windows'ta ayrıca `C:/...` (sürücü harfi).
+  if (!mount.empty() && (mount[0] == '/' || (mount.size() > 1 && mount[1] == ':'))) {
     size_t slash = mount.find_last_of('/');
-    mount = mount.substr(slash + 1);
+    mount = slash == std::string::npos ? mount.substr(2) : mount.substr(slash + 1);
   }
-  std::string cmd = "mkdir -p \"" + stage + "/assets/" + mount +
-                    "\" && cp -a \"" + dir + "/.\" \"" + stage + "/assets/" +
-                    mount + "/\"";
-  if (system(cmd.c_str()) != 0) {
+  // `cp -a dir/. hedef/` yerine std::filesystem (Windows'ta cp yok). Bir fark:
+  // sembolik bağ hedefinin İÇERİĞİ kopyalanır — package_apk.sh zaten bağı
+  // izleyip içeriği zip'e yazıyordu, APK aynı.
+  std::string hedef = stage + "/assets/" + mount;
+  std::error_code ec;
+  bool kopyalandi = android_mkdirs(hedef);
+  if (kopyalandi) {
+    std::filesystem::copy(dir, hedef,
+                          std::filesystem::copy_options::recursive |
+                              std::filesystem::copy_options::overwrite_existing,
+                          ec);
+    kopyalandi = !ec;
+  }
+  if (!kopyalandi) {
     fprintf(stderr,
             tulpar::i18n::tr_en(
                 "[AOT] [android] assets kopyalanamadi: %s\n",
@@ -872,8 +1368,123 @@ static void stage_android_assets(const std::string &stage,
 
 // tulpar.toml [android] bölümünü oku (varsa) + ikon ve asset'leri staging'e
 // kopyala. Dönen cfg her durumda geçerli varsayılanlarla doludur.
+// "short_edges"/"shortEdges"/"default"/"never" -> manifest degeri; tanimsiz uyari basar.
+static void android_cutout_set(AndroidAppConfig &cfg, const std::string &v) {
+  if (v == "short_edges" || v == "shortEdges") cfg.cutout = "shortEdges";
+  else if (v == "never") cfg.cutout = "never";
+  else if (v == "default") cfg.cutout = "default";
+  else
+    fprintf(stderr, "%s\n",
+            tulpar::i18n::tr_en(
+                "[AOT] [android] cutout short_edges|default|never olmali; "
+                "default kullaniliyor.",
+                "[AOT] [android] cutout must be short_edges|default|never; "
+                "using default."));
+}
+static AndroidAppConfig load_android_app_config_toml(const std::string &stage,
+                                                     const char *fallback_label);
+// Ortam degiskenleri toml'u ezer (TULPAR_ANDROID_ASSETS ile ayni oncelik).
 static AndroidAppConfig load_android_app_config(const std::string &stage,
                                                 const char *fallback_label) {
+  AndroidAppConfig cfg = load_android_app_config_toml(stage, fallback_label);
+  if (const char *c = getenv("TULPAR_ANDROID_CUTOUT"); c && *c) android_cutout_set(cfg, c);
+  if (const char *d = getenv("TULPAR_ANDROID_DEBUGGABLE"); d && *d && d[0] != '0') cfg.debuggable = true;
+  // TULPAR_ANDROID_INTERNET=0|1 toml'u ezer (eski bir tulpar'in toml'u
+  // okuyabilmesi icin anahtari env'den veren oyunlar: tulpar-engine apk_derle.sh).
+  // Baska deger DURDURUR — "no"/"false" yazim hatasi sessizce izni birakirdi.
+  if (const char *v = getenv("TULPAR_ANDROID_INTERNET"); v && *v) {
+    std::string iv = v;
+    if (iv == "0" || iv == "false") cfg.internet = false;
+    else if (iv == "1" || iv == "true") cfg.internet = true;
+    else
+      cfg.error = std::string(tulpar::i18n::tr_en(
+                      "TULPAR_ANDROID_INTERNET 0|1|false|true olmali, verilen: '",
+                      "TULPAR_ANDROID_INTERNET must be 0|1|false|true, got: '")) +
+                  iv + "'";
+  }
+  // TULPAR_ANDROID_LAN=0|1: yerel ag izni (CHANGE_WIFI_MULTICAST_STATE). toml
+  // `[android] lan = true` ile de verilir; env toml'u ezer (INTERNET ile ayni
+  // kural). Baska deger DURDURUR.
+  if (const char *v = getenv("TULPAR_ANDROID_LAN"); v && *v) {
+    std::string lv = v;
+    if (lv == "0" || lv == "false") cfg.lan = false;
+    else if (lv == "1" || lv == "true") cfg.lan = true;
+    else
+      cfg.error = std::string(tulpar::i18n::tr_en(
+                      "TULPAR_ANDROID_LAN 0|1|false|true olmali, verilen: '",
+                      "TULPAR_ANDROID_LAN must be 0|1|false|true, got: '")) +
+                  lv + "'";
+  }
+  // TULPAR_ANDROID_BILDIRIM=0|1: bildirim izni (POST_NOTIFICATIONS). toml `[android] bildirim = true`;
+  // env toml'u ezer, baska deger DURDURUR.
+  if (const char *v = getenv("TULPAR_ANDROID_BILDIRIM"); v && *v) {
+    std::string bv = v;
+    if (bv == "0" || bv == "false") cfg.bildirim = false;
+    else if (bv == "1" || bv == "true") cfg.bildirim = true;
+    else
+      cfg.error = std::string(tulpar::i18n::tr_en(
+                      "TULPAR_ANDROID_BILDIRIM 0|1|false|true olmali, verilen: '",
+                      "TULPAR_ANDROID_BILDIRIM must be 0|1|false|true, got: '")) +
+                  bv + "'";
+  }
+  // TULPAR_ANDROID_URL_SCHEME=<sema>: deep link (bos dizgi = kapat). toml `[android] url_scheme`; env toml'u ezer.
+  if (const char *v = getenv("TULPAR_ANDROID_URL_SCHEME"); v) cfg.url_scheme = v;
+  if (!cfg.url_scheme.empty() && !android_url_scheme_gecerli(cfg.url_scheme) && cfg.error.empty())
+    cfg.error = std::string(tulpar::i18n::tr_en(
+                    "[android] url_scheme / TULPAR_ANDROID_URL_SCHEME kucuk harfle baslayan [a-z0-9+.-] olmali "
+                    "(http/https/intent/file gibi tarayici semalari olmaz), verilen: '",
+                    "[android] url_scheme / TULPAR_ANDROID_URL_SCHEME must be lowercase [a-z][a-z0-9+.-]* "
+                    "(not a browser scheme such as http/https/intent/file), got: '")) +
+                cfg.url_scheme + "'";
+  if (cfg.lan && !cfg.internet && cfg.error.empty())
+    cfg.error = tulpar::i18n::tr_en(
+        "TULPAR_ANDROID_LAN=1 INTERNET izni ister (TULPAR_ANDROID_INTERNET=0 ile birlikte verildi): "
+        "izinsiz soket acilmaz",
+        "TULPAR_ANDROID_LAN=1 needs the INTERNET permission (given with TULPAR_ANDROID_INTERNET=0): "
+        "sockets cannot open without it");
+  // Sürüm kimliği env ile de verilir: yayın betiği her yüklemede versionCode'u
+  // artırır, toml'u düzenlemeden (CI / apk_derle.sh).
+  if (const char *v = getenv("TULPAR_ANDROID_VERSION_CODE"); v && *v) cfg.version_code = v;
+  if (const char *v = getenv("TULPAR_ANDROID_VERSION_NAME"); v && *v) cfg.version_name = v;
+  if (const char *v = getenv("TULPAR_ANDROID_TARGET_SDK"); v && *v) cfg.target_sdk = v;
+  // DOĞRULAMA. versionCode: pozitif tamsayı, Play üst sınırı 2100000000.
+  // targetSdk: 26..99 tamsayı. versionName: boş olamaz, XML kaçışıyla güvenli.
+  auto all_digits = [](const std::string &s) {
+    if (s.empty() || s.size() > 10) return false;
+    for (char c : s)
+      if (c < '0' || c > '9') return false;
+    return true;
+  };
+  if (!all_digits(cfg.version_code) || std::stoll(cfg.version_code) < 1 ||
+      std::stoll(cfg.version_code) > 2100000000LL) {
+    cfg.error = std::string(tulpar::i18n::tr_en(
+                    "versionCode 1..2100000000 arasi tamsayi olmali, verilen: '",
+                    "versionCode must be an integer in 1..2100000000, got: '")) +
+                cfg.version_code + "'";
+  } else if (!all_digits(cfg.target_sdk) || std::stoll(cfg.target_sdk) < 26 ||
+             std::stoll(cfg.target_sdk) > 99) {
+    cfg.error = std::string(tulpar::i18n::tr_en(
+                    "targetSdk 26..99 arasi tamsayi olmali, verilen: '",
+                    "targetSdk must be an integer in 26..99, got: '")) +
+                cfg.target_sdk + "'";
+  } else if (cfg.version_name.empty()) {
+    cfg.error = tulpar::i18n::tr_en("versionName bos olamaz",
+                                    "versionName must not be empty");
+  } else if (std::stoll(cfg.target_sdk) < 36) {
+    fprintf(stderr,
+            tulpar::i18n::tr_en(
+                "[AOT] [android] Uyari: targetSdk %s — Google Play yeni "
+                "uygulama/guncellemede 36 istiyor (2026-08-31'den beri); bu "
+                "paket Play'e yuklenemez.\n",
+                "[AOT] [android] Warning: targetSdk %s — Google Play requires "
+                "36 for new apps/updates (since 2026-08-31); this package "
+                "cannot be uploaded to Play.\n"),
+            cfg.target_sdk.c_str());
+  }
+  return cfg;
+}
+static AndroidAppConfig load_android_app_config_toml(const std::string &stage,
+                                                     const char *fallback_label) {
   AndroidAppConfig cfg;
   cfg.label = fallback_label;
   // Kimlik ADDAN türüyor — toml yoksa da iki oyun aynı pakette çakışmasın.
@@ -889,7 +1500,12 @@ static AndroidAppConfig load_android_app_config(const std::string &stage,
   tulpar::Manifest m;
   std::string err;
   if (!tulpar::manifest_load("tulpar.toml", m, err)) {
-    fprintf(stderr, "[AOT] tulpar.toml: %s\n", err.c_str());
+    // Sebep ana surucuden de basildi; burada SONUCU soyle: paket/ad/ikon/assets
+    // varsayilana dustu (oyun varliksiz ve baska paket kimligiyle paketlenir).
+    fprintf(stderr, "[AOT] tulpar.toml: %s — %s\n", err.c_str(),
+            tulpar::i18n::tr_en(
+                "[android] ayarlari UYGULANMADI (paket, ad, ikon, assets varsayilan)",
+                "[android] settings NOT applied (package, name, icon, assets default)"));
     if (const char *env = getenv("TULPAR_ANDROID_ASSETS"); env && *env)
       stage_android_assets(stage, env);
     return cfg;
@@ -904,6 +1520,7 @@ static AndroidAppConfig load_android_app_config(const std::string &stage,
   if (!m.android_label.empty()) cfg.label = m.android_label;
   if (!m.android_version_code.empty()) cfg.version_code = m.android_version_code;
   if (!m.android_version_name.empty()) cfg.version_name = m.android_version_name;
+  if (!m.android_target_sdk.empty()) cfg.target_sdk = m.android_target_sdk;
   if (!m.android_splash_color.empty()) {
     if (valid_hex_color(m.android_splash_color)) {
       cfg.splash_color = m.android_splash_color;
@@ -916,6 +1533,11 @@ static AndroidAppConfig load_android_app_config(const std::string &stage,
                   "default."));
     }
   }
+  if (!m.android_cutout.empty()) android_cutout_set(cfg, m.android_cutout);
+  if (m.android_internet >= 0) cfg.internet = m.android_internet != 0;
+  if (m.android_lan >= 0) cfg.lan = m.android_lan != 0;
+  if (m.android_bildirim >= 0) cfg.bildirim = m.android_bildirim != 0;
+  if (!m.android_url_scheme.empty()) cfg.url_scheme = m.android_url_scheme;
   if (!m.android_orientation.empty()) {
     if (m.android_orientation == "landscape" ||
         m.android_orientation == "portrait" ||
@@ -942,8 +1564,7 @@ static AndroidAppConfig load_android_app_config(const std::string &stage,
               m.android_icon.c_str());
     } else {
       std::string dir = stage + "/res/mipmap";
-      std::string mk = "mkdir -p \"" + dir + "\"";
-      if (system(mk.c_str()) != 0) { /* fopen asagida zaten hata verir */ }
+      (void)android_mkdirs(dir);  // basarisizsa fopen asagida hata verir
       std::string dst_path = dir + "/ic_launcher.png";
       FILE *dst = fopen(dst_path.c_str(), "wb");
       if (dst) {
@@ -980,8 +1601,8 @@ static std::string build_web_link_search_dirs() {
 }
 
 // ARŞİV TAZELİĞİ: wasm/dist ve android/dist elle derleniyor (bu makinede
-// emsdk/NDK olmayabilir, CI'da hiç yok). `tame_impl.c`'ye yeni bir sembol
-// eklenip arşiv tazelenmeyince link `undefined symbol: aot_tm_...` diyor ve
+// emsdk/NDK olmayabilir, CI'da hiç yok). Runtime'a yeni bir sembol
+// eklenip arşiv tazelenmeyince link `undefined symbol: aot_...` diyor ve
 // bu, sorunun ne olduğunu SÖYLEMEYEN bir mesaj: eksik olan kodun kendisi
 // değil, arşivin bayatlığı. Aynı hataya en az üç kez çarpıldı.
 //
@@ -990,17 +1611,9 @@ static std::string build_web_link_search_dirs() {
 // durdurmak gereksiz olurdu.
 static void warn_if_prebuilt_archive_stale(const char *dist_dir,
                                            const char *rebuild_cmd) {
-#if PLATFORM_WINDOWS
-  // Windows HOST'ta web/Android hedefleri zaten desteklenmiyor (em++ ve NDK
-  // yollari Linux/macOS icin kurulu; find_android_ndk() de "" donuyor), yani
-  // denetlenecek onceden derlenmis arsiv yok. dirent.h de burada yok.
-  (void)dist_dir;
-  (void)rebuild_cmd;
-  return;
-#else
   static const char *srcs[] = {
-      "runtime/tame_impl.c", "runtime/tame_bindings.cpp",
       "src/vm/runtime_bindings.cpp", "src/vm/vm.cpp",
+      "src/vm/runtime_server.cpp",
   };
   struct stat as;
   time_t oldest_archive = 0;
@@ -1036,13 +1649,12 @@ static void warn_if_prebuilt_archive_stale(const char *dist_dir,
       return;   // tek uyarı yeter
     }
   }
-#endif // PLATFORM_WINDOWS
 }
 
 // Web hedefinin HTML kabuğu. em++'a .html ürettirmiyoruz: emcc'nin HTML
-// çıktısı html-minifier-terser (npm) ister ve vendored SDK'larda yoktur;
-// kendi kabuğumuz hem bağımlılıksız hem de oyuna uygun (koyu, ortalanmış
-// canvas). Emscripten GLFW canvas'ı Module.canvas'tan bulur.
+// çıktısı html-minifier-terser (npm) ister ve vendored SDK'larda yoktur.
+// Kabuk programın stdout/stderr'ini sayfadaki bir <pre>'ye yazar. (2026-11-30'a
+// kadar raylib canvas'ı + dokunmatik gamepad taşıyordu; tame hattı kaldırıldı.)
 static void write_web_shell_html(const char *exe_filename) {
   char html_path[512];
   snprintf(html_path, sizeof(html_path), "%s.html", exe_filename);
@@ -1059,141 +1671,84 @@ static void write_web_shell_html(const char *exe_filename) {
           "<meta charset=\"utf-8\">\n"
           "<meta name=\"viewport\" content=\"width=device-width,"
           "initial-scale=1\">\n"
-          "<title>%s — Tulpar Tame</title>\n"
-          "<style>html,body{margin:0;height:100%%;background:#14141e;"
-          "display:flex;align-items:center;justify-content:center;"
-          "overflow:hidden}canvas{max-width:100%%;max-height:100%%;"
-          "outline:none}#err{position:fixed;left:0;right:0;bottom:0;"
-          "max-height:45%%;overflow:auto;background:#300;color:#faa;"
-          "font:12px monospace;padding:8px;white-space:pre-wrap;"
-          "display:none;z-index:9}"
-          // --- Dokunmatik kontroller (yalniz dokunmatik cihazlarda gorunur) ---
-          "#touch{display:none;position:fixed;left:0;right:0;bottom:0;z-index:8;"
-          "justify-content:space-between;align-items:flex-end;padding:14px;"
-          "pointer-events:none;-webkit-user-select:none;user-select:none}"
-          "#touch>div{pointer-events:auto}"
-          "#touch button{width:58px;height:58px;margin:3px;border-radius:12px;"
-          "border:1px solid #3a3a5a;background:rgba(40,40,64,.62);color:#ffd45e;"
-          "font:700 22px system-ui;touch-action:none;-webkit-tap-highlight-color:transparent}"
-          "#touch button.act{background:rgba(255,212,94,.55);color:#111}"
-          "#touch .row{display:flex;justify-content:center}"
-          "#touch .big{width:74px;height:74px;font-size:20px}"
-          "#touch .act-group{display:flex;align-items:center}"
-          "@media (pointer:coarse){#touch{display:flex}}</style>\n"
+          "<title>%s — Tulpar</title>\n"
+          "<style>html,body{margin:0;background:#14141e;color:#e6e6f0}"
+          "#out{font:13px/1.45 monospace;padding:12px;white-space:pre-wrap;"
+          "margin:0}.err{color:#faa}</style>\n"
           "</head>\n<body>\n"
-          "<canvas id=\"canvas\" oncontextmenu=\"event.preventDefault()\" "
-          "tabindex=\"-1\"></canvas>\n"
-          // Dokunmatik gamepad: yon pad'i (sol) + aksiyon/R (sag). Butonlar
-          // sentetik KeyboardEvent uretir (dogrulandi: raylib/emscripten bunlari
-          // okuyor); masaustunde @media pointer:coarse ile gizli.
-          "<div id=\"touch\">"
-          "<div class=\"pad\">"
-          "<div class=\"row\"><button id=\"tU\">&#9650;</button></div>"
-          "<div class=\"row\"><button id=\"tL\">&#9664;</button>"
-          "<button id=\"tD\">&#9660;</button>"
-          "<button id=\"tR\">&#9654;</button></div></div>"
-          "<div class=\"act-group\"><button id=\"tS\">R</button>"
-          "<button id=\"tA\" class=\"big\">&#9679;</button></div>"
-          "</div>\n"
-          "<pre id=\"err\"></pre>\n"
+          "<pre id=\"out\"></pre>\n"
           "<script>\n"
-          "// Hata/stderr'i sayfada goster — konsol acmadan teshis icin.\n"
-          "var errBox=document.getElementById('err');\n"
-          "function showErr(m){errBox.style.display='block';"
-          "errBox.textContent+=m+'\\n';}\n"
-          "window.onerror=function(m,s,l,c,e)"
-          "{showErr('[onerror] '+m+' @'+s+':'+l);};\n"
+          "var out=document.getElementById('out');\n"
+          "function yaz(t,c){var s=document.createElement('span');"
+          "if(c)s.className=c;s.textContent=t+'\\n';out.appendChild(s);}\n"
+          "window.onerror=function(m,s,l){yaz('[onerror] '+m+' @'+s+':'+l,'err');};\n"
           "window.addEventListener('unhandledrejection',function(ev)"
-          "{showErr('[promise] '+ev.reason);});\n"
-          "var Module={canvas:document.getElementById('canvas'),"
-          "printErr:function(t){console.error(t);showErr(t);},"
-          "onAbort:function(w){showErr('[abort] '+w);}};\n"
+          "{yaz('[promise] '+ev.reason,'err');});\n"
+          "var Module={print:function(t){yaz(t);},"
+          "printErr:function(t){console.error(t);yaz(t,'err');},"
+          "onAbort:function(w){yaz('[abort] '+w,'err');}};\n"
           "</script>\n"
           "<script src=\"%s.js\"></script>\n"
-          // Dokunmatik butonlari klavye olaylarina bagla (pointerdown->keydown,
-          // birak->keyup). Tutulan yon (key_down) ve tek dokunus (key_pressed)
-          // ikisi de calisir. Canvas + document + window'a gonderilir.
-          "<script>\n"
-          "(function(){var C=document.getElementById('canvas');"
-          "function K(code,kc){return{code:code,"
-          "key:code.indexOf('Arrow')===0?code:(code==='Space'?' ':'r'),"
-          "keyCode:kc,which:kc,bubbles:true,cancelable:true};}"
-          "function fire(t,k){var e=new KeyboardEvent(t,k);"
-          "(C||document).dispatchEvent(e);document.dispatchEvent(e);"
-          "window.dispatchEvent(e);}"
-          "function bind(id,code,kc){var el=document.getElementById(id);"
-          "if(!el)return;var k=K(code,kc);"
-          "var d=function(e){e.preventDefault();fire('keydown',k);"
-          "el.classList.add('act');};"
-          "var u=function(e){e.preventDefault();fire('keyup',k);"
-          "el.classList.remove('act');};"
-          "el.addEventListener('pointerdown',d);"
-          "el.addEventListener('pointerup',u);"
-          "el.addEventListener('pointerleave',u);"
-          "el.addEventListener('pointercancel',u);}"
-          "bind('tL','ArrowLeft',37);bind('tR','ArrowRight',39);"
-          "bind('tU','ArrowUp',38);bind('tD','ArrowDown',40);"
-          "bind('tA','Space',32);bind('tS','KeyR',82);})();\n"
-          "</script>\n"
           "</body>\n</html>\n",
           base, base);
   fclose(f);
 }
 
-// tame (2D oyun kütüphanesi) link bayrakları — yalnız program "tame" import
-// ettiğinde (veya doğrudan bir tm_* builtin çağırdığında) eklenir; sıradan
-// binary'ler GL/pencere bağımlılığı almaz. libtulpar_tame.a = vendored raylib
-// + aot_tm_* binding'leri (bkz. CMakeLists "Tame" bölümü).
-//
-// Sıralama: tame, AOT_LINK_LIB_FLAGS'ten (yani -ltulpar_runtime'dan) ÖNCE
-// gelmeli — GNU ld arşivleri soldan sağa çözer; kullanıcı objesinin aot_tm_*
-// referanslarını tame karşılar, tame'in vm_make_* referanslarını sağındaki
-// libtulpar_runtime.a karşılar.
-//
-// Linux'ta -lX11/-lGL gerekmez: raylib'in GLFW'si X11 kütüphanelerini ve GL'i
-// çalışma zamanında dlopen'lar (glad + GLFW modül yükleyicisi); -ldl zaten
-// temel bayraklarda var.
-static const char *tame_link_flags(int uses_tame) {
-  if (!uses_tame) return "";
-#if PLATFORM_WINDOWS
-  return " -ltulpar_tame -lopengl32 -lgdi32 -lwinmm";
-#elif PLATFORM_MACOS
-  return " -ltulpar_tame -framework Cocoa -framework IOKit"
-         " -framework CoreVideo -framework OpenGL"
-         " -framework CoreAudio -framework AudioToolbox";
-#else
-  return " -ltulpar_tame";
-#endif
+// Yerel eklentilerin (K303) link bayraklari: yalniz BU derlemede bir
+// fonksiyonu ya da modulu kullanilan eklentiler (eklentiyi kullanmayan
+// ikili ona baglanmaz). Sira: -ltulpar_runtime'dan ONCE (eklenti arsivi runtime'in tulpar_ext_* ABI'sini
+// cagirabilir; GNU ld soldan saga cozer). Kullanilan bir eklentinin bu hedef
+// icin link bolumu yoksa derleme burada ADIYLA durur.
+static bool ext_link_flags_for(tulpar::ext::Platform target, const char *abi,
+                               std::string &out) {
+  std::string err;
+  if (!tulpar::ext::link_flags(target, abi, out, err)) {
+    fprintf(stderr, "[AOT] %s: %s\n", tulpar::i18n::tr_en("Hata", "Error"), err.c_str());
+    return false;
+  }
+  return true;
 }
 
-// Tulpar Engine (engine/) link bayrakları — yalnız program "engine" import
-// ettiğinde (veya bir eng_* builtin çağırdığında). libtulpar_engine.a (VMValue
-// bindingleri) + engine_bridge (teng_* C ABI) + motor arşivleri. GNU ld arşivleri
-// soldan sağa tek geçişte çözer; motor arşivleri birbirine çapraz bağımlı olduğu
-// için grup içinde verilir. Vulkan ve GLFW dlopen'lanır: link zamanı bağımlılık yok.
-static const char *engine_link_flags(int uses_engine) {
-  if (!uses_engine) return "";
-#if PLATFORM_WINDOWS
-  // Windows: arsivler ayni (cok yonlu bagimli olduklari icin --start-group),
-  // ek olarak MOTORUN KULLANDIGI SISTEM DLL'LERI. Vulkan ve GLFW LINKLENMEZ —
-  // ikisi de calisma zamaninda LoadLibrary ile yukleniyor (platform/dl.hpp),
-  // yani surucu/pencere kutuphanesi olmayan bir makinede program yine acilir.
-  //   winmm/ole32/user32 : miniaudio (WASAPI) ve pencere/COM baslangici
-  //   dbghelp            : cokme raporunun modul cozumu
-  return " -Wl,--start-group -ltulpar_engine -lengine_bridge -lengine_content -lengine_renderer"
-         " -lengine_sim -lengine_rhi -lengine_audio -lengine_core -lengine_platform -lengine_jolt"
-         " -lengine_recast -lengine_meshopt -lengine_astcenc -Wl,--end-group"
-         " -lwinmm -lole32 -luser32 -ldbghelp -lpthread";
-#elif PLATFORM_MACOS
-  return " -ltulpar_engine -lengine_bridge -lengine_content -lengine_renderer -lengine_sim"
-         " -lengine_rhi -lengine_audio -lengine_core -lengine_platform -lengine_jolt -lengine_recast"
-         " -lengine_meshopt -lengine_astcenc -lpthread";
-#else
-  return " -Wl,--start-group -ltulpar_engine -lengine_bridge -lengine_content -lengine_renderer"
-         " -lengine_sim -lengine_rhi -lengine_audio -lengine_core -lengine_platform -lengine_jolt"
-         " -lengine_recast -lengine_meshopt -lengine_astcenc -Wl,--end-group -lpthread";
-#endif
+// Eklenti kullanan bir link dustuyse: linker ciktisindaki tanimsiz sembol
+// eklentinin bildirimi ile arsivleri arasindaki uyusmazligin adidir.
+static void ext_link_failure_hint(const char *log_path) {
+  if (!tulpar::ext::any_used()) return;
+  if (log_path) {
+    if (FILE *f = fopen(log_path, "rb")) {
+      char line[1024];
+      int shown = 0;
+      while (fgets(line, sizeof line, f) && shown < 40) {
+        fputs(line, stderr);
+        shown++;
+      }
+      fclose(f);
+    }
+  }
+  std::string names;
+  for (const auto &e : tulpar::ext::extensions())
+    if (e.used) names += (names.empty() ? "" : ", ") + e.name + " (" + e.manifest_path + ")";
+  fprintf(stderr, "[AOT] %s%s\n",
+          tulpar::i18n::tr_en("Yerel eklenti kullanildi: ", "Native extension used: "),
+          names.c_str());
+  fprintf(stderr, "%s\n",
+          tulpar::i18n::tr_en(
+              "[AOT] 'undefined reference/symbol' satirindaki ad bildirimde (\"symbol\") var "
+              "ama eklentinin arsivlerinde yok: bildirim ile arsiv uyusmuyor ya da "
+              "link.<platform>.libs eksik.",
+              "[AOT] The name on the 'undefined reference/symbol' line is declared in the "
+              "manifest (\"symbol\") but missing from the extension's archives: the manifest "
+              "and the archives disagree, or link.<platform>.libs is incomplete."));
 }
+
+// Android linki icin eklenti bayraklari ({abi} yer tutucusu dolar). Hata
+// basildiysa "" yerine bir isaret donmez — cagiran ext_link_flags_for ile
+// once sinadi (asagida, ABI dongusunden once).
+static std::string android_ext_flags(const char *abi) {
+  std::string out, err;
+  if (!tulpar::ext::link_flags(tulpar::ext::Platform::Android, abi, out, err)) return "";
+  return out + " ";
+}
+
 
 // Parse source code to AST. Caller-provided `source_filename` is
 // optional and only used by parse-time diagnostics for the file path
@@ -1234,7 +1789,14 @@ static ASTNode_C *parse_source(const char *source,
   lexer_free(lexer);
 
   Parser_C *parser = parser_create(tokens, token_count);
+  // Ayristiricinin import on taramasi (enum / tuple imzalari) ana dosyanin
+  // DIZININDEN cozsun — kodgenle ayni kural (oyun geri bildirimi #6).
+  const std::string onceki_dizin = tulpar_parser_get_import_dir();
+  tulpar_parser_set_import_dir(
+      tulpar::imports::dir_of(source_filename ? source_filename : ""));
+  tulpar_parser_begin_program();  // tuple imza tablosu modullere miras (#7)
   ASTNode_C *ast = parser_parse(parser);
+  tulpar_parser_set_import_dir(onceki_dizin);
 
   // Note: tokens are still referenced by AST, careful with cleanup
   parser_free(parser);
@@ -1266,10 +1828,50 @@ AOTResult aot_compile_with_filename(const char *source,
                                          source_filename, /*emit_debug=*/0);
 }
 
+// Çıktının üst dizini yoksa OLUŞTURULUR (K161). Eskiden hiçbir hedef bunu
+// yapmıyordu ve `tulpar build x.tpr yok/alt/out` (yerel, web, android)
+// ayrıştırma + kod üretiminden SONRA obje yazımında çıplak
+// "Error emitting object file: No such file or directory" ile düşüyordu —
+// hangi yolun eksik olduğunu söylemeden. `go build -o` / `cargo` gibi dizini
+// kuruyoruz; üst yol bir DOSYA ise ya da oluşturulamıyorsa yolu adıyla
+// söyleyip derlemeye hiç başlamıyoruz. Kapı: tests/aot_smoke.sh.
+static bool ensure_output_parent_dir(const char *output_name) {
+  if (!output_name || !*output_name) return true;
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::path parent = fs::path(output_name).parent_path();
+  if (parent.empty() || fs::is_directory(parent, ec)) return true;
+  if (fs::exists(parent, ec)) {
+    fprintf(stderr, "%s%s\n",
+            tulpar::i18n::tr_en("[AOT] Hata: cikti dizini bir dizin degil: ",
+                                "[AOT] Error: output directory is not a directory: "),
+            parent.string().c_str());
+    return false;
+  }
+  fs::create_directories(parent, ec);
+  if (ec) {
+    fprintf(stderr, "%s%s (%s)\n",
+            tulpar::i18n::tr_en("[AOT] Hata: cikti dizini olusturulamadi: ",
+                                "[AOT] Error: cannot create output directory: "),
+            parent.string().c_str(), ec.message().c_str());
+    return false;
+  }
+  fprintf(stderr, "%s%s\n",
+          tulpar::i18n::tr_en("[AOT] cikti dizini olusturuldu: ",
+                              "[AOT] created output directory: "),
+          parent.string().c_str());
+  return true;
+}
+
+bool aot_ensure_output_parent_dir(const char *output_name) {
+  return ensure_output_parent_dir(output_name);
+}
+
 AOTResult aot_compile_with_filename_debug(const char *source,
                                           const char *output_name,
                                           const char *source_filename,
                                           int emit_debug_info) {
+  if (!ensure_output_parent_dir(output_name)) return AOT_ERROR_EMIT;
   ASTNode_C *ast;
   {
     AOTPhaseTimer t("parse");
@@ -1298,6 +1900,7 @@ AOTResult aot_compile_with_filename_debug(const char *source,
   backend->source_text = source;
   backend->source_filename = source_filename;
   backend->emit_debug_info = emit_debug_info;
+  tulpar::ext::reset_used();
   // Web hedefi declare_runtime_functions'tan ÖNCE set edilmeli — VMValue
   // çağrı tiplerinin şekli (sret+byval vs SysV) buna bağlı.
   backend->target_web = g_target_web;
@@ -1336,6 +1939,23 @@ AOTResult aot_compile_with_filename_debug(const char *source,
     AOTPhaseTimer t("optimize");
     AOT_PROGRESS("[AOT] Optimizing...\n");
     llvm_backend_optimize(backend);
+  }
+  if (g_sanitize_address) {
+    if (g_target_web || g_target_android) {
+      fprintf(stderr, "%s\n", tulpar::i18n::tr_en(
+          "[AOT] Hata: --sanitize yalniz yerel hedefte destekleniyor.",
+          "[AOT] Error: --sanitize is only supported for the native target."));
+      llvm_backend_destroy(backend);
+      ast_node_free(ast);
+      return AOT_ERROR_CODEGEN;
+    }
+    if (!aot_apply_address_sanitizer(backend)) {
+      llvm_backend_destroy(backend);
+      ast_node_free(ast);
+      return AOT_ERROR_CODEGEN;
+    }
+    // ASan modul kurucusu + global meta verisi tek nesne varsayiyor.
+    backend->bolum_kapali = 1;
   }
 
   // Plan 07 PR 2: close the debug-info graph before any IR consumer
@@ -1382,6 +2002,49 @@ AOTResult aot_compile_with_filename_debug(const char *source,
 
   // Android hedefi: iki ABI için obje + NDK linki + APK staging, sonra çık.
   if (g_target_android) {
+    // Kullanilan bir eklentinin Android link bolumu yoksa NDK'ya bile
+    // gitmeden ADIYLA dur (K303).
+    {
+      std::string probe;
+      if (!ext_link_flags_for(tulpar::ext::Platform::Android, "arm64-v8a", probe)) {
+        llvm_backend_destroy(backend);
+        ast_node_free(ast);
+        return AOT_ERROR_LINK;
+      }
+    }
+    // Kurulu Android kiti (tulpar update --android: exe yaninda android/SURUM)
+    // bu derleyiciyle AYNI surumden olmali: dist/<abi> runtime arsivi bu
+    // derleyicinin urettigi koda linklenir, Obj/dizgi duzeni surumler arasinda
+    // degisti (#449, #454) — eski kit derlemede degil CIHAZDA bozulurdu.
+    // SURUM yoksa (kaynak agaci, elle kurulum) denetim yok.
+    {
+      std::string exe_dir = get_executable_dir();
+      std::string surum_yol = exe_dir.empty() ? std::string() : exe_dir + "/android/SURUM";
+      FILE *sf = surum_yol.empty() ? nullptr : fopen(surum_yol.c_str(), "rb");
+      if (sf) {
+        char buf[128] = {0};
+        size_t n = fread(buf, 1, sizeof(buf) - 1, sf);
+        fclose(sf);
+        while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = 0;
+        std::string beklenen = std::string("TulparLang ") + tulpar::kVersion;
+        if (beklenen != buf && !getenv("TULPAR_ANDROID_KIT_SURUM_IZIN")) {
+          fprintf(stderr,
+                  "[AOT] Android kiti '%s', derleyici '%s' (%s). `tulpar update --android` "
+                  "kiti yeniler; bilerek eski kitle derlemek icin TULPAR_ANDROID_KIT_SURUM_IZIN=1.\n",
+                  buf, beklenen.c_str(), surum_yol.c_str());
+          llvm_backend_destroy(backend);
+          ast_node_free(ast);
+          return AOT_ERROR_LINK;
+        }
+      }
+    }
+    // Android uygulamasinin giris noktasi (ANativeActivity_onCreate ->
+    // android_main -> programin main'i). Eklenti kullanan program (kendi
+    // NativeActivity kabugunu getiren bir eklenti, ornegin tulpar-engine)
+    // onu eklentiden alir; geri kalan her program runtime/android_kabuk.c'yi
+    // (libtulpar_android_kabuk.a). 2026-11-30'a kadar bu kabugu tame
+    // (raylib rcore_android) sagliyordu; tame hatti kaldirildi.
+    const bool android_kabuk = !tulpar::ext::any_used();
     // Arşiv tazeliği NDK aramasından ÖNCE. Sıra önemli: NDK'sız bir makinede
     // sürücü "NDK gerekir" deyip çıkıyordu, yani bayat arşiv uyarısı o yola
     // hiç varmıyordu — üstelik bayatlığı en kolay gözden kaçacağı makine tam
@@ -1390,34 +2053,32 @@ AOTResult aot_compile_with_filename_debug(const char *source,
     for (const char *abi : {"arm64-v8a", "x86_64"}) {
       std::string dist = std::string("android/dist/") + abi;
       warn_if_prebuilt_archive_stale(dist.c_str(),
-                                     "android/build_tame_android.sh");
+                                     "android/build_runtime_android.sh");
     }
     std::string ndk = find_android_ndk();
-    std::string tc = ndk + "/toolchains/llvm/prebuilt/linux-x86_64/bin/";
+    std::string tc = ndk_toolchain_bin(ndk);
     if (ndk.empty()) {
       fprintf(stderr, "%s\n",
               tulpar::i18n::tr_en(
                   "[AOT] Android hedefi icin NDK gerekir: TULPAR_ANDROID_NDK "
                   "ayarlayin ya da Android Studio'dan NDK kurun "
                   "(~/Android/Sdk/ndk/*) "
-                  "(android/build_tame_android.sh ayni NDK'yi kullanir).",
+                  "(android/build_runtime_android.sh ayni NDK'yi kullanir).",
                   "[AOT] The android target needs the NDK: set "
                   "TULPAR_ANDROID_NDK or install the NDK from Android "
                   "Studio (~/Android/Sdk/ndk/*) "
-                  "(android/build_tame_android.sh uses the same NDK)."));
+                  "(android/build_runtime_android.sh uses the same NDK)."));
       llvm_backend_destroy(backend);
       ast_node_free(ast);
       return AOT_ERROR_LINK;
     }
     struct AbiSpec {
       const char *abi;
-      const char *clangxx;
       const char *triple;
     };
     const AbiSpec abis[] = {
-        {"arm64-v8a", "aarch64-linux-android34-clang++",
-         "aarch64-linux-android34"},
-        {"x86_64", "x86_64-linux-android34-clang++", "x86_64-linux-android34"},
+        {"arm64-v8a", "aarch64-linux-android34"},
+        {"x86_64", "x86_64-linux-android34"},
     };
     std::string stage = std::string(output_name) + "_apk";
     std::string extra = aot_extra_link_flags();
@@ -1431,10 +2092,7 @@ AOTResult aot_compile_with_filename_debug(const char *source,
     const uint64_t ir_ozet_once = llvm_backend_module_fingerprint(backend);
     for (const AbiSpec &a : abis) {
       std::string libdir = stage + "/lib/" + a.abi;
-      {
-        std::string mk = "mkdir -p \"" + libdir + "\"";
-        if (system(mk.c_str()) != 0) { /* emit asamasi zaten hata verir */ }
-      }
+      (void)android_mkdirs(libdir);  // basarisizsa emit asamasi hata verir
       std::string obj = stage + "/" + a.abi + ".o";
       AOT_PROGRESS("[AOT] Emitting %s object: %s\n", a.abi, obj.c_str());
       if (llvm_backend_emit_object_for_triple(backend, obj.c_str(),
@@ -1450,7 +2108,7 @@ AOTResult aot_compile_with_filename_debug(const char *source,
       //   çekilmezse Android loader aktiviteyi başlatamaz.
       // -Wl,-z,max-page-size=16384: Android 15+ 16KB sayfa imajları
       //   (emülatör dahil) 16K hizali .so ister.
-      std::string cmd = tc + a.clangxx + " -shared -static-libstdc++" +
+      std::string cmd = ndk_clangxx(tc, a.triple) + " -shared -static-libstdc++" +
                         " -u ANativeActivity_onCreate" +
                         // --no-undefined: eksik sembolü dlopen anında değil
                         // LİNK anında yakala (async stub'ları eksikse burada
@@ -1458,26 +2116,21 @@ AOTResult aot_compile_with_filename_debug(const char *source,
                         " -Wl,--no-undefined" +
                         " -Wl,-z,max-page-size=16384" + " -o \"" + libdir +
                         "/libtulpargame.so\" \"" + obj + "\" " +
-                        build_android_link_search_dirs(a.abi) +
-                        (backend->uses_engine
-                             ? "-Wl,--start-group -ltulpar_engine_android -lengine_content "
-                               "-lengine_renderer -lengine_sim -lengine_rhi -lengine_audio "
-                               "-lengine_core -lengine_platform -lengine_jolt -lengine_recast "
-                               "-lengine_meshopt -lengine_astcenc -Wl,--end-group -ltulpar_runtime_android "
-                               "-landroid -llog -lOpenSLES -lm -ldl"
-                             : "-ltulpar_tame_android -ltulpar_runtime_android "
-                               "-landroid -llog -lEGL -lGLESv2 -lOpenSLES -lm -ldl") +
+                        build_android_link_search_dirs(a.abi) + android_ext_flags(a.abi) +
+                        (android_kabuk ? "-ltulpar_android_kabuk " : "") +
+                        "-ltulpar_runtime_android -landroid -llog " +
+                        "-lOpenSLES -lm -ldl" +
                         extra + " 2>&1";
       {
         std::string dist = std::string("android/dist/") + a.abi;
         warn_if_prebuilt_archive_stale(dist.c_str(),
-                                       "android/build_tame_android.sh");
+                                       "android/build_runtime_android.sh");
       }
       AOT_PROGRESS("[AOT] Linking %s: libtulpargame.so\n", a.abi);
       int rc;
       {
         AOTPhaseTimer t("link-android");
-        rc = system(cmd.c_str());
+        rc = android_system(cmd);
       }
       if (rc != 0) {
         fprintf(stderr,
@@ -1488,9 +2141,9 @@ AOTResult aot_compile_with_filename_debug(const char *source,
         fprintf(stderr, "%s\n",
                 tulpar::i18n::tr_en(
                     "[AOT] Android linki icin android/dist arsivleri gerekir: "
-                    "once android/build_tame_android.sh calistirin.",
+                    "once android/build_runtime_android.sh calistirin.",
                     "[AOT] The android link needs the android/dist archives: "
-                    "run android/build_tame_android.sh first."));
+                    "run android/build_runtime_android.sh first."));
         llvm_backend_destroy(backend);
         ast_node_free(ast);
         return AOT_ERROR_LINK;
@@ -1522,11 +2175,8 @@ AOTResult aot_compile_with_filename_debug(const char *source,
           AOT_PROGRESS("[AOT] %s: strip ATLANDI (TULPAR_ANDROID_NO_STRIP), %.1f MB\n", a.abi,
                        before / 1048576.0);
         } else {
-          std::string mk = "mkdir -p \"" + symdir + "\"";
-          if (system(mk.c_str()) != 0) { /* kopyalama asagida zaten hata verir */ }
-          std::string keep = "cp \"" + so + "\" \"" + symdir + "/libtulpargame.so\"";
-          int krc = system(keep.c_str());
-          if (krc != 0) {
+          (void)android_mkdirs(symdir);  // basarisizsa kopya asagida duser
+          if (!android_copy_file(so, symdir + "/libtulpargame.so")) {
             // Sembolleri saklayamiyorsak STRIPLEMEYIZ: teshis yetenegini
             // sessizce kaybetmektense buyuk .so ile devam etmek yeglenir.
             fprintf(stderr, "%s\n",
@@ -1534,8 +2184,8 @@ AOTResult aot_compile_with_filename_debug(const char *source,
                         "[AOT] Uyari: sembol kopyasi alinamadi, strip yapilmadi (buyuk .so).",
                         "[AOT] Warning: could not save the symbol copy, so no strip (large .so)."));
           } else {
-            std::string scmd = tc + "llvm-strip --strip-unneeded \"" + so + "\" 2>&1";
-            int src2 = system(scmd.c_str());
+            std::string scmd = ndk_tool(tc, "llvm-strip") + " --strip-unneeded \"" + so + "\" 2>&1";
+            int src2 = android_system(scmd);
             long long after = file_size_bytes(so.c_str());
             if (src2 != 0 || after <= 0 || after >= before) {
               fprintf(stderr, "%s\n",
@@ -1572,7 +2222,19 @@ AOTResult aot_compile_with_filename_debug(const char *source,
     // etiket çıktı adının taban kısmı). İkon varsa staging res/'ine kopyalanır.
     const char *label = output_name;
     if (const char *slash = strrchr(output_name, '/')) label = slash + 1;
+#if PLATFORM_WINDOWS
+    // `C:\...\oyun`: ters bölü de ayraç — yoksa etiket (ve ondan türeyen paket
+    // kimliği) bütün yol olurdu.
+    if (const char *bs = strrchr(label, '\\')) label = bs + 1;
+#endif
     AndroidAppConfig app_cfg = load_android_app_config(stage, label);
+    if (!app_cfg.error.empty()) {
+      fprintf(stderr, "[AOT] [android] %s: %s\n",
+              tulpar::i18n::tr_en("Hata", "Error"), app_cfg.error.c_str());
+      llvm_backend_destroy(backend);
+      ast_node_free(ast);
+      return AOT_ERROR_LINK;
+    }
     write_android_manifest(stage, app_cfg);
     write_android_resources(stage, app_cfg);   // splash teması + adaptive ikon
     printf("[AOT] Successfully created: %s/ (lib/arm64-v8a + lib/x86_64 + "
@@ -1595,13 +2257,16 @@ AOTResult aot_compile_with_filename_debug(const char *source,
         return AOT_ERROR_LINK;
       }
       std::string aab = std::string(output_name) + ".aab";
-      std::string cmd =
-          "bash \"" + script + "\" \"" + stage + "\" \"" + aab + "\"";
       AOT_PROGRESS("[AOT] Packaging AAB: %s\n", aab.c_str());
       int rc;
       {
         AOTPhaseTimer t("package-aab");
-        rc = system(cmd.c_str());
+        rc = android_paketle(script, stage, aab);
+      }
+      if (rc == -1) {  // bash yok — sebep yukarida basildi
+        llvm_backend_destroy(backend);
+        ast_node_free(ast);
+        return AOT_ERROR_LINK;
       }
       if (rc != 0) {
         fprintf(stderr,
@@ -1638,13 +2303,16 @@ AOTResult aot_compile_with_filename_debug(const char *source,
         return AOT_ERROR_LINK;
       }
       std::string apk = std::string(output_name) + ".apk";
-      std::string cmd =
-          "bash \"" + script + "\" \"" + stage + "\" \"" + apk + "\"";
       AOT_PROGRESS("[AOT] Packaging APK: %s\n", apk.c_str());
       int rc;
       {
         AOTPhaseTimer t("package-apk");
-        rc = system(cmd.c_str());
+        rc = android_paketle(script, stage, apk);
+      }
+      if (rc == -1) {  // bash yok — sebep yukarida basildi
+        llvm_backend_destroy(backend);
+        ast_node_free(ast);
+        return AOT_ERROR_LINK;
       }
       if (rc != 0) {
         fprintf(stderr,
@@ -1689,8 +2357,7 @@ AOTResult aot_compile_with_filename_debug(const char *source,
     }
   }
 
-  // Link using the driver from aot_link_driver() — clang++ by default,
-  // TULPAR_CC overrides it (need a C++ driver: tulpar_runtime is C++).
+  // Link using clang++ (need C++ runtime for tulpar_runtime).
   // `-g` is forwarded to clang when --debug was requested so debug
   // sections emitted in the object file survive linking into the
   // final binary. Today the object has no `!dbg` metadata yet
@@ -1700,19 +2367,31 @@ AOTResult aot_compile_with_filename_debug(const char *source,
   AOT_PROGRESS("[AOT] Linking executable: %s\n", exe_filename);
   std::string search_dirs = build_link_search_dirs();
   std::string extra_flags = aot_extra_link_flags();
-  const char *debug_flag = emit_debug_info ? "-g " : "";
-  char link_cmd[2048];
+  // --sanitize=address: ASan runtime'ı linkle (enstrümantasyon yukarıda).
+  const char *debug_flag = g_sanitize_address
+                               ? (emit_debug_info ? "-g -fsanitize=address "
+                                                  : "-fsanitize=address ")
+                               : (emit_debug_info ? "-g " : "");
+  // 8 KB: eklenti bayraklari (mutlak -L dizinleri + arsiv listesi) eklenince
+  // 2 KB'a yaklasiyordu ve snprintf SESSIZCE keserdi — kesik bir link satiri
+  // "kitaplik bulunamadi" diye yanlis yere baktirirdi.
+  char link_cmd[8192];
+  std::string ext_flags;
+  if (!ext_link_flags_for(g_target_web ? tulpar::ext::Platform::Web
+                                       : tulpar::ext::host_platform(),
+                          nullptr, ext_flags)) {
+    llvm_backend_ek_nesneleri_sil(backend, nullptr);
+    llvm_backend_destroy(backend);
+    ast_node_free(ast);
+    return AOT_ERROR_LINK;
+  }
   if (g_target_web) {
     // Web hedefi: em++ (Emscripten) linkler → <out>.html + .js + .wasm.
-    // - USE_GLFW=3: raylib PLATFORM_WEB, Emscripten'in GLFW JS
-    //   implementasyonunu kullanır (rglfw.c web arşivinde yok).
-    // - ASYNCIFY: Tulpar oyunları bloklu `while (running())` döngüsü yazar;
-    //   raylib'in EndDrawing'i web'de emscripten_sleep çağırır — ASYNCIFY
-    //   bunu tarayıcının event-loop'una çevirir.
-    // - Arşiv sırası native ile aynı: tame, runtime'dan önce.
-    // - TULPAR_WEB_ASSETS=<dizin> → --preload-file (oyun varlıkları sanal
-    //   dosya sistemine aynı yolda gömülür).
-    warn_if_prebuilt_archive_stale("wasm/dist", "wasm/build_tame_web.sh");
+    // - ASYNCIFY: async/await web'de emscripten_fiber_* ile koşar (K233) ve
+    //   fiber'ler ASYNCIFY ister.
+    // - TULPAR_WEB_ASSETS=<dizin> → --preload-file (dosyalar sanal dosya
+    //   sistemine aynı yolda gömülür).
+    warn_if_prebuilt_archive_stale("wasm/dist", "wasm/build_runtime_web.sh");
     std::string web_dirs = build_web_link_search_dirs();
     std::string preload;
     if (const char *assets = getenv("TULPAR_WEB_ASSETS"); assets && *assets) {
@@ -1724,56 +2403,58 @@ AOTResult aot_compile_with_filename_debug(const char *source,
     // tampona yazılır; Tulpar main'i entry-hoisted VMValue alloca'larıyla
     // dolu olduğundan varsayılan 4KB kolayca taşar ("Aborted(Asyncify
     // stack overflow)") — 128KB güvenli.
-    // EXPORTED_RUNTIME_METHODS=HEAPF32: raylib'in ses arka ucu (miniaudio,
-    // raudio.c) ScriptProcessorNode geri-çağrısında `Module.HEAPF32.buffer`
-    // okur. Emscripten (>=3.x, burada 5.0) HEAP view'lerini artık Module'e
-    // OTOMATİK bağlamaz → `Module.HEAPF32` undefined → ses açan her oyun
-    // (load_sound/load_music) her audio-frame'de "Cannot read properties of
-    // undefined (reading 'buffer')" ile çöker. HEAPF32'yi Module'e export
-    // etmek (büyümede otomatik yeniden atanır) bunu giderir; sessiz oyunlar
-    // için de zararsız.
     snprintf(
         link_cmd, sizeof(link_cmd),
-        "em++ %s -o %s.js -O2 -sUSE_GLFW=3 -sASYNCIFY "
+        "em++ \"%s\" -o \"%s.js\" -O2 -sASYNCIFY "
         "-sASYNCIFY_STACK_SIZE=131072 "
         "-sALLOW_MEMORY_GROWTH -sSTACK_SIZE=2097152 "
-        "-sEXPORTED_RUNTIME_METHODS=HEAPF32 "
-        "%s-ltulpar_tame_web -ltulpar_runtime_web%s%s 2>&1",
-        obj_filename, exe_filename, web_dirs.c_str(), preload.c_str(),
+        "%s%s -ltulpar_runtime_web%s%s 2>&1",
+        obj_filename, exe_filename, web_dirs.c_str(), ext_flags.c_str(), preload.c_str(),
         extra_flags.c_str());
   } else {
-  // Yollar TIRNAKLI: bosluklu dosya/dizin adlari komutu bolmesin (aot_shell_quote).
-  const std::string q_obj = aot_shell_quote(obj_filename);
-  const std::string q_exe = aot_shell_quote(aot_exe_output_name(exe_filename));
   snprintf(
       link_cmd, sizeof(link_cmd),
-      "%s %s%s -o %s %s %s%s%s%s%s 2>&1",
-      aot_link_driver(), debug_flag, q_obj.c_str(), q_exe.c_str(),
+      "%s %s%s -o \"%s%s\" %s %s%s%s%s 2>&1",
+      aot_link_driver(), debug_flag,
+      llvm_backend_link_nesneleri(backend, obj_filename), exe_filename, AOT_EXE_SUFFIX,
       AOT_LINK_PIE_FLAG, search_dirs.c_str(),
-      tame_link_flags(backend->uses_tame), engine_link_flags(backend->uses_engine), " " AOT_LINK_LIB_FLAGS,
-      extra_flags.c_str());
+      ext_flags.c_str(), " " AOT_LINK_LIB_FLAGS,
+      (extra_flags + AOT_LINK_SON_KITAPLIKLAR).c_str());
   }
 
   int link_result;
+#if PLATFORM_WINDOWS && defined(__MINGW32__)
+  if (!g_target_web && !aot_windows_crt_uyumlu(aot_link_driver())) {
+    llvm_backend_ek_nesneleri_sil(backend, nullptr);
+    llvm_backend_destroy(backend);
+    ast_node_free(ast);
+    return AOT_ERROR_LINK;
+  }
+#endif
   {
     AOTPhaseTimer t("link");
-    link_result = system(link_cmd);
+    link_result = aot_link_kostur(link_cmd);
   }
+  // Bolumlu uretimin nesneleri linkten sonra siliniyor — `x.o` DAHIL: o
+  // yalniz ilk bolum, tek basina linklenemez; yaniltici bir artik birakmak
+  // yerine hic birakma. Tek nesne yolunda (bolunmeyen program) bu cagri bir
+  // sey yapmaz ve `x.o` eskisi gibi kalir.
+  llvm_backend_ek_nesneleri_sil(backend, nullptr);
   if (link_result != 0) {
     fprintf(stderr, tulpar::i18n::tr_for_en(
-            "[AOT] Error: Linking failed (code %d) using '%s'. Check the toolchain installation and libraries "
-            "(set TULPAR_CC to pick a different linker driver).\n"),
-            link_result, aot_link_driver());
+            "[AOT] Error: Linking failed (code %d). Check clang installation and libraries.\n"),
+            link_result);
+    ext_link_failure_hint(nullptr);  // linker ciktisi zaten yukarida
     if (g_target_web) {
       fprintf(stderr, "%s\n",
               tulpar::i18n::tr_en(
                   "[AOT] Web hedefi icin em++ gerekir: 'source "
                   "wasm/emsdk/emsdk_env.sh' calistirin ve wasm/dist "
-                  "arsivlerinin (wasm/build_tame_web.sh) mevcut olduguna "
+                  "arsivlerinin (wasm/build_runtime_web.sh) mevcut olduguna "
                   "emin olun.",
                   "[AOT] The web target needs em++: run 'source "
                   "wasm/emsdk/emsdk_env.sh' and make sure the wasm/dist "
-                  "archives (wasm/build_tame_web.sh) exist."));
+                  "archives (wasm/build_runtime_web.sh) exist."));
     }
     llvm_backend_destroy(backend);
     ast_node_free(ast);
@@ -1832,6 +2513,7 @@ static AOTResult aot_compile_silent(const char *source,
   backend->quiet = 1; // Suppress [AOT] messages
   backend->source_text = source;
   backend->source_filename = source_filename;
+  tulpar::ext::reset_used();
 
   llvm_backend_compile(backend, ast);
   if (backend->had_error) {
@@ -1855,32 +2537,50 @@ static AOTResult aot_compile_silent(const char *source,
   // Link silently (suppress output)
   std::string silent_search_dirs = build_link_search_dirs();
   std::string silent_extra_flags = aot_extra_link_flags();
-  // Yollar TIRNAKLI (bkz. aot_shell_quote): bosluklu ad komutu bolmesin.
-  const std::string q_obj = aot_shell_quote(obj_filename);
-  const std::string q_exe = aot_shell_quote(aot_exe_output_name(exe_filename));
-  char link_cmd[2048];
+  std::string silent_ext_flags;
+  if (!ext_link_flags_for(tulpar::ext::host_platform(), nullptr, silent_ext_flags)) {
+    remove(obj_filename);
+    llvm_backend_ek_nesneleri_sil(backend, obj_filename);
+    llvm_backend_destroy(backend);
+    ast_node_free(ast);
+    return AOT_ERROR_LINK;
+  }
+  // Eklenti kullaniliyorsa linker ciktisi SESSIZCE atilmaz, bir dosyaya
+  // yazilir: dusen bir eklenti linkinde tanimsiz sembolun ADI tek tanidir
+  // ("AOT derleme/baglama basarisiz" tek basina nereye bakilacagini soylemez).
+  const bool ext_used = tulpar::ext::any_used();
+  std::string link_log = std::string(output_name) + ".link.log";
 #if PLATFORM_WINDOWS
-  snprintf(
-      link_cmd, sizeof(link_cmd),
-      "%s %s -o %s %s %s%s%s%s%s 2>NUL",
-      aot_link_driver(), q_obj.c_str(), q_exe.c_str(),
-      AOT_LINK_PIE_FLAG, silent_search_dirs.c_str(),
-      tame_link_flags(backend->uses_tame), engine_link_flags(backend->uses_engine), " " AOT_LINK_LIB_FLAGS,
-      silent_extra_flags.c_str());
+  std::string redirect = ext_used ? (" >\"" + link_log + "\" 2>&1") : std::string(" 2>NUL");
 #else
+  std::string redirect = ext_used ? (" >\"" + link_log + "\" 2>&1") : std::string(" 2>/dev/null");
+#endif
+  char link_cmd[8192];
   snprintf(
       link_cmd, sizeof(link_cmd),
-      "%s %s -o %s %s %s%s%s%s%s 2>/dev/null",
-      aot_link_driver(), q_obj.c_str(), q_exe.c_str(),
+      "%s %s -o \"%s%s\" %s %s%s%s%s%s",
+      aot_link_driver(), llvm_backend_link_nesneleri(backend, obj_filename),
+      exe_filename, AOT_EXE_SUFFIX,
       AOT_LINK_PIE_FLAG, silent_search_dirs.c_str(),
-      tame_link_flags(backend->uses_tame), engine_link_flags(backend->uses_engine), " " AOT_LINK_LIB_FLAGS,
-      silent_extra_flags.c_str());
-#endif
+      silent_ext_flags.c_str(), " " AOT_LINK_LIB_FLAGS,
+      (silent_extra_flags + AOT_LINK_SON_KITAPLIKLAR).c_str(), redirect.c_str());
 
-  int link_result = system(link_cmd);
+#if PLATFORM_WINDOWS && defined(__MINGW32__)
+  if (!aot_windows_crt_uyumlu(aot_link_driver())) {
+    remove(obj_filename);
+    llvm_backend_ek_nesneleri_sil(backend, obj_filename);
+    llvm_backend_destroy(backend);
+    ast_node_free(ast);
+    return AOT_ERROR_LINK;
+  }
+#endif
+  int link_result = aot_link_kostur(link_cmd);
+  if (link_result != 0 && ext_used) ext_link_failure_hint(link_log.c_str());
+  if (ext_used) remove(link_log.c_str());
 
   // Cleanup object file
   remove(obj_filename);
+  llvm_backend_ek_nesneleri_sil(backend, obj_filename);
 
   llvm_backend_destroy(backend);
   ast_node_free(ast);
@@ -1904,19 +2604,157 @@ void aot_set_run_args(const char *quoted) {
   g_tulpar_run_args = quoted ? quoted : "";
 }
 
+static int g_last_run_exit_code = 0;
+int aot_last_run_exit_code(void) { return g_last_run_exit_code; }
+
 AOTResult aot_compile_and_run_silent(const char *source) {
   return aot_compile_and_run_silent_with_filename(source, nullptr);
 }
 
+// system() donusunu surucu sonucuna cevir (programin cikis kodu korunur).
+static AOTResult aot_run_status(int run_result) {
+  // The compile + link already succeeded (callers return early otherwise),
+  // so a non-zero status here means the PROGRAM ran and exited non-zero — not
+  // a toolchain failure. Report it as AOT_RAN_NONZERO so the driver propagates
+  // the failure without the misleading "compile/link failed" banner.
+#if !PLATFORM_WINDOWS
+  // Ctrl+C (SIGINT) on a long-running server is a normal stop, not a failure.
+  if (WIFSIGNALED(run_result) && WTERMSIG(run_result) == SIGINT) {
+    g_last_run_exit_code = 0;
+    return AOT_OK;
+  }
+  // Keep the program's own exit code (the driver used to flatten every
+  // non-zero status to 1: `exit(3)` -> 1, measured 2026-09-28). system()
+  // returns a wait status here, not the code; a signal death is reported
+  // the way shells do, 128 + signal (SIGSEGV -> 139).
+  if (WIFEXITED(run_result)) g_last_run_exit_code = WEXITSTATUS(run_result);
+  else if (WIFSIGNALED(run_result)) g_last_run_exit_code = 128 + WTERMSIG(run_result);
+  else g_last_run_exit_code = run_result == 0 ? 0 : 1;
+#else
+  // On Windows system() returns the program's exit code itself.
+  g_last_run_exit_code = run_result;
+#endif
+  return (run_result == 0) ? AOT_OK : AOT_RAN_NONZERO;
+}
+
+// Mutlak yollu bir ikiliyi (onbellek deposu) kabuk uzerinden calistir.
+// POSIX: tek tirnak. Windows: cmd.exe /c komutun ILK ve SON tirnagini soyar
+// (yol + argumanlarda birden cok tirnak varken "eski davranis"); butun komut
+// bir cift tirnak daha sarilir ki yol (%LOCALAPPDATA% altinda bosluk
+// olabilir) tirnakli kalsin. Argumanlar zaten CRT kuraliyla alintili.
+static AOTResult aot_run_binary_at(const std::string &exe) {
+#if PLATFORM_WINDOWS
+  std::string win = exe;
+  for (char &c : win)
+    if (c == '/') c = '\\';
+  std::string cmd = "\"\"" + win + "\"";
+  if (!g_tulpar_run_args.empty()) cmd += " " + g_tulpar_run_args;
+  cmd += "\"";
+#else
+  std::string cmd = "'";
+  for (char c : exe) {
+    if (c == '\'') cmd += "'\\''";
+    else cmd += c;
+  }
+  cmd += "'";
+  if (!g_tulpar_run_args.empty()) cmd += " " + g_tulpar_run_args;
+#endif
+  fflush(stdout);
+  fflush(stderr);
+  return aot_run_status(system(cmd.c_str()));
+}
+
+// CALISTIRMA YOLU ONBELLEGI (2026-10-05). `tulpar dosya.tpr` her kosuda
+// bastan derliyordu: 28 satirlik wings ornegi ~0,56 s, nbody ~0,40 s, bos
+// program ~46 ms (Ryzen 7 9800X3D, v3.39.6). Ikili artik icerik adresli
+// anahtarin adiyla <kok>/run/ altinda duruyor ve isabette DOGRUDAN oradan
+// calisiyor (kopya yok). Yazma: gecici ad -> asla-uzerine-yazmayan yayim
+// (aot_cache.cpp run_publish); N surec ayni programi ayni anda derlerse
+// her biri kendi gecici ikilisini uretir, yarisi kazanan yayimlar, digerleri
+// onunkini kullanir. Derlemenin stderr'i (kodgen uyarilari) yakalanip ikiliyle
+// saklanir ve isabette yeniden basilir; [typecheck] on gecisi zaten her
+// kosuda calisiyor (surucu onu onbellekten once kosturur).
+// false = onbellek bu kosuda kullanilamadi (cagiran eski yola duser).
+static bool aot_run_via_cache(const char *source, const char *source_filename,
+                              AOTResult &out) {
+  namespace oc = tulpar::cache;
+  const auto t0 = std::chrono::steady_clock::now();
+  auto ms_since = [](std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+  };
+  oc::Key key = oc::compute_key(oc::Mode::Run, source, source_filename, nullptr);
+  if (!key.ok) {
+    oc::report("anahtar kurulamadi (%s): onbelleksiz", key.why.c_str());
+    return false;
+  }
+  oc::report_material(key);
+  std::string exe, diag;
+  if (oc::run_lookup(key, exe, diag)) {
+    oc::report("isabet calistir %s (anahtar %.1f ms)", key.hex.c_str(), ms_since(t0));
+    if (!diag.empty()) {
+      fwrite(diag.data(), 1, diag.size(), stderr);
+      fflush(stderr);
+    }
+    out = aot_run_binary_at(exe);
+    return true;
+  }
+  const std::string base = oc::run_staging_base();
+  if (base.empty()) {
+    oc::report("depo dizini kurulamadi: onbelleksiz");
+    return false;
+  }
+  const auto t1 = std::chrono::steady_clock::now();
+  oc::StderrCapture cap;
+  const bool capturing = cap.begin(base + ".stderr");
+  oc::record_begin();
+  AOTResult r = aot_compile_silent(source, base.c_str(), source_filename);
+  const std::vector<std::string> read = oc::record_end();
+  const std::string captured = capturing ? cap.end() : std::string();
+  const std::string built = base + AOT_EXE_SUFFIX;
+  if (r != AOT_OK) {
+    remove(built.c_str());
+    remove((base + ".o").c_str());
+    out = r;
+    return true;
+  }
+  std::string missing, final_exe;
+  const bool covered = oc::inputs_covered(key, read, missing);
+  if (covered && capturing && oc::run_publish(key, built, captured, final_exe)) {
+    oc::report("iska calistir %s: derlendi (%.0f ms), yayimlandi", key.hex.c_str(), ms_since(t1));
+    out = aot_run_binary_at(final_exe);
+    oc::evict();  // program bittikten SONRA: baslangici geciktirmesin
+    return true;
+  }
+  // Yayimlanamadi (kapsanmayan girdi / stderr yakalanamadi / dizin
+  // yazilamiyor): bu kosu icin gecici ikiliyi calistir ve sil — eski davranis.
+  oc::report("iska calistir %s: derlendi (%.0f ms), YAYIMLANMADI — %s%s", key.hex.c_str(),
+             ms_since(t1),
+             !covered ? "kapsanmayan girdi " : (!capturing ? "stderr yakalanamadi" : "yayim basarisiz"),
+             !covered ? missing.c_str() : "");
+  out = aot_run_binary_at(built);
+  remove(built.c_str());
+  return true;
+}
+
 AOTResult aot_compile_and_run_silent_with_filename(const char *source,
                                                    const char *source_filename) {
+  {
+    std::string why;
+    if (tulpar::cache::usable(why)) {
+      AOTResult r;
+      if (aot_run_via_cache(source, source_filename, r)) return r;
+    } else {
+      tulpar::cache::report("kapali (%s): gecici ikiliyle kosuluyor", why.c_str());
+    }
+  }
 #if PLATFORM_WINDOWS
-  // SÜRECE ÖZGÜ ad — POSIX dalındaki (aşağıda) gerekçenin aynısı, ama burada
-  // uzun süre EKSİKTİ: sabit `tulpar_run_tmp` yüzünden aynı dizinde koşan iki
-  // `tulpar x.tpr` birbirinin nesnesini/ikilisini eziyordu ve hata
-  // "AOT derleme/bağlama başarısız: clang ve libtulpar_runtime.a mevcut mu?"
-  // gibi tamamen alakasız görünüyordu (ölçüldü 2026-09-18, Tuzaklar 9e).
-  std::string run_base = ".tulpar_run" + std::to_string((long)GetCurrentProcessId());
+  // SURECE OZGU ad — asagidaki POSIX dalindaki gerekceyle ayni sinif, burada
+  // gec yakalandi: sabit `tulpar_run_tmp` iki `tulpar` ayni dizinde ayni anda
+  // kosunca birinin .o/.exe'sini oteki eziyor ya da siliyor. Olculdu
+  // (2026-10-05, Windows CI, PR #469): `build.sh suites` paketleri paralel
+  // kosunca 117 paketin hepsi "AOT compile/link failed" ile dustu.
+  std::string run_base = std::string("tulpar_run_tmp.") +
+                         std::to_string((long)_getpid());
   const char *base = run_base.c_str();
   AOTResult result = aot_compile_silent(source, base, source_filename);
   if (result != AOT_OK) {
@@ -1924,18 +2762,8 @@ AOTResult aot_compile_and_run_silent_with_filename(const char *source,
   }
   // cmd.exe does not auto-search the current directory unless an explicit
   // path is given, so prefix with .\ to ensure the binary is found.
-  std::string run_cmd = aot_shell_quote(".\\" + run_base + ".exe");
+  std::string run_cmd = ".\\" + run_base + ".exe";
   if (!g_tulpar_run_args.empty()) run_cmd += " " + g_tulpar_run_args;
-  // DIS TIRNAK CIFTI — cmd.exe'nin en bilinen kurali. `system()` Windows'ta
-  // `cmd.exe /c <satir>` calistiriyor ve cmd, satir bir tirnakla BASLIYORSA
-  // satirin ILK ve SON tirnagini atiyor. Tek tirnakli belirtec varken bu
-  // kazara dogru sonuc veriyordu (atilanlar exe'nin kendi tirnaklariydi);
-  // argumanlar da tirnaklanir tirnaklanmaz satir bozuluyor ve cmd program
-  // adini `.\prog.exe" "ilk_arg` diye okuyor. Olculdu 2026-09-19:
-  //   '.\.tulpar_run23260.exe" "examples' is not recognized as an internal...
-  // Tamami bir tirnak cifti daha icine alininca cmd'nin attigi tirnaklar O
-  // CIFT oluyor ve geriye dogru satir kaliyor. Argumansiz durumda da zararsiz.
-  run_cmd = "\"" + run_cmd + "\"";
   int run_result = system(run_cmd.c_str());
   remove((run_base + ".exe").c_str());
   remove((run_base + ".ll").c_str());
@@ -1960,18 +2788,7 @@ AOTResult aot_compile_and_run_silent_with_filename(const char *source,
   remove(run_base.c_str());
   remove((run_base + ".ll").c_str());
 #endif
-
-  // The compile + link already succeeded above (we returned early otherwise),
-  // so a non-zero status here means the PROGRAM ran and exited non-zero — not
-  // a toolchain failure. Report it as AOT_RAN_NONZERO so the driver propagates
-  // the failure without the misleading "compile/link failed" banner.
-#if !PLATFORM_WINDOWS
-  // Ctrl+C (SIGINT) on a long-running server is a normal stop, not a failure.
-  if (WIFSIGNALED(run_result) && WTERMSIG(run_result) == SIGINT) {
-    return AOT_OK;
-  }
-#endif
-  return (run_result == 0) ? AOT_OK : AOT_RAN_NONZERO;
+  return aot_run_status(run_result);
 }
 
 // Check-only pipeline: parse + codegen pass, no optimisation, no object

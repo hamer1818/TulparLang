@@ -1,0 +1,506 @@
+// D3 DERINLIK KATMANI (Bellek RFC D3 "noktayi asan kap", 2026-11-30).
+//
+// Kontrol noktalari ic ice acilinca ikisi de "gecici" sayiliyordu: dis
+// noktada kurulan kaba ic noktada yazilan deger (dizgi, kap, anahtar,
+// kapanis) ya da arena kabinin buyuyen tamponu ic drop'ta birakiliyordu.
+// Olculen (2026-11-30, normal kipte bile): kap cop dizgi okuyordu
+// (`cop-0-...`), json elemanlari `[0, 0]`, `keys()` sonucu `<object>`,
+// anahtarlar bozuk ve bir desen SIGSEGV.
+//
+// Simdi (runtime_bindings.cpp "D3 DERINLIK KATMANI") bolgedeki her nesne
+// kuruldugu nokta derinligini tasir, arena nesnesinin derinligi adresinden
+// cikar. Deger kabindan derindeyse kabin derinligine kopyalanir; kopya o
+// derinlik geri sarilinca birakilir. Nokta DISINDA kurulan arena kabi
+// (`fromJson`, `keys`, `range` sonucu) derinlik 0 sayilir: tek nokta icinden
+// yazmak da artik guvenli (eskiden o da sarkiyordu).
+//
+// Noktayi asan YEREL degisken (Kural 4.2, `acc = acc + x`): yerel atama bir
+// store, calisma zamani bariyeri gormez. Derleyici `arena_save` cagiran
+// fonksiyonda nesne tutabilecek her yerelin bildirim derinligini saklar ve
+// atamayi (`=`, `+=`, struct dizisi yeniden kurma) o derinlige kopyalar
+// (llvm_backend.cpp "D3 yerel"). Asagidaki `yerel:` testleri. KONTROL
+// (2026-11-30, iki kip, her test TEK BASINA): TULPAR_YEREL_DERIN_SINAMA=kapat
+// (bariyer uretilmez) -> 10 islevsel yerel testinin 10'u KIRMIZI (`<object>`,
+// cop dizgi ya da cokme); heap testi bariyersiz dogal olarak yesil, onu
+// sabotajlar olcuyor: kopya kaliciya (aot_persist) -> +50000 KB KIRMIZI;
+// kapanmis noktada bildirilen yerelin derinligi inmiyor -> "derinligi iner"
+// KIRMIZI.
+//
+// Zehir kipinde de kosar (tests/sarkan_isaretci.sh butun paketleri zehirde
+// kosar). KONTROL: duzeltmesiz runtime (main c3388236) ilk testte SIGSEGV;
+// o atlaninca digerleri cop dizgi / null / <object> okuyor.
+// SABOTAJ (2026-11-30, elle, iki kip): bariyerin derin kolu kapali -> 10/12
+// KIRMIZI; arena tamponu kabin derinliginde degil -> arena + isci KIRMIZI;
+// anahtar kabin derinliginde degil -> anahtar + nokta-disi KIRMIZI; ek liste
+// hic birakilmiyor -> normal kipte heap testi KIRMIZI (cokme); terfi eden
+// nesne derinligine bakilmadan birakiliyor -> kapanis ortami terfisi KIRMIZI.
+// Calistir (depo kokunden): ./tulpar tests/d3_derinlik.test.tpr
+import "test";
+
+func _cop() {
+    for (int j = 0; j < 60; j++) {
+        json c = {"c": "cop-" + toString(j) + "-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "l": [j, j]};
+        str[] d = ["d-" + toString(j)];
+    }
+}
+
+// Dis nokta: malloc kap; ic noktada dizgi deger + gecici anahtar.
+func _kap_dizgi(): str {
+    int w1 = arena_save();
+    json kap = {};
+    for (int i = 0; i < 3; i++) {
+        int w2 = arena_save();
+        kap["k" + toString(i)] = "deger-" + toString(i) + "-uzun-metin";
+        arena_drop(w2);
+        _cop();
+    }
+    str r = persist(toString(kap));
+    arena_drop(w1);
+    return r;
+}
+
+func run_dis_kaba_dizgi_ve_anahtar() {
+    assert_eq_str(_kap_dizgi(), "{\"k0\": \"deger-0-uzun-metin\", \"k1\": \"deger-1-uzun-metin\", \"k2\": \"deger-2-uzun-metin\"}");
+}
+
+// Ic noktada kurulan json kabi dis diziye.
+func _kap_kap(): str {
+    int w1 = arena_save();
+    json liste = [];
+    for (int i = 0; i < 3; i++) {
+        int w2 = arena_save();
+        push(liste, {"ad": "e-" + toString(i), "l": [i, i + 1]});
+        arena_drop(w2);
+        _cop();
+    }
+    str r = persist(toString(liste));
+    arena_drop(w1);
+    return r;
+}
+
+func run_dis_kaba_ic_kap() {
+    assert_eq_str(_kap_kap(), "[{\"ad\": \"e-0\", \"l\": [0, 1]}, {\"ad\": \"e-1\", \"l\": [1, 2]}, {\"ad\": \"e-2\", \"l\": [2, 3]}]");
+}
+
+// Arena kabi (fromJson) dis noktada; ic noktada push -> tampon buyur.
+func _arena_kap(): str {
+    int w1 = arena_save();
+    json j = fromJson("[1]");
+    for (int i = 0; i < 20; i++) {
+        int w2 = arena_save();
+        push(j, "p-" + toString(i));
+        arena_drop(w2);
+        _cop();
+    }
+    str r = persist(toString(len(j)) + " " + toString(j[1]) + " " + toString(j[20]));
+    arena_drop(w1);
+    return r;
+}
+
+func run_arena_kabi_tamponu() {
+    assert_eq_str(_arena_kap(), "21 p-0 p-19");
+}
+
+// Kutusuz dizgi dizisi (str[]).
+func _dizgi_dizisi(): str {
+    int w1 = arena_save();
+    str[] ad = [];
+    for (int i = 0; i < 3; i++) {
+        int w2 = arena_save();
+        push(ad, "ad-" + toString(i) + "-uzun");
+        arena_drop(w2);
+        _cop();
+    }
+    str r = persist(ad[0] + " " + ad[2]);
+    arena_drop(w1);
+    return r;
+}
+
+func run_dizgi_dizisi() {
+    assert_eq_str(_dizgi_dizisi(), "ad-0-uzun ad-2-uzun");
+}
+
+// Ic noktada kurulan kapanis (ortami bolgede) dis kaba.
+func _kapanis(): str {
+    int w1 = arena_save();
+    json fns = [];
+    for (int i = 0; i < 2; i++) {
+        int w2 = arena_save();
+        str et = "fn-" + toString(i) + "-etiket";
+        push(fns, () => et + "!");
+        arena_drop(w2);
+        _cop();
+    }
+    var f = fns[1];
+    str r = persist(f());
+    arena_drop(w1);
+    return r;
+}
+
+func run_kapanis_ortami() {
+    assert_eq_str(_kapanis(), "fn-1-etiket!");
+}
+
+// Kapanisin ORTAMI ic noktada kurulur (fonksiyon ic noktada cagrilir): dis
+// kaba konunca ortam yerinde dis noktanin derinligine terfi eder; ic drop
+// onu birakmamali.
+func _kapanis_yap(int i) {
+    str et = "ortam-" + toString(i) + "-etiket";
+    return () => et + "?";
+}
+func _ortam_terfi(): str {
+    int w1 = arena_save();
+    json fns = [];
+    for (int i = 0; i < 2; i++) {
+        int w2 = arena_save();
+        push(fns, _kapanis_yap(i));
+        arena_drop(w2);
+        _cop();
+    }
+    var f = fns[1];
+    str r = persist(f());
+    arena_drop(w1);
+    return r;
+}
+
+func run_kapanis_ortami_terfi() {
+    assert_eq_str(_ortam_terfi(), "ortam-1-etiket?");
+}
+
+// keys() arena dizisine ic noktadan eleman yazma.
+func _anahtar_dizisi(): str {
+    int w1 = arena_save();
+    json k = keys({"a": 1, "b": 2});
+    for (int i = 0; i < 2; i++) {
+        int w2 = arena_save();
+        k[i] = "anahtar-" + toString(i) + "-yeni";
+        arena_drop(w2);
+        _cop();
+    }
+    str r = persist(toString(k));
+    arena_drop(w1);
+    return r;
+}
+
+func run_keys_dizisine_yazma() {
+    assert_eq_str(_anahtar_dizisi(), "[\"anahtar-0-yeni\", \"anahtar-1-yeni\"]");
+}
+
+// Nokta DISINDA kurulan arena kabi (derinlik 0), TEK nokta icinden yazilir.
+json g_yok = [];
+func _sifir_derinlik(): str {
+    json j = fromJson("{\"a\": 1}");
+    for (int i = 0; i < 3; i++) {
+        int w = arena_save();
+        j["k" + toString(i)] = "v-" + toString(i) + "-uzun-metin";
+        arena_drop(w);
+        _cop();
+    }
+    return toString(j);
+}
+
+func run_nokta_disi_arena_kabi() {
+    assert_eq_str(_sifir_derinlik(), "{\"a\": 1, \"k0\": \"v-0-uzun-metin\", \"k1\": \"v-1-uzun-metin\", \"k2\": \"v-2-uzun-metin\"}");
+}
+
+// drop yerine restore: nokta kalir, ustundekiler birakilir.
+func _restore(): str {
+    int w1 = arena_save();
+    json kap = [];
+    int w2 = arena_save();
+    for (int i = 0; i < 3; i++) {
+        push(kap, "r-" + toString(i) + "-uzun-metin");
+        arena_restore(w2);
+        _cop();
+    }
+    arena_drop(w2);
+    str r = persist(toString(kap));
+    arena_drop(w1);
+    return r;
+}
+
+func run_restore_ile() {
+    assert_eq_str(_restore(), "[\"r-0-uzun-metin\", \"r-1-uzun-metin\", \"r-2-uzun-metin\"]");
+}
+
+// Uc derinlik: 1'deki kap, 3'teki deger; 2 kapanir, sonra 3.
+func _uc_derinlik(): str {
+    int w1 = arena_save();
+    json kap = [];
+    int w2 = arena_save();
+    int w3 = arena_save();
+    push(kap, {"d": "uc-" + toString(3)});
+    arena_drop(w3);
+    _cop();
+    arena_drop(w2);
+    _cop();
+    str r = persist(toString(kap));
+    arena_drop(w1);
+    return r;
+}
+
+func run_uc_derinlik() {
+    assert_eq_str(_uc_derinlik(), "[{\"d\": \"uc-3\"}]");
+}
+
+// Isci thread'de ic ice noktalar (THREAD katmaniyla birlikte).
+func _isci(int k): str {
+    return _kap_dizgi() + " " + _arena_kap();
+}
+
+func run_iscide_ic_ice() {
+    var t = thread_create(_isci, 1);
+    str r = thread_join(t);
+    assert(contains(r, "deger-2-uzun-metin") && contains(r, "21 p-0 p-19"), "isci: " + r);
+}
+
+// Kopyalar kabin derinligi geri sarilinca birakilir: heap duz.
+func _tur() {
+    int w1 = arena_save();
+    json kap = {};
+    json liste = [];
+    json j = fromJson("[1]");
+    str[] ad = [];
+    for (int i = 0; i < 20; i++) {
+        int w2 = arena_save();
+        kap["k" + toString(i)] = "deger-" + toString(i) + "-uzun-metin";
+        push(liste, {"ad": "e-" + toString(i), "l": [i, i + 1]});
+        push(j, "p-" + toString(i));
+        push(ad, "ad-" + toString(i));
+        arena_drop(w2);
+    }
+    arena_drop(w1);
+}
+
+func run_kopyalar_birakilir() {
+    if (mem_stats()["heap_in_use"] < 0) {
+        print("  atla: heap_in_use bu platformda yok");
+        return;
+    }
+    str zehir = env("TULPAR_ARENA_ZEHIR");
+    if (length(zehir) > 0 && zehir != "0") {
+        print("  atla: zehir kipi bloklari karantinada tutar");
+        return;
+    }
+    for (int r = 0; r < 2000; r++) { _tur(); }
+    int h0 = mem_stats()["heap_in_use"];
+    for (int r = 0; r < 20000; r++) { _tur(); }
+    int kb = (mem_stats()["heap_in_use"] - h0) / 1024;
+    print("  20000 tur (tur basina 80 ic ice kopya): heap " + toString(kb) + " KB");
+    // Olculen ~1 KB; birakilmasa ~20000 * 80 kopya = onlarca MB.
+    assert(kb < 1024, "ic ice kopyalar birakilmiyor: +" + toString(kb) + " KB");
+}
+
+// ---- D3 yerel (Kural 4.2) ------------------------------------------------
+func _yerel_birikim(): str {
+    str acc = "bas";
+    for (int i = 0; i < 4; i++) {
+        int w = arena_save();
+        acc = acc + "-p" + toString(i);
+        arena_drop(w);
+        _cop();
+    }
+    return acc;
+}
+
+func run_yerel_birikim() {
+    assert_eq_str(_yerel_birikim(), "bas-p0-p1-p2-p3");
+}
+
+func _yerel_bilesik(): str {
+    str acc = "";
+    for (int i = 0; i < 4; i++) {
+        int w = arena_save();
+        acc += "q" + toString(i);
+        arena_drop(w);
+        _cop();
+    }
+    return acc;
+}
+
+func run_yerel_bilesik() {
+    assert_eq_str(_yerel_bilesik(), "q0q1q2q3");
+}
+
+func _yerel_kap(): str {
+    json k = [];
+    str[] ad = [];
+    int w = arena_save();
+    k = fromJson("[1, \"iki\", {\"a\": \"b-" + toString(3) + "\"}]");
+    ad = ["x-" + toString(1), "y-" + toString(2)];
+    arena_drop(w);
+    _cop();
+    return toString(k) + " " + ad[0] + ad[1];
+}
+
+func run_yerel_kap() {
+    assert_eq_str(_yerel_kap(), "[1, \"iki\", {\"a\": \"b-3\"}] x-1y-2");
+}
+
+struct YNokta { int x; int y; }
+
+func _yerel_struct_dizisi(): str {
+    YNokta[] ds = [];
+    int w = arena_save();
+    for (int i = 0; i < 2; i++) { _cop(); }
+    ds = [{ x: 7, y: len("abc" + toString(10)) }, { x: 8, y: 9 }];
+    arena_drop(w);
+    _cop();
+    return toString(ds[0].x) + "/" + toString(ds[0].y) + "/" + toString(ds[1].x) + "/" + toString(len(ds));
+}
+
+func run_yerel_struct_dizisi() {
+    assert_eq_str(_yerel_struct_dizisi(), "7/5/8/2");
+}
+
+// Dizgi alanli struct yereli kutulu nesne: alan yazmasi kap bariyerinden,
+// butun yeniden atama yerel bariyerden gecer.
+struct YKisi { str ad; int yas; }
+func _ykisi(int i): YKisi { return { ad: "kisi-" + toString(i), yas: i }; }
+
+func _yerel_struct(): str {
+    YKisi a = { ad: "bos", yas: 0 };
+    YKisi b = { ad: "bos", yas: 0 };
+    int w = arena_save();
+    a = _ykisi(7);
+    b.ad = "alan-" + toString(5);
+    arena_drop(w);
+    _cop();
+    return a.ad + "/" + toString(a.yas) + " " + b.ad;
+}
+
+func run_yerel_struct() {
+    assert_eq_str(_yerel_struct(), "kisi-7/7 alan-5");
+}
+
+// Dis noktada bildirilen yerel ic noktada yazilir: kopya DIS derinlikte, dis
+// drop'a kadar yasar (persist ile cikarilir).
+func _yerel_ic_ice(): str {
+    int w1 = arena_save();
+    str dis = "d";
+    for (int i = 0; i < 3; i++) {
+        int w2 = arena_save();
+        dis = dis + "-" + toString(i);
+        arena_drop(w2);
+        _cop();
+    }
+    str r = persist(dis);
+    arena_drop(w1);
+    return r;
+}
+
+func run_yerel_ic_ice() {
+    assert_eq_str(_yerel_ic_ice(), "d-0-1-2");
+}
+
+func _yerel_param(str acc): str {
+    int w = arena_save();
+    acc = acc + "-ek" + toString(1);
+    arena_drop(w);
+    _cop();
+    return acc;
+}
+
+func run_yerel_parametre() {
+    assert_eq_str(_yerel_param("p"), "p-ek1");
+}
+
+// Yerel kapanmis bir noktada bildirildi; derinligi sonraki atamada inmeli,
+// yoksa ikinci noktadaki atama "ayni derinlik" sanilip kopyalanmaz.
+func _yerel_derinlik_iner(): str {
+    int w = arena_save();
+    str s = "a" + toString(1);
+    arena_drop(w);
+    s = "b" + toString(2);
+    int w2 = arena_save();
+    s = s + "c" + toString(3);
+    arena_drop(w2);
+    _cop();
+    return s;
+}
+
+func run_yerel_derinlik_iner() {
+    assert_eq_str(_yerel_derinlik_iner(), "b2c3");
+}
+
+func run_yerel_lambda() {
+    var f = (int n) => {
+        str acc = "L";
+        for (int i = 0; i < n; i++) {
+            int w = arena_save();
+            acc = acc + toString(i);
+            arena_drop(w);
+            _cop();
+        }
+        return acc;
+    };
+    assert_eq_str(f(3), "L012");
+}
+
+func _yerel_isci(int k): str {
+    return _yerel_birikim() + " " + _yerel_kap();
+}
+
+func run_yerel_iscide() {
+    var t = thread_create(_yerel_isci, 1);
+    str r = thread_join(t);
+    assert_eq_str(r, "bas-p0-p1-p2-p3 [1, \"iki\", {\"a\": \"b-3\"}] x-1y-2");
+}
+
+// Yerelin kopyalari yerelin derinligi geri sarilinca birakilir.
+func _yerel_tur() {
+    int w1 = arena_save();
+    str son = "";
+    json j = [];
+    for (int i = 0; i < 20; i++) {
+        int w2 = arena_save();
+        son = "deger-" + toString(i) + "-uzun-metin";
+        j = fromJson("[" + toString(i) + "]");
+        arena_drop(w2);
+    }
+    arena_drop(w1);
+}
+
+func run_yerel_kopyalar_birakilir() {
+    if (mem_stats()["heap_in_use"] < 0) {
+        print("  atla: heap_in_use bu platformda yok");
+        return;
+    }
+    str zehir = env("TULPAR_ARENA_ZEHIR");
+    if (length(zehir) > 0 && zehir != "0") {
+        print("  atla: zehir kipi bloklari karantinada tutar");
+        return;
+    }
+    for (int r = 0; r < 2000; r++) { _yerel_tur(); }
+    int h0 = mem_stats()["heap_in_use"];
+    for (int r = 0; r < 20000; r++) { _yerel_tur(); }
+    int kb = (mem_stats()["heap_in_use"] - h0) / 1024;
+    print("  20000 tur (tur basina 40 yerel kopya): heap " + toString(kb) + " KB");
+    assert(kb < 1024, "yerel kopyalar birakilmiyor: +" + toString(kb) + " KB");
+}
+
+print("=== D3 derinlik ===");
+test("dis noktanin kabina ic noktadan dizgi ve anahtar", "run_dis_kaba_dizgi_ve_anahtar");
+test("dis noktanin dizisine ic noktada kurulan kap", "run_dis_kaba_ic_kap");
+test("dis noktadaki arena kabinin tamponu ic noktada buyur", "run_arena_kabi_tamponu");
+test("str[] dizisine ic noktadan dizgi", "run_dizgi_dizisi");
+test("ic noktada kurulan kapanis dis kapta", "run_kapanis_ortami");
+test("ic noktada kurulan kapanis ortami dis kaba terfi eder", "run_kapanis_ortami_terfi");
+test("keys() dizisine ic noktadan yazma", "run_keys_dizisine_yazma");
+test("nokta disinda kurulan arena kabina nokta icinden yazma", "run_nokta_disi_arena_kabi");
+test("restore ile ayni nokta tekrar tekrar", "run_restore_ile");
+test("uc derinlik", "run_uc_derinlik");
+test("isci thread'de ic ice noktalar", "run_iscide_ic_ice");
+test("kopyalar kabin derinliginde birakilir (heap duz)", "run_kopyalar_birakilir");
+test("yerel: noktayi asan dizgi birikimi", "run_yerel_birikim");
+test("yerel: += ile birikim", "run_yerel_bilesik");
+test("yerel: json ve str[] yeniden atama", "run_yerel_kap");
+test("yerel: struct dizisi yeniden kurma", "run_yerel_struct_dizisi");
+test("yerel: dizgi alanli struct", "run_yerel_struct");
+test("yerel: dis noktadaki yerel ic noktada", "run_yerel_ic_ice");
+test("yerel: parametreye atama", "run_yerel_parametre");
+test("yerel: kapanmis noktada bildirilen yerelin derinligi iner", "run_yerel_derinlik_iner");
+test("yerel: lambda govdesi", "run_yerel_lambda");
+test("yerel: isci thread", "run_yerel_iscide");
+test("yerel: kopyalar birakilir (heap duz)", "run_yerel_kopyalar_birakilir");
+test_summary();

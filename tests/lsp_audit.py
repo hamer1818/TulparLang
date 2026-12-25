@@ -17,6 +17,7 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -188,6 +189,63 @@ def main():
             check(all(e.get("newText") == "toplam" for e in edits),
                   "rename yeni adi yazmiyor", edits[:2])
 
+        # EŞZAMANLILIK SÖZLEŞMESİ HOVER'DA (RFC C6, 2026-11-26). thread_create,
+        # thread_detach ve mutex_* açıklamaları BOŞTU: hover yalnız imzayı
+        # veriyordu, "paylaşım muteks ister" kuralı editörde hiç görünmüyordu.
+        # Her ad için açıklama boş olmamalı ve sözleşmenin anahtar kelimesini
+        # taşımalı; `@thread_local` (ve öbür nitelikler) yalnız '@' önekiyle
+        # nitelik açıklaması vermeli — aynı adlı değişken nitelik sanılmamalı.
+        if caps.get("hoverProvider"):
+            conc_uri = "file:///tmp/lsp_audit_conc.tpr"
+            conc = ("@thread_local int sayac = 0;\n"
+                    "int mu = mutex_create();\n"
+                    "func isci(int x) { mutex_lock(mu); sayac = sayac + x; mutex_unlock(mu); return 0; }\n"
+                    "int t = thread_create(isci, 1);\n"
+                    "thread_detach(t);\n"
+                    "mutex_destroy(mu);\n"
+                    "int frame = atomic_add(sayac, 1);\n"
+                    "@frame func kare(): int { return frame; }\n")
+            srv.send({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                      "params": {"textDocument": {"uri": conc_uri, "languageId": "tulpar",
+                                                  "version": 1, "text": conc}}})
+            srv.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics")
+            lines = conc.split("\n")
+
+            def hover_at(word, nth_line, rid, offset=1):
+                col = lines[nth_line].index(word) + offset
+                r = srv.request(rid, "textDocument/hover",
+                                {"textDocument": {"uri": conc_uri},
+                                 "position": {"line": nth_line, "character": col}})
+                val = ((r or {}).get("result") or {}).get("contents", {})
+                return val.get("value", "") if isinstance(val, dict) else str(val or "")
+
+            beklenen = [  # (ad, satir, sozlesmeden bir parca)
+                ("thread_create", 3, "kopyala"),
+                ("thread_detach", 4, "tuketir"),
+                ("mutex_create", 1, "mutex_lock"),
+                ("mutex_lock", 2, "gorunur"),
+                ("mutex_unlock", 2, "finally"),
+                ("mutex_destroy", 5, "birakir"),
+                ("atomic_add", 6, "acq_rel"),
+            ]
+            for i, (ad, ln, parca) in enumerate(beklenen):
+                txt = hover_at(ad, ln, 40 + i)
+                check(ad in txt and parca in txt,
+                      "hover '%s' sozlesme aciklamasini vermiyor (beklenen '%s')" % (ad, parca),
+                      txt[:120])
+            # @thread_local: '@' oneki varken nitelik metni
+            txt = hover_at("thread_local", 0, 60)
+            check("kendi kopyasi" in txt.lower() or "KENDI kopyasi" in txt,
+                  "hover '@thread_local' nitelik aciklamasini vermiyor", txt[:120])
+            txt = hover_at("frame", 7, 61)
+            # Etiket tr_en("nitelik", "attribute"): CI Ingilizce yerelde kosar.
+            check("arena_save" in txt and ("nitelik" in txt or "attribute" in txt),
+                  "hover '@frame' nitelik aciklamasini vermiyor", txt[:120])
+            # ayni adli degisken (`int frame`, satir 6): nitelik DEGIL
+            txt = hover_at("frame", 6, 62)
+            check("nitelik" not in txt and "attribute" not in txt and "arena_save" not in txt,
+                  "'frame' degiskeni nitelik sanildi", txt[:120])
+
         # BOZUK kod tanı üretmeli — editörün kırmızı altçizgisi buradan geliyor.
         srv.send({"jsonrpc": "2.0", "method": "textDocument/didChange",
                   "params": {"textDocument": {"uri": URI, "version": 2},
@@ -199,6 +257,41 @@ def main():
             if ds:
                 check(ds[0].get("severity") == 1, "tani siddeti HATA degil",
                       ds[0].get("severity"))
+
+        # İÇE AKTARILAN MODÜLÜN TANISI (oyun geri bildirimi #4, 2026-10-08).
+        # Modülün 6. satırındaki hata eskiden KÖK belgenin 6. satırına
+        # konuyordu (kodgen tanısı dosya taşımıyordu): editör masum bir satırı
+        # kırmızıya boyuyordu. Artık tanı kök belgede, ona götüren `import`
+        # satırında; mesaj modülün yolunu ve satırını söylüyor,
+        # relatedInformation modülün kendi konumunu veriyor. Modül MUTLAK yolla
+        # içe aktarılıyor: sunucunun çalışma dizini (depo kökü) önemsiz kalsın.
+        with tempfile.TemporaryDirectory() as td:
+            mod = os.path.join(td, "modul_lsp.tpr").replace("\\", "/")
+            with open(mod, "w") as f:
+                f.write("// m1\n// m2\n// m3\nfunc modul_f(): int {\n"
+                        "    int x = 1;\n    return tanimsiz_cagri() + x;\n}\n")
+            ana_uri = "file://" + os.path.join(td, "ana_lsp.tpr")
+            ana = ('import "%s";\nprint(modul_f());\n// a3\n// a4\n// a5\n'
+                   '// masum altinci satir\n' % mod)
+            srv.send({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                      "params": {"textDocument": {"uri": ana_uri, "languageId": "tulpar",
+                                                  "version": 1, "text": ana}}})
+            d3 = srv.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
+                          and m["params"]["uri"] == ana_uri)
+            if check(d3 is not None, "modullu belgede tani bildirimi gelmedi"):
+                ds = d3["params"]["diagnostics"]
+                hit = [x for x in ds if "tanimsiz_cagri" in x.get("message", "")]
+                if check(len(hit) == 1, "modul tanisi yok ya da birden cok", ds):
+                    x = hit[0]
+                    check(x["range"]["start"]["line"] == 0,
+                          "modul tanisi import satirinda degil (masum satira dustu)",
+                          x["range"])
+                    check("modul_lsp.tpr:6" in x["message"],
+                          "modul tanisi modulun yolunu/satirini soylemiyor", x["message"])
+                    rel = x.get("relatedInformation") or []
+                    ok = bool(rel) and rel[0]["location"]["uri"].endswith("/modul_lsp.tpr") \
+                        and rel[0]["location"]["range"]["start"]["line"] == 5
+                    check(ok, "relatedInformation modulun konumunu vermiyor", rel)
 
         srv.request(99, "shutdown", {})
         srv.send({"jsonrpc": "2.0", "method": "exit", "params": {}})

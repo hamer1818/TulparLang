@@ -68,7 +68,8 @@ def main():
         return 2
 
     # KAPSAM. `examples/*.tpr` uzun sure OZYINELEMESIZDI ve `examples/en/`
-    # altindaki 30 dosya (arcade oyunlarinin Ingilizce ikizleri) hic
+    # altindaki 30 dosya (arcade oyunlarinin Ingilizce ikizleri; 2026-11-30'da
+    # tame hattiyla kaldirildi) hic
     # taranmiyordu — 2026-09-11 bagimsiz denetimi olctu. O dizinde bugun 0
     # tani var, yani taban dogruydu; ama orada DOGACAK bir tani kapiyi
     # kirmizi yapmazdi. Kapsam bir dizin eklendiginde bayatlamasin diye

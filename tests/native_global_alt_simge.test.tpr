@@ -1,0 +1,77 @@
+// NATIVE IMZALI FONKSIYONDAN GLOBAL ELEMAN / ANAHTAR YAZMA (2026-11-30).
+//
+// Tumu-int parametreli `func f(int k): int` native (i64) ABI'ye aday. Native
+// govde ureticisi yalniz `x = v` atamasini biliyor; `g[1] = v`, `g["k"] = v`,
+// `g.x = v` kutulu yola dusmeli. Kapi (native_codegen_supports_stmt,
+// src/aot/llvm_backend.cpp) bunu `stmt->name != NULL` ile ayirt ediyordu —
+// ama parser alt simge atamasinda adi "" (null DEGIL) birakiyor. Kapi gecti,
+// uretici get_local_native(NULL) ile strcmp yapti: DERLEYICI SIGSEGV (rc 139).
+// Yerel `json`/`str[]` bildirimi zaten kutulu yola dusurdugu icin hata yalniz
+// GLOBAL hedefte gorunuyordu. Bu paket derlenemezse `Tests:` satiri cikmaz ve
+// build.sh suites kirmizi olur — cokmenin kendisi de olculuyor.
+import "test";
+
+str[] ng_s = ["", "", ""];
+json ng_j = {};
+json ng_alan = {"x": 0};
+int[] ng_i = [0, 0, 0];
+int ng_duz = 0;
+
+// str[] global eleman yazma
+func ng_dizgi(int k): int { ng_s[1] = "e" + toString(k); return 0; }
+// json global anahtar yazma (ic ice nesne)
+func ng_anahtar(int k): int { ng_j["ic"] = {"a": "d" + toString(k)}; return 0; }
+// json global alan yazma (`g.x = v`, ArrayAccess'e acilir)
+func ng_alan_yaz(int k): int { ng_alan.x = k * 2; return k; }
+// int[] global eleman yazma
+func ng_int(int k): int { ng_i[2] = k + 1; return ng_i[2]; }
+// dongu govdesinde eleman yazma (native_loop_body_supported yolu)
+func ng_dongu(int n): int {
+    int i = 0;
+    while (i < n) {
+        ng_s[i] = "d" + toString(i);
+        i = i + 1;
+    }
+    return i;
+}
+// duz global atama native yolda kalmali ve calismali
+func ng_duz_yaz(int k): int { ng_duz = k; return 0; }
+
+func run_dizgi() {
+    assert_eq_int(ng_dizgi(1), 0);
+    assert_eq_str(ng_s[1], "e1");
+}
+
+func run_anahtar() {
+    assert_eq_int(ng_anahtar(7), 0);
+    assert_eq_str(ng_j["ic"]["a"], "d7");
+}
+
+func run_alan() {
+    assert_eq_int(ng_alan_yaz(4), 4);
+    assert_eq_int(ng_alan.x, 8);
+}
+
+func run_int() {
+    assert_eq_int(ng_int(5), 6);
+    assert_eq_int(ng_i[2], 6);
+}
+
+func run_dongu() {
+    assert_eq_int(ng_dongu(3), 3);
+    assert_eq_str(ng_s[0], "d0");
+    assert_eq_str(ng_s[2], "d2");
+}
+
+func run_duz() {
+    assert_eq_int(ng_duz_yaz(11), 0);
+    assert_eq_int(ng_duz, 11);
+}
+
+test("str[] global eleman yazma", "run_dizgi");
+test("json global anahtar yazma", "run_anahtar");
+test("json global alan yazma", "run_alan");
+test("int[] global eleman yazma", "run_int");
+test("dongu govdesinde global eleman yazma", "run_dongu");
+test("duz global atama native yolda", "run_duz");
+test_summary();

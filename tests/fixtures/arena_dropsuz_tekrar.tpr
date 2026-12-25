@@ -1,0 +1,24 @@
+// S3 — DROP'SUZ TEKRAR KOLU: her dongude arena_save, kapanis yalniz RESTORE.
+// Restore checkpoint'i korur, yani her iterasyon yigina bir yuva ekler.
+// Eskiden 33. kayit sessizce -1 donuyor, restore(-1) no-op oluyor ve RSS
+// tirmaniyordu — bu kol "restore serbest birakmaz" diye okunmustu (M3); yanlis
+// okumaydi, sizan drop'suz tekrarlanan save'di (Memory.md). 2026-11-26'dan
+// beri (RFC C3) 33. kayit yakalanabilir hata atar: Beklenti — surec 1 ile ve
+// "kontrol noktasi yigini dolu" mesajiyla ERKEN biter.
+// N ve govde uc kolda AYNI; tek fark kapanis cagrisi (kural: farki olc).
+// ⚠ N=100000 KEYFI DEGIL: 175 000 civarinda uc kol da SIGSEGV veriyor
+// (R11 — dizi literali dongusu; `drop` kolu 11 MB RSS ile cokuyor, yani
+// bellek tukenmesi DEGIL). Fikstur sozlesmeyi olcmeli, cokusu degil; bu
+// yuzden esigin altinda kaliyor. Asagidaki cikis-kodu + cikti-mutabakati
+// kontrolleri o cokusu ZATEN yakaladi ve burada nobette kaliyor.
+int i = 0;
+int n = 0;
+while (i < 100000) {
+    int wm = arena_save();
+    str s = "deger-" + toString(i);
+    json j = {"a": s, "b": [1, 2, 3]};
+    n = n + length(s);
+    arena_restore(wm);
+    i = i + 1;
+}
+print(toString(n));

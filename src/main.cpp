@@ -19,6 +19,7 @@
 #include "vm/vm.hpp" // shared runtime types (VMValue, Obj*) — NOT the VM engine
 #ifdef TULPAR_AOT_ENABLED
 #include "aot/aot_pipeline.hpp"
+#include "aot/aot_cache.hpp"
 #endif
 #include "lsp/lsp_server.hpp"
 #include "fmt/formatter.hpp"
@@ -26,12 +27,15 @@
 #include "pkg/pkg_cli.hpp"
 #include "cli/debug_cmd.hpp"
 #include "cli/doc_cmd.hpp"
+#include "cli/bindgen_cmd.hpp"
 #include "cli/typecheck_cmd.hpp"
+#include "cli/analyze_cmd.hpp"
 #include "cli/update_cmd.hpp"
 #include "typeinfer/typeinfer_warn.hpp"
+#include "typeinfer/typeinfer.hpp"
+#include "ext/extensions.hpp"
 #include "common/version.hpp"
 #include <ctime>
-#include <set>
 #include <string>
 #include <cctype>
 
@@ -61,74 +65,37 @@ char *read_file(const char *filename) {
   return buffer;
 }
 
+// `--sanitize[=address]` / `--asan` (K166). 1 = tanındı, 0 = bu bayrak
+// değil, -1 = desteklenmeyen tür (hata basıldı). UBSan/TSan kaynak düzeyinde
+// ön uç işi (clang denetimleri AST'den ekler); Tulpar IR'ına sonradan
+// eklenemiyor — bu yüzden yalnız `address`.
+// `--profile` derleyiciye ortam degiskeniyle iletiliyor (bkz. kullanimi).
+static void setenv_portable(const char *k, const char *v) {
+#if defined(_WIN32)
+  _putenv_s(k, v);
+#else
+  setenv(k, v, 1);
+#endif
+}
+
+static int parse_sanitize_flag(const char *f) {
+  if (strcmp(f, "--asan") == 0 || strcmp(f, "--sanitize") == 0 ||
+      strcmp(f, "--sanitize=address") == 0)
+    return 1;
+  if (strncmp(f, "--sanitize=", 11) == 0) {
+    std::fprintf(stderr, "%s'%s'\n",
+                 tulpar::i18n::tr_en(
+                     "Desteklenmeyen sanitizer (yalniz --sanitize=address): ",
+                     "Unsupported sanitizer (only --sanitize=address): "),
+                 f + 11);
+    return -1;
+  }
+  return 0;
+}
+
 // Print the top-level command reference. Shared between explicit
 // `tulpar --help` / `-h` / `help` / `?` invocations and the no-args
 // fallback so both stay in sync.
-// Kaynaktaki `import "ad"` bildirimlerinden çözülen YEREL dosyaların en yeni
-// değişiklik zamanı. `tulpar build` önbelleği bunu okuyor: import edilen bir
-// modül ana kaynaktan sonra değiştiyse ikili bayattır.
-//
-// Çözüm sırası AOT arka ucuyla AYNI (llvm_backend.cpp'deki import işleyicisi):
-// düz `ad`, `ad.tpr`, `tulpar_modules/<ad>/<ad>.tpr`, `tulpar_modules/<ad>.tpr`.
-// Gömülü stdlib adları (wings, tame, scene3d, ...) diskte bulunmaz ve
-// atlanır — onları sürücünün kendi mtime'ı kapsıyor.
-//
-// Özyineleme: bulunan dosyanın kendi import'ları da izleniyor (yerel modül
-// yerel modül çağırabiliyor). `seen` hem döngüyü hem tekrarı kesiyor, derinlik
-// de sınırlı — bozuk/dairesel bir ağaçta önbellek denetimi asılmasın.
-static time_t newest_local_import_mtime(const char *src, const char *src_path,
-                                        std::set<std::string> &seen, int depth) {
-  time_t newest = 0;
-  if (!src || depth > 8) return newest;
-
-  // İçe aktaranın dizini: göreli yollar ONA göre değil ÇALIŞMA DİZİNİNE göre
-  // çözülüyor (motor da öyle yapıyor), o yüzden dizin yalnız `seen` anahtarı
-  // için tutuluyor.
-  (void)src_path;
-
-  std::string text(src);
-  size_t pos = 0;
-  while ((pos = text.find("import", pos)) != std::string::npos) {
-    size_t p = pos + 6;
-    // `import` bir tanımlayıcının parçasıysa (ör. `importer`) atla.
-    if (pos > 0 && (isalnum((unsigned char)text[pos - 1]) || text[pos - 1] == '_')) {
-      pos = p;
-      continue;
-    }
-    while (p < text.size() && (text[p] == ' ' || text[p] == '\t')) p++;
-    if (p >= text.size() || text[p] != '"') { pos = p; continue; }
-    size_t q = text.find('"', p + 1);
-    if (q == std::string::npos) break;
-    std::string name = text.substr(p + 1, q - p - 1);
-    pos = q + 1;
-    if (name.empty()) continue;
-
-    const std::string cands[4] = {
-        name, name + ".tpr", "tulpar_modules/" + name + "/" + name + ".tpr",
-        "tulpar_modules/" + name + ".tpr"};
-    for (int i = 0; i < 4; i++) {
-      struct stat st;
-      if (stat(cands[i].c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
-      if (!seen.insert(cands[i]).second) break;   // zaten görüldü
-      if (st.st_mtime > newest) newest = st.st_mtime;
-      // İçeriğini de tara: yerel modül başka bir yerel modülü çağırabilir.
-      FILE *f = fopen(cands[i].c_str(), "rb");
-      if (f) {
-        std::string body;
-        char buf[4096];
-        size_t n;
-        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) body.append(buf, n);
-        fclose(f);
-        time_t deep =
-            newest_local_import_mtime(body.c_str(), cands[i].c_str(), seen, depth + 1);
-        if (deep > newest) newest = deep;
-      }
-      break;   // ilk eşleşen aday kazanır — çözüm sırası budur
-    }
-  }
-  return newest;
-}
-
 static void print_help() {
   std::printf("TulparLang %s (LLVM AOT Backend)\n\n", tulpar::kVersion);
 
@@ -159,16 +126,38 @@ static void print_help() {
   std::printf("  tulpar typecheck <source.tpr>    %s\n",
               tulpar::i18n::tr_en("- Statik tip kontrolu (deneysel)",
                                   "- Static type check (experimental)"));
+  std::printf("  tulpar analyze <source.tpr>      %s\n",
+              tulpar::i18n::tr_en("- Ayirma raporu (@no_alloc kurali) + hizli yol ipuclari",
+                                  "- Allocation report (@no_alloc rule) + fast-path hints"));
+  std::printf("  tulpar bindgen <header.h>        %s\n",
+              tulpar::i18n::tr_en("- C basligindan eklenti bildirimi (tulpar-ext.json) uret",
+                                  "- Generate an extension manifest (tulpar-ext.json) from a C header"));
   std::printf("  tulpar doc <source.tpr>          %s\n",
               tulpar::i18n::tr_en(
                   "- Markdown referansi uret (fonksiyon + global'lerin "
                   "leading-comment docstring'leri)",
                   "- Emit a markdown reference from function + global "
                   "leading-comment docstrings"));
+  std::printf("  --ext <dizin>                     %s\n",
+              tulpar::i18n::tr_en(
+                  "- Yerel eklenti yukle (tulpar-ext.json; tekrarlanabilir). "
+                  "Ayrica TULPAR_EXT_PATH ve tulpar.toml [ext] paths",
+                  "- Load a native extension (tulpar-ext.json; repeatable). "
+                  "Also TULPAR_EXT_PATH and tulpar.toml [ext] paths"));
   std::printf("  --no-typecheck                   %s\n",
               tulpar::i18n::tr_en(
                   "- run/build oncesi tip uyarilarini kapat",
                   "- Disable pre-build [typecheck] warnings"));
+  std::printf("  --profile                        %s\n",
+              tulpar::i18n::tr_en(
+                  "- fonksiyon basina sure/cagri/arena raporu (TULPAR_PROFILE_OUT=folded dosya)",
+                  "- per-function time/calls/arena report (TULPAR_PROFILE_OUT=folded file)"));
+  std::printf("  --sanitize=address (--asan)      %s\n",
+              tulpar::i18n::tr_en(
+                  "- build: uretilen kodu AddressSanitizer ile enstrumante et "
+                  "(yalniz yerel hedef)",
+                  "- build: instrument generated code with AddressSanitizer "
+                  "(native target only)"));
   std::printf("  --strict                         %s\n",
               tulpar::i18n::tr_en(
                   "- [typecheck] uyarilarini hata olarak ele al "
@@ -178,6 +167,12 @@ static void print_help() {
   std::printf("  tulpar pkg <komut>               %s\n",
               tulpar::i18n::tr_en("- Paket yoneticisi (init/install/...)",
                                   "- Package manager (init/install/...)"));
+  std::printf("  tulpar cache [info|clean|dir]    %s\n",
+              tulpar::i18n::tr_en(
+                  "- Derleme onbellegi: ayni girdiyle ikinci derleme/calistirma "
+                  "derlemeyi atlar (TULPAR_AOT_NOCACHE=1 kapatir)",
+                  "- Compile cache: a second build/run with identical inputs "
+                  "skips compilation (TULPAR_AOT_NOCACHE=1 disables)"));
   std::printf("  tulpar --lsp                     %s\n",
               tulpar::i18n::tr_en("- LSP sunucusu (editor entegrasyonu)",
                                   "- LSP server (editor integration)"));
@@ -208,6 +203,33 @@ static void print_help() {
                   "More info: https://tulparlang.dev"));
 }
 
+// Yerel eklentileri (K303) yukle: --ext, TULPAR_EXT_PATH, ./tulpar.toml [ext].
+// Yalniz DERLEYEN komutlar cagirir (calistir/build/typecheck/analyze/doc/
+// debug) — `tulpar version` bozuk bir TULPAR_EXT_PATH yuzunden dusmemeli.
+// Verilen bir eklenti bulunamaz/bozuksa ya da bir fonksiyonu yerlesik adini
+// tasiyorsa derleme BASLAMAZ: sessizce atlanan bir eklenti, programin
+// eklenti fonksiyonlarini "bulunamadi" diye yanlis yere baktirirdi.
+static bool ensure_extensions_loaded() {
+  std::string err;
+  if (!tulpar::ext::load_default(err)) {
+    std::fprintf(stderr, "%s%s\n", tulpar::i18n::tr_en("Hata: ", "Error: "), err.c_str());
+    return false;
+  }
+  for (const auto &f : tulpar::ext::functions()) {
+    if (typeinfer_is_builtin_name(f.name.c_str())) {
+      const auto &e = tulpar::ext::extensions()[f.ext_index];
+      std::fprintf(stderr, "%s%s: '%s' %s\n", tulpar::i18n::tr_en("Hata: ", "Error: "),
+                   e.manifest_path.c_str(), f.name.c_str(),
+                   tulpar::i18n::tr_en("yerlesik bir fonksiyonun adi; eklenti onu golgeleyemez "
+                                       "(fonksiyona onek verin)",
+                                       "is a built-in function name; an extension cannot "
+                                       "shadow it (prefix the function)"));
+      return false;
+    }
+  }
+  return true;
+}
+
 int main(int argc, char **argv) {
   // Locale setup
   setlocale(LC_ALL, ".UTF8");
@@ -219,6 +241,12 @@ int main(int argc, char **argv) {
   SetConsoleOutputCP(CP_UTF8);
   SetConsoleCP(CP_UTF8);
 #endif
+
+  // `--ext <dizin>` (K303) her komuttan ONCE ayiklanir: argv'de kalsaydi
+  // her alt komutun bayrak dongusu onu tanimayip "bilinmeyen bayrak" derdi.
+  // Calistirilan betikten sonraki argumanlar programa aittir (dokunulmaz).
+  argc = tulpar::ext::take_cli_args(argc, argv);
+  if (argc < 0) return 2;
 
   // LSP mode short-circuits everything else: it owns stdin/stdout for
   // the JSON-RPC transport and must not be polluted by any startup
@@ -246,7 +274,15 @@ int main(int argc, char **argv) {
   // reports issues. Build/run pipelines do not invoke it yet; surfacing
   // it as a tool so authors and CI can opt in while we shape the rules.
   if (argc >= 2 && std::strcmp(argv[1], "typecheck") == 0) {
+    if (!ensure_extensions_loaded()) return 2;
     return tulpar::typecheck_cmd_main(argc, argv);
+  }
+
+  // `tulpar analyze <file>` (K157): ayirma raporu (@no_alloc kurali, her
+  // fonksiyon) + hizli yol ipuclari (TULPAR_PERF_HINTS) tek komutta.
+  if (argc >= 2 && std::strcmp(argv[1], "analyze") == 0) {
+    if (!ensure_extensions_loaded()) return 2;
+    return tulpar::analyze_cmd_main(argc, argv);
   }
 
   // `tulpar doc <file>` emits a markdown reference (functions +
@@ -254,7 +290,14 @@ int main(int argc, char **argv) {
   // file. Same content the LSP `hover` surfaces in the editor —
   // routed through `aot_check_and_index` so the two stay in lockstep.
   if (argc >= 2 && std::strcmp(argv[1], "doc") == 0) {
+    if (!ensure_extensions_loaded()) return 2;
     return tulpar::doc_cmd_main(argc, argv);
+  }
+
+  // `tulpar bindgen <baslik.h>` — C basligindan tulpar-ext.json (FFI v1).
+  // Eklenti yuklemez: urettigi sey bir eklentinin girdisi.
+  if (argc >= 2 && std::strcmp(argv[1], "bindgen") == 0) {
+    return tulpar::bindgen_cmd_main(argc, argv);
   }
 
   // `tulpar version` / `tulpar --version` / `-v` — print and exit. Kept
@@ -286,11 +329,21 @@ int main(int argc, char **argv) {
     return tulpar::update_cmd_main(argc, argv);
   }
 
+#ifdef TULPAR_AOT_ENABLED
+  // `tulpar cache [info|clean|dir]` — derleme onbellegi (src/aot/aot_cache.hpp).
+  // Eklenti yuklemeden once: bozuk bir TULPAR_EXT_PATH temizligi engellemesin.
+  if (argc >= 2 && std::strcmp(argv[1], "cache") == 0) {
+    return tulpar::cache::cache_cmd_main(argc, argv);
+  }
+#endif
+
   // `tulpar debug <file.tpr>` — Plan 07 Part B. Opens a Debug Adapter
   // Protocol server on stdio. Owns stdin/stdout (every diagnostic
   // line goes to stderr), so it must dispatch before any banner /
   // REPL output — same constraint `--lsp` carries.
   if (argc >= 2 && std::strcmp(argv[1], "debug") == 0) {
+    if (!ensure_extensions_loaded()) return 2;
+    tulpar::ext::export_child_env();  // gdb + program eklenti dizinlerini gorsun
     return tulpar::debug_cmd_main(argc, argv);
   }
 
@@ -326,13 +379,13 @@ int main(int argc, char **argv) {
     }
   }
   int skip_typecheck = 0;  // --no-typecheck disables the pre-pass warnings
-  // Plan 07 PR 1: `tulpar build --debug` (or `-g`) requests an AOT
-  // build that keeps debug symbols. Today this just forwards `-g` to
-  // clang at link time; the LLVMDIBuilder metadata that lets gdb /
-  // lldb step through .tpr source lines lands in Plan 07 PR 2-3 (the
-  // backend slot is already plumbed through so callers don't need
-  // another signature break later).
+  // Plan 07: `--debug` (or `-g`) requests an AOT build with DWARF
+  // (LLVMDIBuilder metadata, verify-only pipeline, `-g` at link). Both
+  // `tulpar --debug build x.tpr` and `tulpar build --debug x.tpr` work —
+  // the second form was silently dropped until 2026-09-27 (see the
+  // positional loop in the build branch).
   int emit_debug = 0;
+  int sanitize_address = 0;  // --sanitize=address / --asan (yalnız build)
   // --strict flips the typeinfer pre-pass from informational to
   // exit-blocking. Precedence (lowest to highest):
   //   1. Default: 0 (warnings only)
@@ -353,12 +406,15 @@ int main(int argc, char **argv) {
       tulpar::Manifest cwd_manifest;
       std::string manifest_err;
       if (tulpar::manifest_load("tulpar.toml", cwd_manifest, manifest_err)) {
+        // Taninmayan anahtar/bolum: o satir atlandi, gerisi gecerli (#21).
+        // Tek yer burasi — eklenti ve Android yollari ayni dosyayi sessiz okur.
+        tulpar::manifest_print_warnings("[manifest] ", "tulpar.toml", cwd_manifest);
         if (cwd_manifest.strict_typecheck) strict_typecheck = 1;
         toml_build_target = cwd_manifest.build_target;
         toml_build_entry = cwd_manifest.build_entry;
         toml_build_output = cwd_manifest.build_output;
       } else {
-        std::fprintf(stderr, "[manifest] tulpar.toml: %s (ignoring)\n",
+        std::fprintf(stderr, "[manifest] tulpar.toml: %s (ignoring the whole file)\n",
                      manifest_err.c_str());
       }
     }
@@ -390,11 +446,18 @@ int main(int argc, char **argv) {
       // Promote `[typecheck]` warnings to exit-blocking errors. Format
       // stays the same; we just summarise and exit 1 when count > 0.
       strict_typecheck = 1;
+    } else if (strcmp(argv[i], "--profile") == 0) {
+      // Profil enstrumantasyonu: derleyici ortam degiskeninden okur (onbellek
+      // anahtarina otomatik girer — profilli ikili profilsizle karismaz).
+      setenv_portable("TULPAR_PROFILE", "1");
     } else if (strcmp(argv[i], "--debug") == 0 ||
                strcmp(argv[i], "-g") == 0) {
       // `tulpar build --debug` opt-in. Doesn't shift arg_offset on its
       // own — the next non-flag arg still sets the file index.
       emit_debug = 1;
+    } else if (int s = parse_sanitize_flag(argv[i])) {
+      if (s < 0) return 2;
+      sanitize_address = 1;
     } else if (strcmp(argv[i], "--aot") == 0 ||
                strcmp(argv[i], "--build") == 0 ||
                strcmp(argv[i], "build") == 0) {
@@ -424,6 +487,8 @@ int main(int argc, char **argv) {
   }
 
 #ifdef TULPAR_AOT_ENABLED
+  // Derleyecek bir sey varsa (build ya da betik) eklentiler simdi yuklenir.
+  if ((build_mode || argc > arg_offset) && !ensure_extensions_loaded()) return 2;
   // Build mode: save native binary (tulpar build file.tpr [output])
   if (web_target && !build_mode) {
     fprintf(stderr, "%s\n",
@@ -432,6 +497,15 @@ int main(int argc, char **argv) {
                 "tulpar build --target=web oyun.tpr [cikti]",
                 "--target=web only works with 'tulpar build': "
                 "tulpar build --target=web game.tpr [output]"));
+    return 1;
+  }
+  if (sanitize_address && !build_mode) {
+    fprintf(stderr, "%s\n",
+            tulpar::i18n::tr_en(
+                "--sanitize yalnizca 'tulpar build' ile kullanilir: "
+                "tulpar build --sanitize=address x.tpr [cikti]",
+                "--sanitize only works with 'tulpar build': "
+                "tulpar build --sanitize=address x.tpr [output]"));
     return 1;
   }
   if (android_target && !build_mode) {
@@ -477,10 +551,47 @@ int main(int argc, char **argv) {
     if (aab_package) aot_set_android_aab(1);
     // Pozisyonel argümanlar: bayraklar (`--target=web`, `--debug`, ...)
     // build'den sonra da gelebilir; '-' ile başlayanları atla.
+    //
+    // `build`'den SONRA yazılan tip denetimi / hata ayıklama bayrakları da
+    // burada tanınıyor. Eskiden yukarıdaki bayrak döngüsü `build`'de duruyor,
+    // bu döngü de '-' ile başlayanı SESSİZCE atlıyordu: plan 03/07'nin kendi
+    // yazımı `tulpar build --strict x.tpr` çıkış 0 ile ikili üretiyor,
+    // `tulpar build --debug x.tpr` DWARF'sız ikili bırakıyordu (ölçüldü
+    // 2026-09-27). Tanınmayan bir bayrak artık uyarı basıyor — bir sonraki
+    // bayrak da sessizce düşmesin.
     const char *src_arg = nullptr;
     const char *out_arg = nullptr;
     for (int i = arg_offset + 1; i < argc; i++) {
-      if (argv[i][0] == '-') continue;
+      if (argv[i][0] == '-') {
+        const char *f = argv[i];
+        if (strcmp(f, "--strict") == 0) {
+          strict_typecheck = 1;
+        } else if (strcmp(f, "--no-typecheck") == 0) {
+          skip_typecheck = 1;
+        } else if (strcmp(f, "--profile") == 0) {
+          setenv_portable("TULPAR_PROFILE", "1");
+        } else if (strcmp(f, "--debug") == 0 || strcmp(f, "-g") == 0) {
+          emit_debug = 1;
+        } else if (int s = parse_sanitize_flag(f)) {
+          if (s < 0) return 2;
+          sanitize_address = 1;
+        } else if (strcmp(f, "--target=web") == 0 || strcmp(f, "--web") == 0 ||
+                   strcmp(f, "--target=android") == 0 ||
+                   strcmp(f, "--android") == 0 || strcmp(f, "--apk") == 0 ||
+                   strcmp(f, "--aab") == 0 || strcmp(f, "-o") == 0 ||
+                   strcmp(f, "--aot") == 0 || strcmp(f, "--build") == 0 ||
+                   strcmp(f, "--vm") == 0 || strcmp(f, "--run") == 0) {
+          // Yukarıda (hedef taraması) ya da konumdan ele alınıyor; `-o`
+          // sonraki argümanı çıktı yapar — o zaten konumsal kurala uyuyor.
+        } else {
+          std::fprintf(stderr, "%s%s\n",
+                       tulpar::i18n::tr_en(
+                           "[build] Uyari: taninmayan bayrak yok sayildi: ",
+                           "[build] Warning: unrecognised flag ignored: "),
+                       f);
+        }
+        continue;
+      }
       if (!src_arg) src_arg = argv[i];
       else if (!out_arg) out_arg = argv[i];
     }
@@ -555,56 +666,90 @@ int main(int argc, char **argv) {
       output_name = default_output_name;
     }
 
-    // Cache check: skip the whole AOT pipeline (~400ms link cost on Win)
-    // when the output binary is newer than both the source file and the
-    // compiler driver itself. Disable with TULPAR_AOT_NOCACHE=1 or by
-    // deleting the output file. We only check this for the persistent
-    // `tulpar build` path; the silent run path uses a temp output.
+    // ONBELLEK (icerik adresli anahtar; src/aot/aot_cache.hpp). Eskiden
+    // mtime'a bakiyordu: cikti kaynaktan, yerel import'lardan, eklenti
+    // dosyalarindan ve surucuden yeniyse "Cache hit". Kod uretimini
+    // degistiren ortam degiskenlerini (TULPAR_NO_FVER ...), runtime
+    // arsivini, paket-yerel kardes import'lari ve mtime'i geri alinmis
+    // icerigi GORMUYORDU — olculdu 2026-10-05: TULPAR_NO_FVER=1 ile ikinci
+    // build ESKI (float surumlu) ikiliyi birakti. Artik anahtar butun
+    // girdilerin ozeti; ikili kullanicinin dizininde kalir, anahtar ve
+    // ikilinin KIMLIGI (boyut+mtime(ns)+inode) <kok>/build/ altindaki bir
+    // kayitta durur (ikiliye hicbir sey eklenmez/yazilmaz: macOS imzasi ve
+    // Tuzaklar 7l; kullanici dizini de kirlenmez). Ikili baska bir seyle
+    // degisirse (debug derlemesi, cp, strip) kimlik tutmaz -> iska.
+    //
+    // Onbellek disi: web/android (cikti output_name'in kendisi degil: .html
+    // ucuzu / <out>_apk dizini), --debug (optimizasyonsuz ve hizli; DWARF
+    // mutlak yollar tasir) ve --sanitize (tani amacli, nadir). Bunlar
+    // derlenince eski kayit SILINIR.
     {
-      const char *nocache = getenv("TULPAR_AOT_NOCACHE");
-      // Web ve Android hedeflerinde cache atlanır: ikisinde de üretilen şey
-      // `output_name`in kendisi DEĞİL. Web'de .html/.js/.wasm üçlüsü, Android'de
-      // `<output_name>_apk/` dizini çıkıyor. Buradaki native yolu stat etmek
-      // yanlış pozitif "up-to-date" üretir — Android'de bu özellikle sinsiydi,
-      // çünkü kullanıcının önceden `mkdir`lediği çıktı dizini stat'i geçiyor ve
-      // mtime'ı taze olduğu için derleme tamamen atlanıyordu.
-      if (!web_target && !android_target &&
-          !(nocache && *nocache && *nocache != '0')) {
-        char exe_path[512];
 #ifdef _WIN32
-        snprintf(exe_path, sizeof(exe_path), "%s.exe", output_name);
+      const std::string exe_path = std::string(output_name) + ".exe";
 #else
-        snprintf(exe_path, sizeof(exe_path), "%s", output_name);
+      const std::string exe_path = output_name;
 #endif
-        struct stat src_st, exe_st, drv_st;
-        if (stat(exe_path, &exe_st) == 0 &&
-            stat(src_arg, &src_st) == 0) {
-          int driver_ok = (stat(argv[0], &drv_st) == 0);
-          // IMPORT EDİLEN DOSYALAR da hesaba katılıyor. Eskiden yalnız ana
-          // kaynak ve sürücü karşılaştırılıyordu; `import "lib/scene3d"` gibi
-          // YEREL bir modülü düzeltip yeniden derlemek "Cache hit" alıp
-          // SESSİZCE eski ikiliyi bırakıyordu. Belirti çok yanıltıcı:
-          // düzeltmen "işe yaramamış" görünüyor ve yanlış yerde hata arıyorsun
-          // (ölçüldü 2026-09-01: üç ayrı enjeksiyonun üçü de aynı bayat ikiliyi
-          // koşturdu ve hepsi "yakalandı" gibi göründü). Gömülü stdlib adları
-          // diskte çözülmüyor — onları sürücünün mtime'ı zaten kapsıyor.
-          std::set<std::string> seen;
-          time_t imp_mtime = newest_local_import_mtime(source, src_arg, seen, 0);
-          if (exe_st.st_mtime >= src_st.st_mtime &&
-              exe_st.st_mtime >= imp_mtime &&
-              (!driver_ok || exe_st.st_mtime >= drv_st.st_mtime)) {
-            printf("[AOT] Cache hit: %s up-to-date\n", exe_path);
-            free(source);
-            return 0;
-          }
-        }
+      namespace oc = tulpar::cache;
+      oc::Key key;
+      std::string why;
+      if (web_target || android_target) why = "web/android hedefi";
+      else if (emit_debug) why = "--debug";
+      else if (sanitize_address) why = "--sanitize";
+      else if (oc::usable(why)) {
+        key = oc::compute_key(oc::Mode::Build, source, src_arg, output_name);
+        if (!key.ok) why = key.why;
       }
-    }
+      if (key.ok) {
+        oc::report_material(key);
+        std::string diag;
+        if (oc::build_lookup(key, exe_path, diag)) {
+          oc::report("isabet derle %s", key.hex.c_str());
+          if (!diag.empty()) {
+            fwrite(diag.data(), 1, diag.size(), stderr);
+            fflush(stderr);
+          }
+          printf("[AOT] Cache hit: %s up-to-date\n", exe_path.c_str());
+          free(source);
+          return 0;
+        }
+      } else {
+        oc::report("kapali (%s): derleniyor, kayit tutulmuyor", why.c_str());
+      }
 
-    AOTResult result = aot_compile_with_filename_debug(
-        source, output_name, src_arg, emit_debug);
-    free(source);
-    return (result == AOT_OK) ? 0 : 1;
+      if (sanitize_address) aot_set_sanitize_address(1);
+      // Ust dizin yakalamadan ONCE: "dizin olusturuldu" satiri isabette
+      // yeniden basilacak bir tani degil.
+      if (!aot_ensure_output_parent_dir(output_name)) {
+        free(source);
+        return 1;
+      }
+      oc::StderrCapture cap;
+      std::string base;
+      bool capturing = false;
+      if (key.ok) {
+        base = oc::run_staging_base();
+        capturing = !base.empty() && cap.begin(base + ".stderr");
+        oc::record_begin();
+      }
+      AOTResult result = aot_compile_with_filename_debug(
+          source, output_name, src_arg, emit_debug);
+      std::vector<std::string> read;
+      if (key.ok) read = oc::record_end();
+      const std::string captured = capturing ? cap.end() : std::string();
+      std::string missing;
+      if (result == AOT_OK && key.ok && capturing && oc::inputs_covered(key, read, missing)) {
+        oc::build_record(key, exe_path, captured);
+        oc::report("iska derle %s: kaydedildi", key.hex.c_str());
+      } else {
+        if (key.ok && result == AOT_OK)
+          oc::report("iska derle %s: kayit YAZILMADI — %s%s", key.hex.c_str(),
+                     !missing.empty() ? "kapsanmayan girdi " : "stderr yakalanamadi",
+                     missing.c_str());
+        oc::build_forget(exe_path);
+      }
+      free(source);
+      return (result == AOT_OK) ? 0 : 1;
+    }
   }
 #endif
 
@@ -637,42 +782,40 @@ int main(int argc, char **argv) {
     // Tulpar is AOT-only (see CLAUDE.md "AOT-ONLY"): this is the single
     // execution path. Any AOT failure is a hard error — there is NO VM
     // fallback. "It ran" therefore always means the AOT path ran.
-    // Betikten SONRAKİ argümanları programa ilet. Alıntılama KABUĞA GÖRE
-    // DEĞİŞİR, çünkü üretilen ikili `system()` ile çalıştırılıyor:
+    // Betikten SONRAKİ argümanları programa ilet. Argümanlar bir KABUK
+    // üzerinden geçiyor (aot_pipeline `system()` çağırıyor), yani alıntılama
+    // o kabuğun kurallarına göre olmak ZORUNDA — ve iki kabuğun kuralları
+    // aynı değil.
     //
-    //   POSIX  -> /bin/sh : tek tırnak. Boşluk, joker ve `$` bozulmasın;
-    //             içindeki tek tırnak '\'' dizisiyle kaçırılır (sh'de tek
-    //             tırnağı tek tırnak içinde kaçırmanın tek yolu).
-    //   Windows -> cmd.exe: TEK TIRNAK DİYE BİR ŞEY YOK. cmd onu sıradan bir
-    //             karakter sayar ve argümanın İÇİNE koyar. Ölçüldü
-    //             (2026-09-19, yerel Windows derlemesi):
-    //             `tulpar betik.tpr sahne.json` çağrısında program
-    //             `args()[1]` olarak `'sahne.json'` alıyordu — tırnaklar
-    //             dahil. Yani komut satırı argümanı alan HER Tulpar programı
-    //             Windows'ta bozuktu; `build.sh suites` içindeki kod üretimi
-    //             denetimi "sahne bulunamadi" diyerek buna takıldı ve hatayı
-    //             sahne dosyasında aratıyordu.
+    // WINDOWS'TA TEK TIRNAK ALINTILAMAZ. cmd.exe `'` karakterini sıradan bir
+    // harf sayar: POSIX yazımı `'yol/dosya.json'` programa TIRNAKLARIYLA
+    // BİRLİKTE ulaşır. Ölçüldü (2026-09-21, Windows CI) — `args()` ile yol
+    // okuyan bir örnek şunu bastı:
     //
-    // Windows tarafı çift tırnak kullanıyor (aot_pipeline.cpp'deki
-    // aot_shell_quote ile aynı gelenek). Ters bölü YOL AYIRICISIDIR, kaçış
-    // değildir; ama kapanış tırnağından hemen önce gelen ters bölü dizisi
-    // CRT'nin argüman ayrıştırıcısı tarafından kaçış sayılır, o yüzden orada
-    // ikileniyor. İçerideki `"` de `\"` olarak kaçırılıyor.
+    //     sahne bulunamadi: 'examples/scenes/toplayici.scene.json'
+    //
+    // Tırnaklar kaynakta YOK; argümanın kendisine karışmışlardı. Yani bu bir
+    // test arızası değil, Windows'ta argüman alan HER Tulpar programını
+    // etkileyen bir hata.
+    //
+    // POSIX: tek tırnak; içindeki tek tırnak '\'' dizisiyle kaçırılıyor (sh'de
+    // tek tırnağı tek tırnak içinde kaçırmanın tek yolu).
+    // Windows: çift tırnak + CRT'nin argv çözümleme kuralı — bir tırnaktan
+    // ÖNCEKİ ters bölüler ikiye katlanır, tırnağın kendisi `\\"` olur. `%`
+    // yine cmd tarafından genişletilir; ortam değişkeni adı gibi görünen bir
+    // argüman vermek Windows'ta zaten kabuk seviyesinde belirsiz.
     {
       std::string q;
       for (int ai = arg_offset + 1; ai < argc; ai++) {
         if (!q.empty()) q += " ";
-#if defined(_WIN32)
+#ifdef _WIN32
         q += '"';
-        {
-          size_t backslashes = 0;
-          for (const char *c = argv[ai]; *c; c++) {
-            if (*c == '\\') { backslashes++; q += *c; continue; }
-            if (*c == '"') { q.append(backslashes + 1, '\\'); q += '"'; }
-            else q += *c;
-            backslashes = 0;
-          }
-          q.append(backslashes, '\\');  // kapanış tırnağına kaçmasınlar
+        for (const char *c = argv[ai];; c++) {
+          unsigned nbs = 0;
+          while (*c == '\\') { nbs++; c++; }
+          if (*c == '\0') { q.append(nbs * 2, '\\'); break; }
+          if (*c == '"') { q.append(nbs * 2 + 1, '\\'); q += '"'; }
+          else { q.append(nbs, '\\'); q += *c; }
         }
         q += '"';
 #else
@@ -686,6 +829,13 @@ int main(int argc, char **argv) {
       }
       aot_set_run_args(q.c_str());
     }
+    // Calisan program eklenti dizinlerini TULPAR_EXT_PATH'te gorur: yol
+    // `--ext` ya da tulpar.toml [ext] ile verildiyse de (yalniz ortamla
+    // verilince gorunuyordu — bir motor koprusu HUD fontunu bulamadi,
+    // v3.38.0'da olculdu). Eklentiler yukaridaki ensure_extensions_loaded'da
+    // BIR KEZ yuklendi; ortami simdi degistirmek derleyicinin gordugunu
+    // degistirmez, yalniz cocuk surecler (system()) bu degeri miras alir.
+    tulpar::ext::export_child_env();
     AOTResult aot_result = aot_compile_and_run_silent_with_filename(
         source, argv[arg_offset]);
     free(source);
@@ -693,9 +843,14 @@ int main(int argc, char **argv) {
       return 0;
     if (aot_result == AOT_ERROR_PARSE || aot_result == AOT_ERROR_CODEGEN)
       return 1; // diagnostic already printed
-    if (aot_result == AOT_RAN_NONZERO)
-      return 1; // the program compiled, ran, and exited non-zero — its own
-                // output already explained why; don't print a toolchain error.
+    if (aot_result == AOT_RAN_NONZERO) {
+      // The program compiled, ran, and exited non-zero — its own output
+      // already explained why; don't print a toolchain error. Pass its
+      // code through (it used to be flattened to 1, so a script could not
+      // tell `exit(2)` from an uncaught exception).
+      int code = aot_last_run_exit_code();
+      return code != 0 ? code : 1;
+    }
     // AOT_ERROR_EMIT / AOT_ERROR_LINK: toolchain or runtime archive missing.
     fprintf(stderr, "%s\n",
             tulpar::i18n::tr_en(

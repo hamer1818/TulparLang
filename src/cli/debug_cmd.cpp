@@ -13,17 +13,24 @@
 //     and sends `-exec-run`. A background reader thread parses MI
 //     async records and pushes DAP events:
 //       *stopped(reason=breakpoint-hit)   →  stopped(reason=breakpoint)
-//       *stopped(reason=exited-normally)  →  stopped(reason=exit) + terminated
+//                                            (logpoint: output + continue)
+//       *stopped(reason=exited-normally)  →  exited(exitCode) + terminated
 //       *stopped(reason=signal-received)  →  stopped(reason=exception)
 //       ~"..." console + @"..." target    →  output(category=stdout)
 //   - `threads` → single fake thread { id: 1, name: "main" }.
 //   - `terminate` / `disconnect` → sends `-gdb-exit`, reaps subprocess.
 //
-// All DAP handlers are now fully implemented:
-//   - `stackTrace`, `scopes`, `variables` — working
-//   - `continue`, `next`, `stepIn`, `stepOut` — working
-//   - `evaluate`, `setVariable` — working
-//   - Conditional / log / hit-count / function breakpoints — working.
+// Handlers: stackTrace/scopes/variables, continue/next/stepIn/stepOut,
+// evaluate/setVariable, conditional / hit-count / log / function
+// breakpoints. What is MEASURED (tests/dap_audit.py, headless, needs gdb):
+// breakpoint stop, stackTrace, variables, conditional bp, logpoint,
+// exited+terminated. Until 2026-09-27 this comment said "all fully
+// implemented" while no `stopped`/`terminated` event was ever sent (the
+// MI prefix bug in the reader thread) — nothing measured the adapter.
+// Data breakpoints (write watch on a global) and instruction breakpoints
+// (address from the frame's instructionPointerReference) are measured
+// since 2026-09-28; read/readWrite watches and the disassembly view
+// (supportsDisassembleRequest=false) are not.
 //
 // stdin/stdout are owned by this command — every diagnostic line goes
 // to stderr only (LSP follows the same rule, for the same reason).
@@ -32,6 +39,9 @@
 
 #include "debug_cmd.hpp"
 #include "../aot/aot_pipeline.hpp"
+#include "../common/localization.hpp"
+// tools/gdb/tulpar_printers.py, derleme dizinine gömülü (cmake/EmbedLibraries.cmake).
+#include "tulpar_gdb_printers.h"
 
 extern "C" {
 #include "../../runtime/cJSON.h"
@@ -43,6 +53,8 @@ extern "C" {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <sys/stat.h>
@@ -394,6 +406,7 @@ class GdbProcess {
   void dispatch_async_record(const std::string &kind,
                              const std::string &record);
   void emit_stopped(const std::string &reason);
+  void emit_exited(int exit_code);
   void emit_terminated();
   void emit_output(const std::string &category,
                    const std::string &content);
@@ -462,6 +475,70 @@ GdbProcess g_gdb;
 std::mutex g_varobj_mu;
 std::unordered_map<int, std::string> g_varobj_refs;
 std::atomic<int> g_next_varobj_ref{1000};
+
+// Is gdb reachable on PATH? Checked BEFORE the AOT build in `launch`.
+// On POSIX a missing gdb is otherwise invisible at spawn time: fork()
+// succeeds, execlp fails in the child, and the session dies later with
+// a timeout on the first `-break-insert` — the client sees "launch ok"
+// and then nothing. On Windows CreateProcess fails with a bare error
+// code. Either way the user needs to be told WHAT to install (K222).
+bool gdb_on_path() {
+  const char *path = std::getenv("PATH");
+  if (!path || !*path) return false;
+#ifdef _WIN32
+  const char sep = ';';
+  const char *names[] = {"gdb.exe", "gdb"};
+#else
+  const char sep = ':';
+  const char *names[] = {"gdb"};
+#endif
+  std::string p(path);
+  size_t start = 0;
+  while (start <= p.size()) {
+    size_t end = p.find(sep, start);
+    if (end == std::string::npos) end = p.size();
+    std::string dir = p.substr(start, end - start);
+    if (dir.empty()) dir = ".";
+    for (const char *n : names) {
+      std::string full = dir + "/" + n;
+      struct stat st;
+      if (stat(full.c_str(), &st) == 0 && S_ISREG(st.st_mode)) return true;
+    }
+    start = end + 1;
+  }
+  return false;
+}
+
+// Platform-specific "how to get gdb" hint for the launch failure.
+const char *gdb_install_hint() {
+#ifdef _WIN32
+  return tulpar::i18n::tr_en(
+      "launch: gdb.exe PATH'te bulunamadi. `tulpar debug` gdb MI3 koprusu "
+      "kullanir; MSYS2 UCRT64 kabugunda kurun: "
+      "pacman -S mingw-w64-ucrt-x86_64-gdb (sonra ucrt64\\bin PATH'te olmali)",
+      "launch: gdb.exe not found on PATH. `tulpar debug` drives gdb over "
+      "MI3; install it from an MSYS2 UCRT64 shell: "
+      "pacman -S mingw-w64-ucrt-x86_64-gdb (ucrt64\\bin must be on PATH)");
+#elif defined(__APPLE__)
+  return tulpar::i18n::tr_en(
+      "launch: gdb PATH'te bulunamadi. `tulpar debug` bugun yalniz gdb MI3 "
+      "koprusu kullaniyor (lldb arka ucu yok); macOS'ta `brew install gdb` "
+      "Intel'de calisir, Apple Silicon'da gdb yok. Komut satirinda: "
+      "tulpar --debug build x.tpr x && lldb ./x",
+      "launch: gdb not found on PATH. `tulpar debug` currently drives only "
+      "gdb over MI3 (no lldb backend); on macOS `brew install gdb` works on "
+      "Intel, Apple Silicon has no gdb. From a shell: "
+      "tulpar --debug build x.tpr x && lldb ./x");
+#else
+  return tulpar::i18n::tr_en(
+      "launch: gdb PATH'te bulunamadi. `tulpar debug` gdb MI3 koprusu "
+      "kullanir; dagitiminizin paketiyle kurun (ornek: apt install gdb, "
+      "pacman -S gdb, dnf install gdb)",
+      "launch: gdb not found on PATH. `tulpar debug` drives gdb over MI3; "
+      "install your distribution's package (e.g. apt install gdb, "
+      "pacman -S gdb, dnf install gdb)");
+#endif
+}
 
 bool GdbProcess::start(const std::string &binary) {
   if (m_running.load()) {
@@ -714,9 +791,17 @@ void GdbProcess::reader_loop() {
                 m_results_cv.notify_all();
               }
             } else if (prefix == '*') {
-              dispatch_async_record("exec", body);
+              // Önek karakteri ('*' / '=') ATILARAK iletilir:
+              // dispatch_async_record kaydın "stopped,..." ile
+              // başlamasını bekliyor. Depo geçmişinin başından
+              // 2026-09-27'ye kadar `body` öneki taşıyordu, karşılaştırma
+              // hiç tutmuyordu ve HİÇBİR `stopped`/`terminated` olayı
+              // gönderilmiyordu: VS Code'da breakpoint'te duraklama
+              // görünmüyor, oturum program bitince kapanmıyor, logpoint'ler
+              // sessiz bir duraklamaya dönüşüyordu. Kapı: tests/dap_audit.py.
+              dispatch_async_record("exec", body.substr(1));
             } else if (prefix == '=') {
-              dispatch_async_record("notify", body);
+              dispatch_async_record("notify", body.substr(1));
             } else if (prefix == '~') {
               // Console stream: gdb's own chatter. Show it under
               // category=console so the client puts it in the
@@ -815,13 +900,24 @@ void GdbProcess::dispatch_async_record(const std::string &kind,
         std::string sig = mi_field(record, "signal-name");
         if (sig == "SIGINT" || sig == "0") reason = "_pause";
       }
-      emit_stopped(reason);
-      // exited-* reasons mean the inferior is gone — also emit
-      // `terminated` so the client tears down the session.
+      // exited-* : the inferior is gone. DAP wants `exited` (exit code)
+      // + `terminated`, NOT a `stopped` — a stopped event would show a
+      // paused thread for a process that no longer exists.
       if (reason == "exited-normally" || reason == "exited" ||
           reason == "exited-signalled") {
+        int code = 0;
+        if (reason == "exited") {
+          // MI reports the code in octal ("01", "0377").
+          code = static_cast<int>(
+              std::strtol(mi_field(record, "exit-code").c_str(), nullptr, 8));
+        } else if (reason == "exited-signalled") {
+          code = 128;  // signal name only; no numeric code in MI
+        }
+        emit_exited(code);
         emit_terminated();
+        return;
       }
+      emit_stopped(reason);
     }
     // *running is ignored — DAP `continued` event is only required
     // when WE initiated the resume; for `-exec-run` the client
@@ -844,6 +940,13 @@ void GdbProcess::emit_stopped(const std::string &mi_reason) {
            mi_reason == "function-finished") dap_reason = "step";
   else if (mi_reason == "_pause") dap_reason = "pause";
   else if (mi_reason == "signal-received") dap_reason = "exception";
+  // Watchpoints (setDataBreakpoints). Until 2026-09-28 these fell through
+  // as the raw MI string "watchpoint-trigger" — measured by
+  // tests/dap_audit.py scenario_data; the spec value is "data breakpoint".
+  else if (mi_reason == "watchpoint-trigger" ||
+           mi_reason == "read-watchpoint-trigger" ||
+           mi_reason == "access-watchpoint-trigger")
+    dap_reason = "data breakpoint";
   else if (mi_reason == "exited-normally" || mi_reason == "exited" ||
            mi_reason == "exited-signalled") dap_reason = "exit";
 
@@ -852,6 +955,15 @@ void GdbProcess::emit_stopped(const std::string &mi_reason) {
   cJSON_AddStringToObject(body, "reason", dap_reason.c_str());
   cJSON_AddNumberToObject(body, "threadId", 1);
   cJSON_AddBoolToObject(body, "allThreadsStopped", true);
+  cJSON_AddItemToObject(evt, "body", body);
+  write_message(evt);
+  cJSON_Delete(evt);
+}
+
+void GdbProcess::emit_exited(int exit_code) {
+  cJSON *evt = make_event("exited");
+  cJSON *body = cJSON_CreateObject();
+  cJSON_AddNumberToObject(body, "exitCode", exit_code);
   cJSON_AddItemToObject(evt, "body", body);
   write_message(evt);
   cJSON_Delete(evt);
@@ -1043,6 +1155,50 @@ char *slurp_file(const char *path) {
 // result code in the message — the DAP client renders that in its
 // "DEBUG CONSOLE" pane verbatim. gdb spawn / `-exec-run` /
 // `stopped` event come in PR 4c.
+// Load the embedded VMValue pretty-printer into the running gdb. Every
+// Tulpar local is a 128-bit opaque `VMValue` in DWARF, so without it
+// `variables` / `evaluate` / hover show `130514698818214998946349060` for
+// `str ad = "Hamza"` (measured 2026-09-27). With it: `"Hamza"`, `2.5`,
+// `[1, 2, 3]`, `{"k": 7}`. Best effort — a failure is logged, never fatal:
+// the adapter still works with raw values.
+static void load_gdb_printers() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::path dir = fs::temp_directory_path(ec);
+  if (ec) {
+    std::fprintf(stderr, "[dap] printers: no temp dir (%s)\n", ec.message().c_str());
+    return;
+  }
+  fs::path script = dir / "tulpar_gdb_printers.py";
+  {
+    std::ofstream out(script, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      std::fprintf(stderr, "[dap] printers: cannot write %s\n", script.string().c_str());
+      return;
+    }
+    out << kTulparGdbPrinters;
+  }
+  // MI c-string: forward slashes (gdb accepts them on Windows too), and
+  // escape `"` / `\\` for the quoted console command.
+  std::string path = script.generic_string();
+  std::string esc;
+  for (char c : path) {
+    if (c == '"' || c == '\\') esc.push_back('\\');
+    esc.push_back(c);
+  }
+  int tok = g_gdb.send_command("-interpreter-exec console \"source " + esc + "\"",
+                               /*prefix_token=*/true);
+  std::string res = tok ? g_gdb.wait_for_result(tok, 5000) : std::string();
+  if (res.compare(0, 5, "^done") != 0) {
+    std::fprintf(stderr, "[dap] printers: source failed: %s\n", res.c_str());
+    return;
+  }
+  tok = g_gdb.send_command("-enable-pretty-printing", /*prefix_token=*/true);
+  if (tok) g_gdb.wait_for_result(tok, 5000);
+  std::fprintf(stderr, "[dap] printers: VMValue pretty-printer loaded (%s)\n",
+               path.c_str());
+}
+
 void handle_launch(cJSON *request) {
   cJSON *args = cJSON_GetObjectItem(request, "arguments");
 
@@ -1061,6 +1217,16 @@ void handle_launch(cJSON *request) {
   if (program.empty()) {
     cJSON *resp = make_response(request, /*success=*/false,
                                 "launch: no `program` provided");
+    cJSON_AddItemToObject(resp, "body", cJSON_CreateObject());
+    write_message(resp);
+    cJSON_Delete(resp);
+    return;
+  }
+
+  if (!gdb_on_path()) {
+    const char *hint = gdb_install_hint();
+    std::fprintf(stderr, "[dap] %s\n", hint);
+    cJSON *resp = make_response(request, /*success=*/false, hint);
     cJSON_AddItemToObject(resp, "body", cJSON_CreateObject());
     write_message(resp);
     cJSON_Delete(resp);
@@ -1147,6 +1313,30 @@ void handle_launch(cJSON *request) {
     return;
   }
 
+  // Wait until gdb is actually READY before answering. gdb reads the
+  // binary's symbols before it processes its first command, so a tokened
+  // no-op round-trip is the readiness signal. Without it `launch`
+  // answered right after spawning and the first `-break-insert` had to
+  // cover gdb's whole cold start inside its 2 s cap: on a loaded CI
+  // runner that expired and the breakpoint came back
+  // `verified:false, "gdb timeout"` (build-linux, 2026-09-28) — while gdb
+  // went on to insert it anyway. Reproduced with a gdb wrapper that
+  // sleeps 3 s before exec: every tests/dap_audit.py scenario failed.
+  {
+    int tok = g_gdb.send_command("-list-features", /*prefix_token=*/true);
+    std::string ready = g_gdb.wait_for_result(tok, 60000);
+    if (ready.empty()) {
+      cJSON *resp = make_response(request, /*success=*/false,
+                                  "launch: gdb did not become ready within "
+                                  "60 s");
+      cJSON_AddItemToObject(resp, "body", cJSON_CreateObject());
+      write_message(resp);
+      cJSON_Delete(resp);
+      return;
+    }
+  }
+
+  load_gdb_printers();
   g_launched = true;
 
   cJSON *resp = make_response(request, /*success=*/true, nullptr);
@@ -1272,9 +1462,10 @@ void handle_set_breakpoints(cJSON *request) {
       cmd.push_back('"');
 
       int tok = g_gdb.send_command(cmd, /*prefix_token=*/true);
-      // 2-second cap per breakpoint — gdb usually replies in <50ms
-      // but we shouldn't hang the DAP wire if it stalls.
-      std::string result = g_gdb.wait_for_result(tok, 2000);
+      // Cap per breakpoint — gdb usually replies in <50ms once ready
+      // (launch waits for readiness), but we shouldn't hang the DAP wire
+      // if it stalls. 10 s, not 2: a loaded CI runner is not "stalled".
+      std::string result = g_gdb.wait_for_result(tok, 10000);
 
       cJSON *out_bp = cJSON_CreateObject();
       bool ok = result.compare(0, 5, "^done") == 0;
@@ -1697,6 +1888,108 @@ void handle_configuration_done(cJSON *request) {
 // until the threading runtime grows DAP integration), so we report a
 // single fake thread with id=1. Clients tolerate this fine when the
 // stopped event also references thread 1.
+// ---------------------------------------------------------------------------
+// Async coroutine'leri (K156). Duraklamis surecte runtime'in
+// tulpar_async_debug_tasks()'i cagrilir (tulpar_async.o yalniz async kullanan
+// programa girer; yoksa gdb "No symbol" der ve liste bos kalir). Her canli
+// coroutine ayri bir DAP "thread"i olur: id = kAsyncThreadBase + gorev id'si.
+// Askidaki coroutine'in yigini gdb'nin gorebildigi tek yigin degil, o yuzden
+// stackTrace'i AWAIT ZINCIRIDIR: gorev -> bekledigi gorev -> ... (kaynak
+// satiri yok, yalniz adlar). Kosan coroutine'in gercek yigini thread 1'de.
+constexpr int kAsyncThreadBase = 1000;
+constexpr int kAsyncFrameBase = 1000000; // sentetik cerceve id'leri (scopes bos)
+
+struct AsyncTaskInfo {
+  int id = 0;
+  std::string name, state, waits_what;
+  int waits_id = 0;
+};
+
+// gdb'nin C dizgisi yazimini coz: `0x... <sym> "a\tb\n"` -> a<TAB>b<LF>.
+std::string c_string_literal(const std::string &v) {
+  size_t q = v.find('"');
+  std::string out;
+  if (q == std::string::npos) return out;
+  for (size_t i = q + 1; i < v.size(); i++) {
+    char c = v[i];
+    if (c == '"') break;
+    if (c == '\\' && i + 1 < v.size()) {
+      char e = v[++i];
+      switch (e) {
+        case 't': out.push_back('\t'); break;
+        case 'n': out.push_back('\n'); break;
+        case '"': out.push_back('"'); break;
+        case '\\': out.push_back('\\'); break;
+        default:
+          if (e >= '0' && e <= '7') { // sekizlik (UTF-8 baytlari)
+            int val = e - '0';
+            for (int k = 0; k < 2 && i + 1 < v.size() && v[i + 1] >= '0' && v[i + 1] <= '7'; k++)
+              val = val * 8 + (v[++i] - '0');
+            out.push_back(static_cast<char>(val));
+          } else {
+            out.push_back(e);
+          }
+      }
+      continue;
+    }
+    out.push_back(c);
+  }
+  return out;
+}
+
+std::string gdb_query(const std::string &cmd, int timeout_ms);
+
+std::vector<AsyncTaskInfo> query_async_tasks() {
+  std::vector<AsyncTaskInfo> out;
+  if (!g_gdb.running()) return out;
+  // Uzun metin: gdb varsayilani 200 karakterde keser, 10 tekrarda
+  // "<repeats>" yazar. Gecici olarak ac, sonra varsayilana dondur.
+  gdb_query("-gdb-set print elements unlimited", 2000);
+  gdb_query("-gdb-set print repeats unlimited", 2000);
+  std::string r = gdb_query(
+      "-data-evaluate-expression \"(char*)tulpar_async_debug_tasks()\"", 3000);
+  gdb_query("-gdb-set print elements 200", 2000);
+  gdb_query("-gdb-set print repeats 10", 2000);
+  if (r.compare(0, 5, "^done") != 0) return out; // async yok / surec yok
+  std::string text = c_string_literal(mi_field(r, "value"));
+  size_t pos = 0;
+  while (pos < text.size()) {
+    size_t eol = text.find('\n', pos);
+    if (eol == std::string::npos) eol = text.size();
+    std::string line = text.substr(pos, eol - pos);
+    pos = eol + 1;
+    std::vector<std::string> f;
+    size_t a = 0;
+    while (true) {
+      size_t tab = line.find('\t', a);
+      f.push_back(line.substr(a, tab == std::string::npos ? std::string::npos : tab - a));
+      if (tab == std::string::npos) break;
+      a = tab + 1;
+    }
+    if (f.size() < 5) continue;
+    AsyncTaskInfo t;
+    t.id = std::atoi(f[0].c_str());
+    t.name = f[1];
+    t.state = f[2];
+    t.waits_id = std::atoi(f[3].c_str());
+    t.waits_what = f[4];
+    if (t.id > 0) out.push_back(t);
+  }
+  return out;
+}
+
+std::string async_state_label(const AsyncTaskInfo &t) {
+  using tulpar::i18n::tr_en;
+  if (t.state == "kosan") return tr_en("kosuyor (thread 1)", "running (thread 1)");
+  if (t.state == "bekliyor") {
+    std::string what = t.waits_what;
+    if (what == "uyku") what = tr_en("uyku", "sleep");
+    return std::string(tr_en("bekliyor: ", "awaiting: ")) + what;
+  }
+  if (t.state == "yeni") return tr_en("baslamadi", "not started");
+  return tr_en("hazir", "ready");
+}
+
 void handle_threads(cJSON *request) {
   cJSON *resp = make_response(request, /*success=*/true, nullptr);
   cJSON *body = cJSON_CreateObject();
@@ -1705,6 +1998,13 @@ void handle_threads(cJSON *request) {
   cJSON_AddNumberToObject(t, "id", 1);
   cJSON_AddStringToObject(t, "name", "main");
   cJSON_AddItemToArray(threads, t);
+  for (const AsyncTaskInfo &a : query_async_tasks()) {
+    cJSON *ct = cJSON_CreateObject();
+    cJSON_AddNumberToObject(ct, "id", kAsyncThreadBase + a.id);
+    std::string nm = "async " + a.name + " — " + async_state_label(a);
+    cJSON_AddStringToObject(ct, "name", nm.c_str());
+    cJSON_AddItemToArray(threads, ct);
+  }
   cJSON_AddItemToObject(body, "threads", threads);
   cJSON_AddItemToObject(resp, "body", body);
   write_message(resp);
@@ -1819,6 +2119,43 @@ void handle_stack_trace(cJSON *request) {
     return;
   }
 
+  int thread_id = 1;
+  {
+    cJSON *args = cJSON_GetObjectItem(request, "arguments");
+    cJSON *tid = cJSON_IsObject(args) ? cJSON_GetObjectItem(args, "threadId") : nullptr;
+    if (cJSON_IsNumber(tid)) thread_id = static_cast<int>(tid->valuedouble);
+  }
+  if (thread_id >= kAsyncThreadBase) {
+    // Coroutine: await zinciri, en ustte coroutine'in kendisi.
+    std::vector<AsyncTaskInfo> tasks = query_async_tasks();
+    cJSON *resp = make_response(request, /*success=*/true, nullptr);
+    cJSON *body = cJSON_CreateObject();
+    cJSON *frames = cJSON_CreateArray();
+    int want = thread_id - kAsyncThreadBase, depth = 0;
+    while (want > 0 && depth < 64) {
+      const AsyncTaskInfo *cur = nullptr;
+      for (const AsyncTaskInfo &a : tasks)
+        if (a.id == want) { cur = &a; break; }
+      if (!cur) break;
+      cJSON *f = cJSON_CreateObject();
+      cJSON_AddNumberToObject(f, "id", kAsyncFrameBase + (thread_id - kAsyncThreadBase) * 100 + depth);
+      std::string nm = cur->name + " (async, " + async_state_label(*cur) + ")";
+      cJSON_AddStringToObject(f, "name", nm.c_str());
+      cJSON_AddNumberToObject(f, "line", 0);
+      cJSON_AddNumberToObject(f, "column", 0);
+      cJSON_AddStringToObject(f, "presentationHint", "label");
+      cJSON_AddItemToArray(frames, f);
+      depth++;
+      want = cur->waits_id;
+    }
+    cJSON_AddItemToObject(body, "stackFrames", frames);
+    cJSON_AddNumberToObject(body, "totalFrames", depth);
+    cJSON_AddItemToObject(resp, "body", body);
+    write_message(resp);
+    cJSON_Delete(resp);
+    return;
+  }
+
   std::string result = gdb_query("-stack-list-frames");
   if (result.compare(0, 5, "^done") != 0) {
     // gdb hasn't loaded a stack yet (e.g. the program already exited
@@ -1850,10 +2187,18 @@ void handle_stack_trace(cJSON *request) {
     std::string file = mi_field(t, "file");
     std::string fullname = mi_field(t, "fullname");
     std::string line = mi_field(t, "line");
+    std::string addr = mi_field(t, "addr");
 
     int id = level.empty() ? total : std::atoi(level.c_str());
     cJSON_AddNumberToObject(f, "id", id);
     cJSON_AddStringToObject(f, "name", func.empty() ? "??" : func.c_str());
+    // The frame's program counter. Without it a client has no address to
+    // hand to `setInstructionBreakpoints` (we advertise that capability,
+    // but no disassemble request) — the handler existed and was never
+    // reachable from a client. Measured: tests/dap_audit.py
+    // scenario_instruction.
+    if (!addr.empty())
+      cJSON_AddStringToObject(f, "instructionPointerReference", addr.c_str());
     cJSON_AddNumberToObject(f, "line", line.empty() ? 0 : std::atoi(line.c_str()));
     cJSON_AddNumberToObject(f, "column", 1);
 
@@ -1900,6 +2245,14 @@ void handle_scopes(cJSON *request) {
   cJSON *resp = make_response(request, /*success=*/true, nullptr);
   cJSON *body = cJSON_CreateObject();
   cJSON *scopes = cJSON_CreateArray();
+  if (frame_id >= kAsyncFrameBase) {
+    // Askidaki coroutine'in sentetik (await zinciri) cercevesi: yerel yok.
+    cJSON_AddItemToObject(body, "scopes", scopes);
+    cJSON_AddItemToObject(resp, "body", body);
+    write_message(resp);
+    cJSON_Delete(resp);
+    return;
+  }
 
   cJSON *locals = cJSON_CreateObject();
   cJSON_AddStringToObject(locals, "name", "Locals");
@@ -2074,7 +2427,13 @@ void handle_variables(cJSON *request) {
       if (value.empty()) {
         child_ref = try_make_drilldown_ref(name);
         if (child_ref == 0) {
-          value = "<aggregate>";
+          // No children: ask gdb to print it — this path goes through the
+          // pretty-printer (Tulpar's VMValue is a 128-bit leaf that some
+          // gdb versions leave valueless under --simple-values).
+          std::string ev = gdb_query("-data-evaluate-expression \"" + name + "\"");
+          std::string evv = (ev.compare(0, 5, "^done") == 0) ? mi_field(ev, "value")
+                                                             : std::string();
+          value = evv.empty() ? "<aggregate>" : evv;
         }
       }
 
@@ -2393,9 +2752,17 @@ int debug_cmd_main(int argc, char **argv) {
   // diagnostics come later, when the debugger actually tries to use
   // it; for now we only validate that *something* was passed so the
   // DAP scaffold has a placeholder to log against.
+  // `tulpar debug --gdb-script`: print the embedded VMValue pretty-printer
+  // so a plain gdb / CLI user of an INSTALLED tulpar (no tools/ dir) can
+  // `source` it: `tulpar debug --gdb-script > t.py` then `(gdb) source t.py`.
+  if (argc >= 3 && std::strcmp(argv[2], "--gdb-script") == 0) {
+    std::fputs(kTulparGdbPrinters, stdout);
+    return 0;
+  }
   if (argc < 3) {
     std::fprintf(stderr,
                  "Usage: tulpar debug <file.tpr>\n"
+                 "       tulpar debug --gdb-script   (print the gdb pretty-printer)\n"
                  "Opens a DAP-speaking stdio server. Connect with VS Code's "
                  "\"Run and Debug\" panel (configured via the vscode-tulpar "
                  "extension) or any other DAP client.\n");

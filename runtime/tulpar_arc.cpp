@@ -66,9 +66,10 @@ int arc_get_live_count(void) {
 void arc_free_string(Obj *obj) {
   if (!obj) return;
   ObjString *str = (ObjString *)obj;
-  if (str->chars && !obj->arena_allocated) {
-    free(str->chars);
-  }
+  // Karakterler nesnenin icinde (vm.hpp ObjString, 2026-10-02): tek blok.
+  // Eskiden `free(str->chars)` da cagriliyordu — malloc'lu her dizgide
+  // (persist / string_pin / anahtar kopyasi: karakterler `p + 1`te) bu bir
+  // IC isaretciyi serbest birakmakti.
   if (!obj->arena_allocated) {
     free(str);
 #ifdef TULPAR_DEBUG
@@ -84,13 +85,19 @@ void arc_free_array(Obj *obj) {
   // Release all items in array
   if (arr->items_) {
     for (int i = 0; i < arr->count; i++) {
-      if (IS_OBJ(arr_at(arr, i))) {
-        arc_release(AS_OBJ(arr_at(arr, i)));
+      if (IS_OBJ(arr_items(arr)[i])) {
+        arc_release(AS_OBJ(arr_items(arr)[i]));
       }
     }
     if (!obj->arena_allocated) {
       free(arr->items_);
     }
+  } else if (arr->idata && arr->elem_bits == ARR_ELEM_STR) {
+    // Kutusuz DIZGI depo (2026-10-06): elemanlar nesne — kutulu depodaki
+    // gibi birakilir. (Tamsayi/double deposunda birakilacak nesne yok.)
+    Obj *const *els = (Obj *const *)arr->idata;
+    for (int i = 0; i < arr->count; i++)
+      if (els[i]) arc_release(els[i]);
   }
   // idata, items_ NULL iken de dolu olabilir (kutulanmamis dizi) — bu yuzden
   // serbest birakma yukaridaki `if (arr->items_)` blogunun DISINDA olmali.
@@ -134,9 +141,9 @@ void arc_free_object(Obj *obj) {
       free(object->keys);
     }
   }
+  obj_index_release(object);
   
   if (!obj->arena_allocated) {
-    free(object->index);
     free(object);
 #ifdef TULPAR_DEBUG
     arc_free_count++;
@@ -256,7 +263,6 @@ ObjClosure* aot_create_closure(void *func_ptr, ObjArray *env, int arity) {
   closure->obj.arena_allocated = 0;
   closure->obj.ref_count = 1;
   closure->obj.is_moved = 0;
-  closure->obj.next = nullptr;
   closure->func_ptr = func_ptr;
   closure->env = env;
   if (env) {

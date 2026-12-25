@@ -99,24 +99,70 @@ typedef enum {
 } VMValueType;
 
 // Object types for heap allocation
-typedef enum { OBJ_STRING, OBJ_ARRAY, OBJ_OBJECT, OBJ_FUNCTION, OBJ_STRUCT, OBJ_CLOSURE, OBJ_PROMISE } ObjType;
+// OBJ_STRUCT_ARRAY SONA eklendi (P1.1, 2026-09-21): bu sayilar codegen'in
+// urettigi IR'de sabit olarak duruyor (`1 /* OBJ_ARRAY */` karsilastirmalari)
+// ve onceden derlenmis wasm/android arsivlerine siziyor — ortadan eklemek
+// eski arsivlerle sessiz uyusmazlik demek.
+//
+// Alttaki tur uint8_t (2026-10-02): `Obj::type` tek bayt — bkz. asagidaki Obj.
+typedef enum : uint8_t { OBJ_STRING, OBJ_ARRAY, OBJ_OBJECT, OBJ_FUNCTION, OBJ_STRUCT, OBJ_CLOSURE, OBJ_PROMISE, OBJ_STRUCT_ARRAY } ObjType;
 
 // Base object header - ARC enabled
+//
+// 8 BAYT, HER HEDEFTE (2026-10-02; eskiden 64-bit'te 32, wasm32'de 20).
+// Eski duzen `ObjType type` (4) + dolgu (4) + `Obj *next` (8) + uc kucuk alan
+// ve dolgulari idi. `next` silinmis VM'in nesne listesiydi: AOT'ta yalniz
+// `nullptr` yaziliyordu, okuyan tek yer vm.cpp'deki olu VM'di (vm_create
+// hicbir yerde cagrilmiyor). Tur tek bayt, uc bayt alan yan yana: dolgu yok.
+// benchmarks/fair parse'in 5M canli split parcasinda parca basina 16 bayt
+// (ObjString 48 -> 24 ve 8'e yuvarlama) — olcum vm.hpp ObjString notunda.
+//
+// ⚠ Boy codegen'e gomulu: ObjArray/ObjStructArray tipleri basligi
+// `{ i8 type, [7 x i8] }` diye modelliyor ve tur sinavlari i8 yukluyor.
+// Sayilar src/vm/obj_layout.h'de TEK KAYNAK; runtime_bindings.cpp
+// static_assert'leri iki tarafin ayni sayiyi gordugunu kilitler.
 typedef struct Obj {
-  ObjType type;
-  struct Obj *next;        // For GC linked list
-  uint8_t arena_allocated; // 1 if allocated from arena, 0 if malloc
-  int32_t ref_count;       // ARC reference count
-  uint8_t is_moved;        // Move semantics: 1 if ownership transferred
+  ObjType type;            // @0 (1 bayt; codegen i8 yukler)
+  uint8_t arena_allocated; // @1  1 if allocated from arena, 0 if malloc
+  uint8_t is_moved;        // @2  Move semantics: 1 if ownership transferred
+  // @3  KUTULU STRUCT'IN TIP ETIKETI (2026-10-02; eskiden kullanilmayan
+  //      dolgu). Yalniz OBJ_OBJECT okur: 0 = duz json nesnesi, 1..255 =
+  //      aot_struct_tag_name() tablosundaki struct adi. Kutulu struct
+  //      (`[p]`, str alanli struct) boylece `P { x: 1 }` yazilir —
+  //      basliga 0 bayt. ObjObject KURAN her yer bunu SIFIRLAMALI (arena
+  //      bellegi geri sarmadan sonra sifir degil); kopyalayan tasir.
+  uint8_t struct_tag;
+  int32_t ref_count;       // @4  ARC reference count
 } Obj;
 
 // String object
+//
+// 2026-10-01: `int capacity` alani KALDIRILDI. Hicbir yer okumuyordu (dizgiler
+// degismez; silinmis VM'in yerinde ekleme yolundan kalmaydi) ama her dizgi
+// 8 bayt tasiyordu: 64-bit'te 56 -> 48, wasm32'de 36 -> 32. benchmarks/fair
+// parse'in 5M canli parcasinda 412 -> 374 MB. `hash` dolgu boslugunu
+// dolduruyor. Boy codegen'e de gomulu (AOTFnRef / call() satir ici yolu:
+// runtime_bindings.cpp static_assert'leri, split_toplu.sh beklenen boy).
+//
+// 2026-10-02: Obj basligi 32 -> 8 bayt (yukarida) — ObjString 64-bit'te
+// 48 -> 24, wasm32'de 32 -> 20.
+//
+// 2026-10-02 (ikinci adim): KARAKTERLER NESNENIN ICINDE — `chars` artik
+// isaretci degil, basligin hemen arkasindaki esnek dizi. Her ayirma yolu
+// zaten tek blokta `[baslik][karakterler][NUL]` kuruyordu; isaretci yalniz
+// 8 bayt ve her okumada bir bagimli yukleme ekliyordu. Baslik 24 -> 16 bayt
+// (her hedefte; wasm32'de de 16). `s->chars` okuyan kod degismedi (dizi
+// isaretciye donusur); ATAYAN kod derlenmez — dis bir tampona isaret eden
+// dizgi artik yok, karakterler her zaman `sizeof(ObjString)` ofsetinde.
+// Bir dizgiyi KOPYALAMAK icin `*a = *b` kullanmayin (yalniz baslik kopyalanir).
+// benchmarks/fair/parse'in 5M canli parcasi: parca basina 32 -> 24 B.
+// ⚠ Motor (tulpar-engine) koprusu bu basligi derleme zamaninda okuyor: eski
+// duzenle derlenmis bir motor arsivi `chars`i isaretci sanir — yeniden kur.
 typedef struct {
   Obj obj;
   int length;
-  int capacity;
-  char *chars;
   uint32_t hash;
+  char chars[]; // @16; sizeof(ObjString) == 16 (esnek dizi: GNU/Clang uzantisi)
 } ObjString;
 
 // Function object
@@ -246,18 +292,37 @@ typedef struct ObjArray {
   int capacity;
   VMValue *items_;   // kutulu depolama (NULL ise kutulanmamis)
   long long *idata;  // kutulanmamis depolama (NULL ise kutulu)
-  // `idata`nin ELEMAN TURU: 32 ya da 64 = tamsayi, ARR_ELEM_F64 = ham double.
-  // `idata == NULL` iken anlamsiz.
+  // `idata`nin ELEMAN GENISLIGI: 32 ya da 64. `idata == NULL` iken anlamsiz.
   //
   // Dilin `int`i 64-bit KALIYOR. Dizi 32-bit baslar ve i32'ye sigmayan bir
   // deger yazilinca 64'e GENISLETILIR (aot_arr_widen) — kutulanmaz. Yani
   // genislik bir DEPOLAMA ayrintisi, tip degil.
+  //
+  // ARR_ELEM_F64 (2026-10-01): `idata` ham DOUBLE tutar (eleman basina 8
+  // bayt, bit deseni `long long` yuvasinda). Bu da yalniz bir depolama
+  // ayrintisi: dizinin BUTUN elemanlari float iken gecerli; float OLMAYAN
+  // bir deger yazilinca dizi kutuya cevrilir (arr_debox) ve eleman kendi
+  // turunu korur — `float[] a; a[0] = 1;` sonrasi a[0] yine int 1 basar.
+  // ⚠ "idata dolu = tamsayi" VARSAYIMI ARTIK GECERSIZ: idata okuyan her yer
+  // elem_bits'e bakmak ZORUNDA (32 / 64 tamsayi, ARR_ELEM_F64 double).
   int elem_bits;
 } ObjArray;
 
-// float eleman deposu. NEGATIF, cunku codegen tamsayi/float ayrimini tek bir
-// isaret sinaviyla yapiyor (bkz. llvm_backend.cpp, emit_shape_fill).
+// Kutusuz DOUBLE depo isareti (elem_bits). Negatif: hicbir tamsayi
+// genisligiyle karisamaz; codegen ayni sabiti kullanir (llvm_backend.cpp).
 #define ARR_ELEM_F64 (-64)
+
+// Kutusuz DIZGI depo isareti (elem_bits, 2026-10-06): `idata` bir
+// `ObjString *` tablosu (eleman basina 8 bayt; kutulu depoda 16). Dizinin
+// BUTUN elemanlari dizgi iken gecerli; dizgi OLMAYAN bir deger yazilinca
+// dizi kutuya cevrilir (arr_debox) — ARR_ELEM_F64 ile ayni sozlesme.
+// TAMSAYI DEPO = elem_bits > 0 (32/64); butun kutusuz-ama-tamsayi-degil
+// isaretleri NEGATIF. Codegen'in "tamsayi depo mu" sinavi tek karsilastirma
+// (`eb > 0`) — yeni bir negatif isaret eklemek o sinavi bozmaz.
+// ⚠ idata okuyan her yer bu isareti de gormek ZORUNDA: "else 64-bit" diye
+// dusen bir dal isaretciyi tamsayi sanar (sessiz bozulma). Kapi:
+// tests/dizgi_dizisi_deposu.test.tpr + tests/split_toplu.sh.
+#define ARR_ELEM_STR (-8)
 
 // Diziyi kutulu bicime cevirir. Kutuluysa hicbir sey yapmaz.
 extern "C" void arr_debox(ObjArray *a);
@@ -269,33 +334,62 @@ static inline VMValue *arr_items(ObjArray *a) {
   return a ? a->items_ : nullptr;
 }
 
-// SALT OKUMA: elemani kutulu DEGER olarak dondurur, diziyi kutuya CEVIRMEZ.
-// `arr_items(a)[i]` okumasi butun diziyi 16 bayta cikariyor ve eski tampon
-// serbest birakilamiyor; yazdirma/JSON/kopya gibi salt okuyanlar bunu
-// kullanmali.
-static inline VMValue arr_at(const ObjArray *a, long long i) {
-  const long long *id = a->idata;
-  if (id) {
-    if (a->elem_bits == 32) return VM_INT((long long)((const int *)id)[i]);
-    if (a->elem_bits == ARR_ELEM_F64) return VM_FLOAT(((const double *)id)[i]);
-    return VM_INT(id[i]);
+// KUTUSUZ DEPODAN OKUMA — TEK YER (2026-10-06). `a->idata` dolu olmali.
+// Depoyu DEGISTIRMEZ (arr_items gibi kutuya cevirmez), yani yalniz okuyan
+// yollar (print/toString, json, join, contains, pop, ...) diziyi 8 bayttan 16
+// bayta cikarmaz ve eszamanli okuma saf kalir (FINDINGS T7). Eskiden her yol
+// kendi `32 ? i32 : (F64 ? double : i64)` zincirini yaziyordu; "son dal
+// 64-bit" varsayimi yeni bir isaretle (ARR_ELEM_STR) isaretciyi tamsayi
+// okurdu. Yeni bir depo isareti BURAYA ve arr_debox'a eklenir.
+static inline VMValue arr_unboxed_get(const ObjArray *a, long long i) {
+  switch (a->elem_bits) {
+  case 32: return vm_make_int((long long)((const int32_t *)a->idata)[i]);
+  case ARR_ELEM_F64: return vm_make_float(((const double *)a->idata)[i]);
+  case ARR_ELEM_STR: return vm_make_obj(((Obj *const *)a->idata)[i]);
+  default: return vm_make_int(a->idata[i]);  // 64
   }
-  return a->items_[i];
+}
+
+// Kutulu ya da kutusuz depodan i. eleman, depoyu DEGISTIRMEDEN. Sinir
+// denetimi cagiranin isi.
+static inline VMValue arr_get(const ObjArray *a, long long i) {
+  return a->idata ? arr_unboxed_get(a, i) : a->items_[i];
+}
+
+// Kutusuz depo eleman boyu: 32-bit tamsayi 4, i64/double 8, dizgi
+// isaretcisi sizeof(ObjString *) (64-bit'te 8, wasm32'de 4).
+static inline size_t arr_unboxed_esz(const ObjArray *a) {
+  if (a->elem_bits == 32) return sizeof(int32_t);
+  if (a->elem_bits == ARR_ELEM_STR) return sizeof(ObjString *);
+  return sizeof(long long);
 }
 
 // Object (Map/Dictionary) Object (Requires VMValue)
+//
+// `index`: anahtar sayisi kObjIndexMin'i (16) gecince YAZMA yollarinda kurulan
+// hash indeksi (runtime_bindings.cpp, "json nesnesi hash indeksi"). Okuma
+// yollari onu yalniz OKUR — paylasilan json'u eszamanli okuma sozlesmesi
+// (FINDINGS T7) korunur. null = indeks yok, dogrusal tarama. Nesneyi alan alan
+// kopyalayan kod indeksi PAYLASABILIR; indeks sahibini (`owner`) tasidigi icin
+// kopya onu yok sayar ve gerekirse kendi indeksini kurar.
+struct ObjIndex;
 typedef struct {
   Obj obj;
   int count;
   int capacity;
   ObjString **keys;
   VMValue *values;
-  // Anahtar -> sira hash indeksi; NULL = yok (kucuk nesne), dogrusal aranir.
-  // YALNIZ yazma yollari kurar/buyutur (runtime_bindings.cpp, obj_index_sync);
-  // okuma yolu ona hic yazmaz. Yeni bir ObjObject ayiran her yer bunu NULL
-  // yapmak ZORUNDA: arena bellegi sifirlanmis gelmiyor.
   struct ObjIndex *index;
 } ObjObject;
+
+// Indeks sahibinin (malloc'lu) indeksini birakir; nesne serbest birakilirken
+// keys/values ile birlikte cagrilir. Arena indeksi arena ile gider.
+extern "C" void obj_index_release(ObjObject *o);
+
+// KUTULU STRUCT ETIKETI (Obj::struct_tag). Ad -> 1..255 kimligi; tablo
+// dolunca 0 (nesne json gibi yazilir — sessiz bozulma degil, eski bicim).
+extern "C" uint8_t aot_struct_tag_of(const char *type_name);
+extern "C" const char *aot_struct_tag_name(uint8_t tag);
 
 // Promise Object — the value an async function produces and `await` consumes.
 // Settled by the event-loop scheduler in runtime/tulpar_async.cpp. `value`
@@ -311,6 +405,13 @@ typedef struct ObjPromise {
   void *waiters; // Task** (engine-private)
   int nwaiters;
   int cap_waiters;
+  // Bu promise'i ureten gorev (engine-private Task*; async fn / gather /
+  // with_timeout bagi). Gorev bitince null. cancel() buradan gorevi bulur.
+  void *task;
+  // Red kokeni (engine-private AsyncOrigin*): hangi gorev firlatti, hangi
+  // promise'in reddini await'te iletti, biri await etti mi. Yalniz red
+  // yolunda ayrilir; yakalanmayan hatada await zinciri buradan basilir (K156).
+  void *origin;
 } ObjPromise;
 
 // Heap-allocated struct (Plan 04 v2 — heap promotion).
@@ -334,6 +435,40 @@ typedef struct {
   int field_count;         // mirror of StructTypeEntry::field_count
   int64_t fields[1];       // flexible array — index 0..field_count-1 valid
 } ObjStruct;
+
+// TIPLI STRUCT DIZISI (P1.1, 2026-09-21): `Dusman[] d`. Elemanlar ARDISIK ve
+// KUTUSUZ — her eleman field_count adet 8 baytlik yuva, ObjStruct/LLVM
+// yerlesimiyle ayni bit deseni (int/bool i64, float double). Kutulu dizideki
+// struct (VM_OBJECT: string anahtarli, her `d[i].x` bir strcmp aramasi +
+// gidis-donuste 11 alanlik ac/paketle) yerine `d[i].x` = isaretci aritmetigi
+// + tipli yuk. Motorun oyun betigi bu yuzden dusman verisini 11 paralel
+// dizide tutuyordu; bu nesne o zorunlulugu kaldirir.
+//
+// `field_names` / `field_types` codegen'in modul duzeyi SABIT tablolari
+// (print / toJson icin; 0 int, 1 float, 2 bool — aot_struct_unpack_typed ile
+// ayni kod). `data` ObjArray::items_ gibi malloc/realloc; nesne basligi
+// allocate_object ile (vm_allocate_struct_array).
+//
+// KUCUK ALANLI struct (K037/K035, 2026-09-29: `f32` / `i32` alan): eleman
+// C YERLESIMINDE (hedefin hizalama/dolgu kurali, adim C'nin sizeof'u) —
+// `elem_size` > 0 bunu soyler ve `field_types` 2*field_count uzunlukta:
+// kodlar (0 int, 1 float, 2 bool, 3 f32, 4 i32, 5 C bool — @repr(C), K036) +
+// alan bayt ofsetleri.
+// `elem_size` == 0: yukaridaki eski yerlesim (field_count * 8, ofset i*8).
+// Eleman okuyan her yer sarr_* yardimcilarindan gecmeli (runtime_bindings).
+typedef struct {
+  Obj obj;
+  const char *type_name;
+  const char *const *field_names;
+  const int *field_types;
+  int field_count;   // eleman basina alan
+  int count;         // eleman sayisi
+  int capacity;      // eleman cinsinden
+  int elem_size;     // bayt; 0 = field_count * 8 (64-bit'te dolgu boslugunda)
+  int64_t *data;     // count eleman (bayt adimi: elem_size ya da field_count*8)
+} ObjStructArray;
+#define IS_STRUCT_ARRAY(v) (IS_OBJ(v) && AS_OBJ(v)->type == OBJ_STRUCT_ARRAY)
+#define AS_STRUCT_ARRAY(v) ((ObjStructArray *)AS_OBJ(v))
 
 #define IS_STRUCT(v) (IS_OBJ(v) && AS_OBJ(v)->type == OBJ_STRUCT)
 #define AS_STRUCT(v) ((ObjStruct *)AS_OBJ(v))
@@ -425,7 +560,6 @@ typedef struct VM {
   int global_cache_count;
 
   // Object allocation tracking (for GC)
-  Obj *objects;
   size_t bytes_allocated;
   size_t next_gc;
 
@@ -486,6 +620,7 @@ ObjFunction *vm_new_function(VM *vm);
 
 // Array functions
 ObjArray *vm_allocate_array(VM *vm);
+ObjStructArray *vm_allocate_struct_array(VM *vm);  // P1.1
 void vm_array_push(VM *vm, ObjArray *array, VMValue value);
 
 // Object functions

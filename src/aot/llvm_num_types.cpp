@@ -94,7 +94,7 @@ NumType num_expr_type(ASTNode_C *n, const NumEnv &env) {
     // (icinde int varsa donusturuluyor), `int[]` elemani DYN: icine float
     // konmus olabilir ve aritmetigi bugunku gibi kalmali.
     if (n->index && n->index->type == AST_STRING_LITERAL) return NUM_NONE;
-    const char *base = n->name;
+    const char *base = n->name && n->name[0] ? n->name : nullptr;
     if (!base && n->left && n->left->type == AST_IDENTIFIER)
       base = n->left->name;
     if (!base) return NUM_NONE;
@@ -217,8 +217,7 @@ struct LocalEnv : NumEnv {
 void num_analyze_function(ASTNode_C *fn, bool native_params,
                           const NumEnv &outer,
                           bool (*is_captured)(ASTNode_C *, const char *, void *),
-                          void *ctx, void (*lower_for_in)(ASTNode_C *),
-                          FnNumInfo *out) {
+                          void *ctx, FnNumInfo *out) {
   // Bildirilen tipi degismeyen `var` (tipsiz) degiskenler: tipi yazmalardan
   // cikarilir ve TAM int ya da TAM float olmak zorunda.
   std::unordered_set<std::string> inferred;
@@ -263,25 +262,19 @@ void num_analyze_function(ASTNode_C *fn, bool native_params,
         top.insert(fn->statements[i]);
 
   std::vector<ASTNode_C *> stores;
-  std::vector<const char *> catch_vars;
+  std::vector<const char *> boxed_names;
   auto visit = [&](ASTNode_C *n) -> bool {
     if (n != fn && (n->type == AST_FUNCTION_DECL || n->type == AST_LAMBDA ||
                     n->type == AST_TYPE_DECL))
       return false;
-    // Dongu degiskeni ve gizli sayac da bildirim: once indirgenmeli.
-    if (n->type == AST_FOR_IN && lower_for_in) lower_for_in(n);
+    if (n->type == AST_FOR_IN && n->name) boxed_names.push_back(n->name);
     if (n->type == AST_VARIABLE_DECL) {
+      out->seen.insert(n);
       declare(n->name, n->data_type, false);
       if (n->name && !top.count(n)) nested.insert(n->name);
     }
     if (n->type == AST_TRY_CATCH) {
-      if (n->catch_var) catch_vars.push_back(n->catch_var);
-      auto in_try = [&](ASTNode_C *t) -> bool {
-        const char *w = store_target(t);
-        if (w) out->try_assigned.insert(w);
-        return t->type != AST_LAMBDA;
-      };
-      walk_all(n->try_block, in_try);
+      if (n->catch_var) boxed_names.push_back(n->catch_var);
     }
     if (store_target(n)) stores.push_back(n);
     return true;
@@ -292,7 +285,7 @@ void num_analyze_function(ASTNode_C *fn, bool native_params,
   } else {
     walk_all(fn->body, visit);
   }
-  for (const char *c : catch_vars) {
+  for (const char *c : boxed_names) {
     out->decl[c] = TYPE_UNKNOWN;
     out->slot[c] = NUM_NONE;
     inferred.erase(c);
@@ -355,7 +348,7 @@ NumType num_return_type(ASTNode_C *fn, const FnNumInfo &info,
   bool ends = b && b->type == AST_BLOCK && b->statement_count > 0 &&
               b->statements[b->statement_count - 1]->type == AST_RETURN;
   if (!ends) t = join(t, NUM_INT);
-  return is_num(t) || t == NUM_BOTTOM ? t : NUM_NONE;
+  return is_num(t) || t == NUM_BOTTOM || t == NUM_BOOL ? t : NUM_NONE;
 }
 
 bool num_global_stores_numeric(ASTNode_C *program, const char *name,
@@ -363,7 +356,7 @@ bool num_global_stores_numeric(ASTNode_C *program, const char *name,
   bool ok = true;
   auto scan = [&](ASTNode_C *fn) {
     FnNumInfo info;
-    num_analyze_function(fn, true, outer, nullptr, nullptr, nullptr, &info);
+    num_analyze_function(fn, true, outer, nullptr, nullptr, &info);
     // Fonksiyonun kendi yereli / parametresi global'i golgeler. Ust duzeyde
     // ayni adli ikinci bir bildirim de (blok icinde) buraya dahil: tutucu.
     if (fn->type != AST_PROGRAM && info.has_name(name)) return;

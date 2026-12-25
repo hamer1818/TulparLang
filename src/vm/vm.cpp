@@ -38,6 +38,8 @@ extern "C" void print_vm_value(VMValue value);
 // `print("" + x)` -> "1000000.5"): print veri kaybediyordu. Olculdu
 // 2026-09-05. Regresyon: tests/float_precision.test.tpr
 extern "C" int aot_format_float(char *buf, size_t n, double value);
+// Dizgi disi nesnenin okunabilir metni (print / toString ortak bicimleyici).
+extern "C" void aot_repr_print(VMValue value);
 
 // Shared AOT runtime entry points. Defined in runtime_bindings.cpp inside
 // its `extern "C" {` block — match that linkage here so the VM opcodes
@@ -274,8 +276,10 @@ static Obj *allocate_object(VM *vm, size_t size, ObjType type) {
 
   obj->type = type;
   obj->arena_allocated = from_arena;
-  obj->next = vm->objects;
-  vm->objects = obj;
+  obj->struct_tag = 0;  // arena geri sarmadan sonra sifir degil (vm.hpp Obj)
+  // `Obj::next` (VM'in nesne listesi) 2026-10-02'de kaldirildi: vm_create
+  // hicbir yerde cagrilmiyor, yani bu yol olu; liste yalniz her nesneye 8
+  // bayt (dolguyla 16) ekliyordu. Bkz. vm.hpp `Obj`.
   vm->bytes_allocated += size;
   return obj;
 }
@@ -302,23 +306,13 @@ ObjString *vm_alloc_string(VM *vm, const char *chars, int length) {
     }
   }
 
-  // Allocate new string
-  ObjString *str =
-      (ObjString *)allocate_object(vm, sizeof(ObjString), OBJ_STRING);
+  // Allocate new string — karakterler basligin arkasinda (vm.hpp ObjString).
+  // Eskiden ayri malloc'lu tampon + "ekleme icin" fazladan kapasite vardi;
+  // dizgiler degismez, o kapasiteyi kullanan yol yoktu.
+  ObjString *str = (ObjString *)allocate_object(
+      vm, sizeof(ObjString) + (size_t)length + 1, OBJ_STRING);
   str->length = length;
-
-  // OPTIMIZATION: Pre-allocate capacity for string concatenation
-  // Empty strings and small strings get extra capacity for future appends
-  if (length == 0) {
-    str->capacity = 256; // Empty string gets 256 bytes (common in loops!)
-  } else if (length < 64) {
-    str->capacity = 128; // Small strings get 128 bytes
-  } else {
-    str->capacity = length * 2; // Larger strings: 2x growth strategy
-  }
-
   str->obj.ref_count = 1; // Start with 1 reference (The caller/stack)
-  str->chars = static_cast<char*>(malloc(str->capacity + 1));
   memcpy(str->chars, chars, length);
   str->chars[length] = '\0';
   str->hash = hash;
@@ -349,13 +343,13 @@ ObjString *vm_take_string(VM *vm, char *chars, int length) {
     }
   }
 
-  // Allocate new string object wrapper
-  ObjString *str =
-      (ObjString *)allocate_object(vm, sizeof(ObjString), OBJ_STRING);
+  // Karakterler nesnenin icinde: tampon kopyalanip birakilir.
+  ObjString *str = (ObjString *)allocate_object(
+      vm, sizeof(ObjString) + (size_t)length + 1, OBJ_STRING);
   str->length = length;
-  str->capacity = length;
   str->obj.ref_count = 1;
-  str->chars = chars; // Take ownership directly!
+  memcpy(str->chars, chars, (size_t)length);
+  free(chars);
   str->chars[length] = '\0';
   str->hash = hash;
 
@@ -449,12 +443,10 @@ ObjString *vm_copy_string(VM *vm, const char *chars, int length) {
 }
 
 ObjString *vm_alloc_string_buffer(VM *vm, int length, int capacity) {
-  ObjString *str =
-      (ObjString *)allocate_object(vm, sizeof(ObjString), OBJ_STRING);
+  ObjString *str = (ObjString *)allocate_object(
+      vm, sizeof(ObjString) + (size_t)capacity + 1, OBJ_STRING);
   str->length = length;
-  str->capacity = capacity;
   str->obj.ref_count = 1;
-  str->chars = static_cast<char*>(malloc(capacity + 1));
   str->chars[length] = '\0';
   str->hash = 0; // Not hashed yet
   return str;
@@ -514,7 +506,6 @@ VM *vm_create() {
     vm->global_cache[i] = -1; // Invalid index
   }
 
-  vm->objects = nullptr;
   vm->bytes_allocated = 0;
   vm->next_gc = 1024 * 1024; // First GC at 1MB
 
@@ -528,15 +519,14 @@ VM *vm_create() {
   return vm;
 }
 
-static void free_object(Obj *obj) {
+[[maybe_unused]] static void free_object(Obj *obj) {
   int from_arena = obj->arena_allocated;
 
   switch (obj->type) {
   case OBJ_STRING: {
     ObjString *str = (ObjString *)obj;
-    // chars is always malloc'd, free it
-    if (str->chars)
-      free(str->chars);
+    // Karakterler nesnenin icinde (vm.hpp ObjString): ayri serbest birakma yok.
+    (void)str;
     // Only free the struct if not from arena
     if (!from_arena)
       free(str);
@@ -583,7 +573,7 @@ static void free_object(Obj *obj) {
       free(o->keys);
     if (o->values)
       free(o->values);
-    free(o->index);
+    obj_index_release(o);
     if (!from_arena)
       free(o);
     break;
@@ -595,6 +585,15 @@ static void free_object(Obj *obj) {
     // allocations on its own.
     if (!from_arena)
       free(obj);
+    break;
+  }
+  case OBJ_STRUCT_ARRAY: {
+    // P1.1: eleman deposu her zaman malloc'lu (ObjArray::items_ gibi).
+    ObjStructArray *a = (ObjStructArray *)obj;
+    free(a->data);
+    a->data = nullptr;
+    if (!from_arena)
+      free(a);
     break;
   }
   case OBJ_CLOSURE: {
@@ -613,16 +612,8 @@ void vm_free(VM *vm) {
   if (!vm)
     return;
 
-  // Free all objects (only those allocated with malloc, not arena)
-  // Note: Arena objects are freed when arena is destroyed
-  Obj *obj = vm->objects;
-  while (obj) {
-    Obj *next = obj->next;
-    // Only free if it's a large object (allocated with malloc)
-    // For now we still free all - arena handles its own memory
-    free_object(obj);
-    obj = next;
-  }
+  // Nesne listesi yok (Obj::next kaldirildi, bkz. allocate_object): VM
+  // yolu olu (vm_create cagrilmiyor). Arena nesneleri arena ile gider.
 
   // Free arena allocator
   if (vm->arena) {
@@ -697,36 +688,12 @@ void vm_print_value(VMValue value) {
   case VM_VAL_OBJ:
     if (IS_STRING(value)) {
       printf("%s", AS_STRING(value)->chars);
-    } else if (IS_FUNCTION(value)) {
-      ObjFunction *func = AS_FUNCTION(value);
-      if (func->name) {
-        printf("<fn %s>", func->name->chars);
-      } else {
-        printf("<script>");
-      }
-    } else if (IS_ARRAY(value)) {
-      // Avoid infinite recursion for now, simple type print
-      printf("<array>");
-    } else if (IS_CLOSURE(value)) {
-      printf("<closure>");
-    } else if (IS_OBJECT(value)) {
-      printf("<object>");
-    } else if (IS_STRUCT(value)) {
-      // Heap-promoted typed struct (Plan 04 v2). Phase 1: trivially-
-      // unboxable only — every field is i64 (int/bool). We don't have
-      // field names on the heap struct itself; the runtime schema
-      // registry isn't wired up yet, so we print `Type { 1, 2, 3 }`
-      // by-position. AOT-side print path knows the schema and uses
-      // named fields for stack-typed locals (`Type { x: 1, y: 2 }`).
-      ObjStruct *s = AS_STRUCT(value);
-      printf("%s { ", s->type_name ? s->type_name : "struct");
-      for (int i = 0; i < s->field_count; i++) {
-        if (i > 0) printf(", ");
-        printf("%lld", (long long)s->fields[i]);
-      }
-      printf(" }");
     } else {
-      printf("<obj>");
+      // Dizi, json nesnesi, struct dizisi, heap struct, fonksiyon...: toString
+      // ile AYNI bicimleyici (runtime_bindings.cpp, aot_value_repr). Eskiden
+      // burada dizi "<array>", nesne "<object>", struct dizisi "<obj>"
+      // basiliyordu ve toString baska bir sey donduruyordu (Tuzaklar 7j).
+      aot_repr_print(value);
     }
     break;
   }
@@ -846,6 +813,21 @@ ObjArray *vm_allocate_array(VM *vm) {
   array->items_ = nullptr;
   array->idata = nullptr;
   return array;
+}
+
+// P1.1: tipli struct dizisi basligi. Alanlar aot_sarr_new doldurur.
+ObjStructArray *vm_allocate_struct_array(VM *vm) {
+  ObjStructArray *a = (ObjStructArray *)allocate_object(
+      vm, sizeof(ObjStructArray), OBJ_STRUCT_ARRAY);
+  a->type_name = nullptr;
+  a->field_names = nullptr;
+  a->field_types = nullptr;
+  a->field_count = 0;
+  a->count = 0;
+  a->capacity = 0;
+  a->elem_size = 0;
+  a->data = nullptr;
+  return a;
 }
 
 void vm_array_push(VM *vm, ObjArray *array, VMValue value) {

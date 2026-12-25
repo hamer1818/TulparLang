@@ -7,9 +7,9 @@ tags: [moc, testing]
 ## Üç koşum
 | Komut | Kapsam | CI |
 |---|---|---|
-| `./build.sh test` | `examples/*.tpr` uçtan uca (AOT → çalıştır → çıkış kodu) | ✅ Linux |
-| `./build.sh suites` | `tests/*.test.tpr` (59 paket, gömülü `test` kütüphanesi) **+ denetimler** | ✅ Linux |
-| `./tests/typeinfer/run.sh` | `tests/typeinfer/{pass,fail}/` fixture'ları | ✅ Linux |
+| `./build.sh test` | `examples/*.tpr` uçtan uca (AOT → çalıştır → çıkış kodu) | ✅ Linux, Windows |
+| `./build.sh suites` | `tests/*.test.tpr` (2026-09-28: 90+ paket, gömülü `test` kütüphanesi) **+ denetimler** | ✅ Linux, macOS, Windows |
+| `./tests/typeinfer/run.sh` | `tests/typeinfer/{pass,fail}/` fixture'ları | ✅ Linux, Windows |
 
 `build.sh suites`, **`Tests:` özeti basmayan** bir süiti başarısız sayar. Gerekçe:
 `test_summary()` `exit(1)` çağıran şeydir — onu unutan süit asla kırmızıya dönemez.
@@ -27,9 +27,34 @@ sessiz no-op olarak aylarca yaşaması bu körlükten.
 > ```
 > → [[Tuzaklar]] §3c
 
-**Denetimler** paket döngüsünden SONRA koşuyor: builtin · kama mesh · dist arşiv ·
-LSP · fmt · doc · pkg · Android derleme dumanı · ayrılmış kelime ve parametre adı
-tanılamaları · `packages/wings_jwt` · **kod üretimi denkliği** (iki sahne).
+### Çıktı ve tanımsız davranış ağı (2026-11-26)
+`build.sh test` yalnız **çıkış koduna** bakar — `print(2+2)` "5" yazsa da yeşil. İki
+kapı bu boşluğu kapatır:
+
+- **`tests/altin_cikti.py`** — uygun her örneğin (grafik ve `listen()` bekleyenler
+  dışında; liste build.sh'ten türetilir, elle tutulmaz) stdout + çıkış kodu
+  `tests/altin/<ad>.out` ile, **`TULPAR_AOT_OPT=0` ve `=3`'te** karşılaştırılır; her
+  `tests/*.test.tpr` paketi de iki seviyede aynı `Tests:` özetini vermeli. Fark =
+  optimizasyona bağlı tanımsız davranış. Süre basan satırlar
+  `tests/altin/NORMALLESTIR.txt` ile maskelenir (örnek dışarıda kalmaz); gerçekten
+  kararsız örnek `KARARSIZ.txt`'e gerekçeyle. Yeni örnek: `--yenile <ad>`, sonra diff'i
+  oku. Kontroller: -O0/-O3 ikilileri bayt bayt farklı (değişken okunuyor mu), bozuk
+  altın kapıyı kırmızı yapıyor (uçtan uca). İlk koşuda bulduğu iki şey kapının
+  kendisindeydi: `\r\n` (SSE/WS çıktısı) Python metin kipinde `\n`'e dönüyordu →
+  dosyalar `newline=""`; sunucunun accept sırası yarış → maske.
+- **`tests/sarkan_isaretci.sh`** — `TULPAR_ARENA_ZEHIR=1` geri sarılan arenayı 0xDB
+  ile doldurur, bölge kaplarını karantinaya alır. ASan bunu göremez (runtime arşivi
+  enstrümante değil, arena malloc değil). Bilinen sarkan desen zehirde yakalanmalı,
+  güvenli desenler iki kipte aynı, bütün paketler zehirde temiz (bilerek sarkan tek
+  test adıyla istisna). İlk koşuda **üç gerçek hata** buldu: async görevin argümanı ve
+  sonucu yalnız `arc_retain` ile tutuluyordu — geri sarma refcount'a bakmıyor, normal
+  kipte sessizce `0`; `thread_create("ad", x)` boş işaretçiyle derlenip thread'i hiç
+  çalıştırmıyordu. → [[Memory Model]], [[Tuzaklar]]
+
+**Denetimler** paket döngüsünden SONRA koşuyor (gömülü stdlib tazeliği ise ÖNCE):
+builtin · kama mesh · dist arşiv · LSP · DAP · fmt · doc · pkg · AOT dumanı · Android
+derleme dumanı · ayrılmış kelime ve parametre adı tanılamaları · `packages/*`.
+(**Kod üretimi denkliği** 2026-09-22'de sahne hattıyla birlikte çıkarıldı.)
 Bunlar test değil, **çürüme dedektörü**: yayınlanan bir aracın veya önceden derlenmiş
 bir arşivin, bütün testler yeşilken sessizce bozulduğu bir tur yaşandı → [[Tuzaklar]] §6b, §6c.
 
@@ -103,6 +128,11 @@ Kod üretimi iğnelemesinde üç bozmanın ikisi hiç ölçülmediği hâlde "ya
 göründü ve düzeltilmiş hâl bile kırmızı çıktı. Önbellek düzeltildi
 (`newest_local_import_mtime`), ama **disiplin kalıcı: iğnelemeden önce çıktı
 ikilisini `rm -f` et ve derlemenin gerçekten koştuğunu bir kez gözle gör.**
+Mtime önbelleği 2026-10-05'te bir kez daha yalan söyledi (kodgen ortam
+değişkeni `TULPAR_NO_FVER` anahtarda değildi, [[Tuzaklar#7n]]); anahtar artık
+içerik adresli ve her `TULPAR_*`ı görüyor, kararları `TULPAR_CACHE_RAPOR=1`
+basıyor — iğnelemede `[onbellek] iska` satırını görmek "derleme koştu"nun
+kanıtı. Kuşkudaysan `TULPAR_AOT_NOCACHE=1` ya da `tulpar cache clean`.
 
 **İki koşum aynı ikiliyi çalıştırabiliyordu.** `tulpar dosya.tpr` derlediğini
 sabit `/tmp/.tulpar_run`'a yazıyordu; eşzamanlı iki koşuda **iki farklı kaynak
@@ -131,8 +161,9 @@ blok yapısını bozma. C tarafı (`runtime/`) bozmaları gerçek `./build.sh` i
 Android doğrulaması `adb screencap` ile (yerel pencere yok). Görsel/oynanış testini
 **kullanıcı yapar** — Claude derler, paketler, kurar ve durur.
 
-Bu kısıt motorun tasarımını belirledi: [[Scene3D]]'in **654 testi** pencere açmadan koşuyor
-çünkü cihaz okuması tek yere hapsedilmiş ve karar mantığı saf fonksiyonlara ayrılmış.
+Bu kısıt eski scene3d motorunun tasarımını belirledi (hat 2026-11-30'da kaldırıldı): **654
+testi** pencere açmadan koşuyordu çünkü cihaz okuması tek yere hapsedilmiş ve karar mantığı
+saf fonksiyonlara ayrılmıştı. Desen hâlâ geçerli: cihazı tek yere hapset, kararı saf tut.
 
 ## Metin genişliği penceresiz ÖLÇÜLEMEZ
 `text_width()` pencere yokken **0 döner** → her yerleşim karşılaştırması
@@ -152,4 +183,4 @@ taşmalar çıktı. → [[Tuzaklar]]
 - **Kökteki bayat `.a` arşivleri** taze derlemeyi gölgeler; `cp build-linux/libtulpar_*.a ./`.
 
 ## İlgili
-[[Tuzaklar]] · [[Build System]] · [[Scene3D]] · [[Editor]] · [[Type Inference]] · [[Roadmap]]
+[[Tuzaklar]] · [[Build System]] · [[Type Inference]] · [[Roadmap]]

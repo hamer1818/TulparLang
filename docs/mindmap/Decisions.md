@@ -143,15 +143,85 @@ bir çözünürlük varsayıyor). scene3d açıyor. → [[Tame]] · [[Editor]]
 Hedef "gelişmiş mekanikli, Godot kadar hızlı, Unity kadar çok cihaza ulaşan mobil oyun".
 raylib/GLES2 hattı bu hedefe **eklenerek** varmaz (fizik, animasyon, UI, platform servisi
 yok; anlık-kip API); ayrı bir çekirdek `engine/` başladı, arcade/TameEngine dondurulup
-gönderilmeye devam eder. Dışarıdan gelen plan ([PLAN.md](../../engine/docs/PLAN.md)) yargılandı:
+gönderilmeye devam eder. Dışarıdan gelen plan ([PLAN.md](https://github.com/hamer1818/tulpar-engine/blob/main/docs/PLAN.md)) yargılandı:
 aksiyomlar ve katman modeli doğru; **yanlışlar düzeltildi** (vis buffer önceliği, hacim
 başına LOD bake, streaming↔VT çelişkisi, Nanite yoğunluk hedefi, faz sırası, Tulpar'ı hazır
 sayma). **Dil:** L0/L1 C++17, çünkü Tulpar bugün kutusuz struct/işaretçi/atomik vermiyor;
 alt küme gelince L1 taşınır, L2+ dili o zaman kararlaştırılır — "üstü C++ kalır" varsayılan
-değil. Web hedef değil; masaüstü ürün değil, geliştirme platformu. Ayrıntı: [[Engine]].
+değil. Web hedef değil; masaüstü ürün değil, geliştirme platformu. Motor 2026-09-20'de ayrı depoya taşındı: [tulpar-engine](https://github.com/hamer1818/tulpar-engine).
+
+## Modül, içe aktaranın fonksiyonunu görür; sonraki kardeşi görmez (2026-10-08)
+İlk gerçek çok dosyalı oyunda bir modül ana dosyanın globalini görüyor ama
+fonksiyonunu göremiyordu (oyun geri bildirimi #5). İki tutarlı seçenek
+vardı: ikisi de görünsün ya da ikisi de görünmesin. "Görünmesin" kırıcıydı
+(globali okuyan programlar, oyunun kendisi); seçilen: **ikisi de görünür**,
+ama yalnız içe aktarma ZİNCİRİ yukarı doğru (kendisini doğrudan/dolaylı içe
+aktaran dosyalar) + kendi import'ları. Daha sonra içe aktarılan kardeş
+görünmez, ipuçlu hata verir. Gerekçe: (1) iç içe modüller zaten bu kurala
+uyuyordu, ana dosya istisnaydı; (2) tek dosyada fonksiyon tanımdan önce
+çağrılabiliyor, içe aktaranın fonksiyonu için de aynısı en az şaşırtıcı;
+(3) kardeşi görünür yapmak globalinde başlatılmamış değer okumaya izin
+verirdi (sessiz); (4) "kullandığını içe aktar" modülü tek başına da
+derlenebilir kılar (LSP). → [[Imports and Modules]]
+
+## Döngü kapanışları iterasyon başına bağlama alır — JS `let` (2026-11-26, RFC C1)
+Döngüde üretilen kapanışlar eskiden çerçevenin TEK yuvasını paylaşıyordu
+(JS `var`/Python gibi, üçü de son değeri görüyordu: `30 30 30`) ve
+`tests/closure_edges.test.tpr` bunu bilerek doğruluyordu. Karar: **her
+iterasyon kendi bağlamasını alır.** Döngünün kendi bildirdiği ve döngüdeki
+bir lambdanın yakaladığı adlar (`for` init'i, `for-in` değişkeni, gövde
+bildirimleri) her iterasyonda ayrı bir ortam dizisinde yaşar; `for` artımdan
+önce değerleri yeni ortama kopyalar. **Döngüden önce bildirilen yakalanan
+değişken PAYLAŞILIR** (eskisi gibi). Gerekçe: (1) paylaşılan yuvanın kasıtlı
+kullanıldığı bir örnek bilinmiyordu — tersine her olay/kanca kaydı döngüsü
+bunun yüzünden yanlıştı; (2) yeni dillerde beklenen anlam bu (JS `let`, Go
+1.22, C#'ın `foreach`'i); (3) maliyet yalnız yakalanan döngü bildirimi olan
+döngüde (iterasyon başına bir küçük dizi + kopya), başka hiçbir döngü
+değişmiyor. Aynı turda iki eski hata kapandı: `for-in` değişkeni hiç
+yakalanmıyordu (`null`) ve yakalanan değişkende `++`/`--` derlenmiyordu.
+Kapı `tests/dongu_kapanis.test.tpr` (12 test + üst düzey). → [[AOT Backend]]
+
+## Jenerikler: tip silme, monomorfizasyon değil (2026-11-26)
+**Karar:** `func f<T>` / `struct Kutu<T>` **tip silme** ile (Java gibi): kodgen `T`'yi
+tipsiz (kutulu VMValue), `T[]`'yi `array` görür; tek gövde, tek ABI. Tip güvenliği
+typeinfer'da: `T` çağrı yerinde bağlanır, çelişki hata, dönüş tipi bağlanan `T`.
+**Neden:** dilin zaten bir kutulu yolu var ve her tipi taşıyor — silme ilk günden doğru
+çalışıyor, sıfır kodgen değişikliğiyle (ölçüldü: ayrıştırıcı `T`'yi `var` yapınca bütün
+örnekler geçti). Monomorfizasyon tipli native hızlı yolu verirdi ama her örnek için ayrı
+gövde, kod şişmesi ve derleme süresi demek; ihtiyaç ölçülünce (jenerik sıcak döngü
+profilde görünürse) eklenir — silinmiş imza o zaman da geçerli kalır.
+**Bedel:** jenerik gövde kutulu yoldan koşar (açık tip argümanı `f<int>(x)` yalnız
+typeinfer'a bilgi verir, kodgen'e değil);
+`Kutu<int>` alanının okunan tipi typeinfer'da bilinmeyen.
+
+## Result: json kutu + `?` ayrıştırıcı şekeri (2026-11-26)
+**Karar:** `Result` dilin yerleşik tipi değil, `lib/sonuc.tpr` (`{"tamam","deger","hata"}`
+json kutusu); `?` ayrıştırıcıda `var __sonucN = e; if (!__sonucN["tamam"]) return __sonucN;`
+olarak açılır, yalnız **deyim sonunda** (bildirim/atama/return/ifade). **Neden:** `match`
+nesne deseni bu temsili zaten açıyor; ifade ortasında `?` (Rust) değerlendirme sırasını
+değiştirmeden ancak yeni bir AST düğümü ve kodgen ister — deyim sonu biçimi kullanımın
+çoğunu kapsıyor ve hiç kodgen istemiyor. İstisnayla (throw) yayma denendi ve REDDEDİLDİ:
+kullanıcının kendi `try`'ı yayma işaretini yakalardı.
+
+## Eski oyun hattı kaldırıldı: tame/arcade/scene3d + TameEngine (2026-11-30)
+**Karar (kullanıcı):** `lib/{tame,arcade,scene3d}.tpr`, vendored raylib, `tulpar_tame`
+hedefi ve 114 `tm_*`/`tm3_*` yerleşiği, TameEngine editörü ve sürüm paketi, 68 oyun/sahne
+örneği (+ `examples/en/` ikizleri, varlıklar), `web_demo/` ve CI'daki paketleme/X11 adımları
+depodan **silindi**. **Neden:** oyun motoru 2026-09-20'den beri ayrı depoda (tulpar-engine)
+ve bu hattı kullanmıyor — motorun Tulpar'dan aldığı yalnız derleyici, `--ext`,
+`--target=android`, runtime arşivi ve paketleme betikleri (kontrol edildi). Hat 2026-09-22'den
+beri CI'da ölçülmüyordu; derlenen ama sınanmayan bir kütüphane ve pencere açan örnekler
+yalnız bakım yüküydü. **Taşınan:** tablo güdümlü yerleşik deseni (`TabloBuiltin`,
+`k_std_builtins`), düz konsol web kabuğu (`<pre>`), Android NativeActivity kabuğu
+(`runtime/android_kabuk.c` → `libtulpar_android_kabuk.a`, yalnız eklentisiz programa).
+Betikler `wasm/build_runtime_web.sh` / `android/build_runtime_android.sh` adını aldı.
+**Geri getirilmez:** grafik bir eklentiden gelir. Eski sürümler varlıklarını korur.
 
 ## Sunset (geri getirme)
 Tree-walk interpreter (`src/interpreter/`) + x64 JIT (`src/jit/`) — 2026-05-05 kaldırıldı.
+tame/arcade/scene3d + TameEngine editörü — 2026-11-30 kaldırıldı (yukarıdaki ADR).
+Bu dosyadaki eski [[Editor]] / [[Tame]] / [[Scene3D]] bağlantıları o notlarla birlikte
+silindi; geçmiş için `git log -- docs/mindmap/Editor.md`.
 
 ## İlgili
-[[Architecture]] · [[Memory Model]] · [[Editor]] · [[Tuzaklar]] · [[Roadmap]]
+[[Architecture]] · [[Memory Model]] · [[Eklentiler]] · [[Tuzaklar]] · [[Roadmap]]

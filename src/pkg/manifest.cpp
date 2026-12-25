@@ -72,8 +72,46 @@ std::string escape_for_toml(const std::string &s) {
 bool manifest_parse(const std::string &source, Manifest &out,
                     std::string &out_err) {
     out = Manifest{};
-    enum Section { SEC_TOP, SEC_DEPS, SEC_REGISTRY, SEC_RELEASE_BINARIES, SEC_BINARIES, SEC_ANDROID, SEC_BUILD };
+    enum Section { SEC_TOP, SEC_DEPS, SEC_REGISTRY, SEC_RELEASE_BINARIES, SEC_BINARIES, SEC_ANDROID, SEC_BUILD, SEC_EXT, SEC_TRUST, SEC_UNKNOWN };
     Section section = SEC_TOP;
+    // TANINMAYAN bolum/anahtar HATA DEGIL, UYARI (tulpar-engine oyun geri
+    // bildirimi #21, 2026-10-08): eskiden tek bir yeni anahtar (`[android]
+    // cutout`, onu tanimayan eski bir tulpar'da) parse'i dusuruyordu ve
+    // cagiranlar DOSYANIN TAMAMINI yok sayiyordu — `[ext] paths` gidiyor,
+    // `import "engine"` "hicbir eklenti yuklu degil" diye yaniltici patliyor,
+    // Android'de paket/assets/ikon dusuyordu. Simdi o anahtar `warnings`'e
+    // satir numarasiyla yazilir ve atlanir; dosyanin geri kalani gecerli.
+    // Bicimi bozuk satir (deger tipi, tirnak, dizi) hala HATA: o bir yazim
+    // hatasi, ileri uyumluluk degil.
+    auto warn = [&](int ln, const std::string &msg) {
+        out.warnings.push_back({ln, msg});
+    };
+    // Bolum basina taninan anahtarlar (bos = her anahtar serbest: kullanici
+    // adlari — bagimlilik / platform / ikili adi).
+    auto known_keys = [](Section sec) -> const char * {
+        switch (sec) {
+            case SEC_TOP: return "name, version, description, author, license, strict";
+            case SEC_REGISTRY: return "url, mirrors";
+            case SEC_ANDROID: return "package, name, icon, orientation, version_code, "
+                                     "version_name, assets, splash_color, cutout, target_sdk, "
+                                     "internet, lan, bildirim, url_scheme";
+            case SEC_BUILD: return "target, entry, output";
+            case SEC_EXT: return "paths";
+            case SEC_TRUST: return "keys, require_signatures";
+            default: return "";
+        }
+    };
+    auto section_label = [](Section sec) -> const char * {
+        switch (sec) {
+            case SEC_TOP: return "top-level";
+            case SEC_REGISTRY: return "[registry]";
+            case SEC_ANDROID: return "[android]";
+            case SEC_BUILD: return "[build]";
+            case SEC_EXT: return "[ext]";
+            case SEC_TRUST: return "[trust]";
+            default: return "";
+        }
+    };
 
     std::istringstream in(source);
     std::string raw;
@@ -97,10 +135,17 @@ bool manifest_parse(const std::string &source, Manifest &out,
                 section = SEC_ANDROID;
             } else if (name == "build") {
                 section = SEC_BUILD;
+            } else if (name == "ext") {
+                section = SEC_EXT;
+            } else if (name == "trust") {
+                section = SEC_TRUST;
             } else {
-                out_err = "line " + std::to_string(lineno) +
-                          ": unknown section [" + name + "]";
-                return false;
+                // Bolumun anahtarlari tek tek uyarilmaz: bolum basligi bir
+                // kez soylenir, altindaki satirlar sessizce atlanir.
+                warn(lineno, "unknown section [" + name + "] (dependencies, registry, "
+                             "release.binaries, binaries, android, build, ext, trust) — "
+                             "its keys are ignored");
+                section = SEC_UNKNOWN;
             }
             continue;
         }
@@ -113,6 +158,17 @@ bool manifest_parse(const std::string &source, Manifest &out,
         }
         std::string key = strip(line.substr(0, eq));
         std::string val_part = strip(line.substr(eq + 1));
+        if (section == SEC_UNKNOWN) continue;
+        // Taninmayan anahtar: degerine bakmadan (tipi ne olursa olsun) uyar
+        // ve atla.
+        if (const char *kk = known_keys(section); *kk) {
+            std::string list = std::string(", ") + kk + ",";
+            if (list.find(", " + key + ",") == std::string::npos) {
+                warn(lineno, std::string(section_label(section)) + " key '" + key +
+                             "' is not recognised (" + kk + ") — ignored");
+                continue;
+            }
+        }
         // strip trailing line comment ("foo" # bar)
         // Bool literals (true/false) are accepted only for the
         // top-level `strict` key — every other key is string-only.
@@ -133,6 +189,133 @@ bool manifest_parse(const std::string &source, Manifest &out,
                       ": 'strict' must be `true` or `false` (got: '" +
                       bool_part + "')";
             return false;
+        }
+
+        // `[android] internet = false` — bool (tirnakli "true"/"false" de
+        // kabul). Baska her deger HATA: "no" gibi bir yazim hatasi sessizce
+        // varsayilana (izin VAR) dusseydi izin APK'da kalirdi ve kimse
+        // gormezdi.
+        if (section == SEC_ANDROID && key == "internet") {
+            std::string bool_part = val_part;
+            size_t hash = bool_part.find('#');
+            if (hash != std::string::npos) bool_part = strip(bool_part.substr(0, hash));
+            if (bool_part == "true" || bool_part == "\"true\"") {
+                out.android_internet = 1;
+                continue;
+            }
+            if (bool_part == "false" || bool_part == "\"false\"") {
+                out.android_internet = 0;
+                continue;
+            }
+            out_err = "line " + std::to_string(lineno) +
+                      ": [android] 'internet' must be `true` or `false` (got: '" +
+                      bool_part + "')";
+            return false;
+        }
+
+        // `[android] lan = true` — ayni kural: bool ya da tirnakli bool,
+        // baska deger HATA (yazim hatasi sessizce "izin yok"a dusseydi oyuncu
+        // bulma telefonda hicbir hata vermeden calismazdi).
+        if (section == SEC_ANDROID && key == "lan") {
+            std::string bool_part = val_part;
+            size_t hash = bool_part.find('#');
+            if (hash != std::string::npos) bool_part = strip(bool_part.substr(0, hash));
+            if (bool_part == "true" || bool_part == "\"true\"") {
+                out.android_lan = 1;
+                continue;
+            }
+            if (bool_part == "false" || bool_part == "\"false\"") {
+                out.android_lan = 0;
+                continue;
+            }
+            out_err = "line " + std::to_string(lineno) +
+                      ": [android] 'lan' must be `true` or `false` (got: '" +
+                      bool_part + "')";
+            return false;
+        }
+
+        // `[android] bildirim = true` — lan ile ayni kural: bool ya da tirnakli bool,
+        // baska deger HATA (yazim hatasi sessizce "izin yok"a dusseydi oyuncu
+        // bulma telefonda hicbir hata vermeden calismazdi).
+        if (section == SEC_ANDROID && key == "bildirim") {
+            std::string bool_part = val_part;
+            size_t hash = bool_part.find('#');
+            if (hash != std::string::npos) bool_part = strip(bool_part.substr(0, hash));
+            if (bool_part == "true" || bool_part == "\"true\"") {
+                out.android_bildirim = 1;
+                continue;
+            }
+            if (bool_part == "false" || bool_part == "\"false\"") {
+                out.android_bildirim = 0;
+                continue;
+            }
+            out_err = "line " + std::to_string(lineno) +
+                      ": [android] 'bildirim' must be `true` or `false` (got: '" +
+                      bool_part + "')";
+            return false;
+        }
+
+        // `[registry] mirrors = ["a", "b"]` and `[ext] paths = ["a"]` — the
+        // array-valued keys. Single-line array of quoted strings; anything
+        // else is an error (not silently dropped: a mirror list that parses
+        // to nothing would make the fallback look configured while it never
+        // runs; an extension path list the same).
+        if (section == SEC_TRUST && key == "require_signatures") {
+            std::string bool_part = val_part;
+            size_t hash = bool_part.find('#');
+            if (hash != std::string::npos) bool_part = strip(bool_part.substr(0, hash));
+            if (bool_part == "true") { out.require_signatures = true; continue; }
+            if (bool_part == "false") { out.require_signatures = false; continue; }
+            out_err = "line " + std::to_string(lineno) +
+                      ": [trust] 'require_signatures' must be `true` or `false` (got: '" +
+                      bool_part + "')";
+            return false;
+        }
+        const bool is_mirrors = section == SEC_REGISTRY && key == "mirrors";
+        const bool is_ext_paths = section == SEC_EXT && key == "paths";
+        const bool is_trust_keys = section == SEC_TRUST && key == "keys";
+        if (is_mirrors || is_ext_paths || is_trust_keys) {
+            const std::string what = is_mirrors ? "[registry] mirrors"
+                                     : is_ext_paths ? "[ext] paths" : "[trust] keys";
+            std::vector<std::string> &dest = is_mirrors ? out.registry_mirrors
+                                             : is_ext_paths ? out.ext_paths : out.trust_keys;
+            std::string arr = val_part;
+            size_t hash = std::string::npos;
+            // comment after the closing bracket
+            size_t close = arr.rfind(']');
+            if (close != std::string::npos) hash = arr.find('#', close);
+            if (hash != std::string::npos) arr = strip(arr.substr(0, hash));
+            if (arr.size() < 2 || arr.front() != '[' || arr.back() != ']') {
+                out_err = "line " + std::to_string(lineno) +
+                          ": " + what + " must be an array of strings, "
+                          "e.g. [\"a\", \"b\"]";
+                return false;
+            }
+            std::string body = strip(arr.substr(1, arr.size() - 2));
+            size_t pos = 0;
+            while (pos < body.size()) {
+                while (pos < body.size() && (body[pos] == ' ' || body[pos] == '\t')) pos++;
+                if (pos >= body.size()) break;
+                std::string item;
+                size_t consumed = 0;
+                if (body[pos] != '"' || !parse_quoted_string(body, pos, item, consumed)) {
+                    out_err = "line " + std::to_string(lineno) +
+                              ": " + what + ": expected a quoted string";
+                    return false;
+                }
+                if (!item.empty()) dest.push_back(item);
+                pos = consumed;
+                while (pos < body.size() && (body[pos] == ' ' || body[pos] == '\t')) pos++;
+                if (pos < body.size()) {
+                    if (body[pos] != ',') {
+                        out_err = "line " + std::to_string(lineno) +
+                                  ": " + what + ": expected ',' between strings";
+                        return false;
+                    }
+                    pos++;
+                }
+            }
+            continue;
         }
 
         // `[binaries]` entries are bare booleans (`name = true`), not
@@ -176,23 +359,12 @@ bool manifest_parse(const std::string &source, Manifest &out,
                 else if (key == "description") out.description = val;
                 else if (key == "author") out.author = val;
                 else if (key == "license") out.license = val;
-                else {
-                    out_err = "line " + std::to_string(lineno) +
-                              ": unknown top-level key '" + key + "'";
-                    return false;
-                }
             } else if (section == SEC_DEPS) {
                 out.dependencies.push_back({key, val});
             } else if (section == SEC_RELEASE_BINARIES) {
                 out.release_binaries.push_back({key, val});
             } else if (section == SEC_REGISTRY) {
                 if (key == "url") out.registry_url = val;
-                else {
-                    out_err = "line " + std::to_string(lineno) +
-                              ": [registry] key '" + key +
-                              "' is not recognised (only 'url' for now)";
-                    return false;
-                }
             } else if (section == SEC_ANDROID) {
                 if (key == "package") out.android_package = val;
                 else if (key == "name") out.android_label = val;
@@ -202,24 +374,13 @@ bool manifest_parse(const std::string &source, Manifest &out,
                 else if (key == "version_name") out.android_version_name = val;
                 else if (key == "assets") out.android_assets = val;
                 else if (key == "splash_color") out.android_splash_color = val;
-                else {
-                    out_err = "line " + std::to_string(lineno) +
-                              ": [android] key '" + key +
-                              "' is not recognised (package, name, icon, "
-                              "orientation, version_code, version_name, "
-                              "assets, splash_color)";
-                    return false;
-                }
+                else if (key == "cutout") out.android_cutout = val;
+                else if (key == "target_sdk") out.android_target_sdk = val;
+                else if (key == "url_scheme") out.android_url_scheme = val;
             } else if (section == SEC_BUILD) {
                 if (key == "target") out.build_target = val;
                 else if (key == "entry") out.build_entry = val;
                 else if (key == "output") out.build_output = val;
-                else {
-                    out_err = "line " + std::to_string(lineno) +
-                              ": [build] key '" + key +
-                              "' is not recognised (target, entry, output)";
-                    return false;
-                }
             }
         } else {
             out_err = "line " + std::to_string(lineno) +
@@ -229,6 +390,13 @@ bool manifest_parse(const std::string &source, Manifest &out,
         }
     }
     return true;
+}
+
+void manifest_print_warnings(const char *prefix, const std::string &path,
+                             const Manifest &m) {
+    for (const auto &w : m.warnings)
+        std::fprintf(stderr, "%s%s:%d: warning: %s\n", prefix ? prefix : "",
+                     path.c_str(), w.line, w.message.c_str());
 }
 
 bool manifest_load(const std::string &path, Manifest &out,
@@ -261,11 +429,26 @@ std::string Manifest::to_toml() const {
         out += "strict = true\n";
     }
 
-    if (!registry_url.empty()) {
+    if (!registry_url.empty() || !registry_mirrors.empty()) {
         out += "\n[registry]\n";
-        out += "url = \"";
-        out += escape_for_toml(registry_url);
-        out += "\"\n";
+        if (!registry_url.empty()) {
+            out += "url = \"";
+            out += escape_for_toml(registry_url);
+            out += "\"\n";
+        }
+        if (!registry_mirrors.empty()) {
+            // Round-trip matters: `pkg add` / `pkg remove` rewrite the
+            // manifest, and a dropped key here would silently delete the
+            // user's mirror list.
+            out += "mirrors = [";
+            for (size_t i = 0; i < registry_mirrors.size(); ++i) {
+                if (i) out += ", ";
+                out += "\"";
+                out += escape_for_toml(registry_mirrors[i]);
+                out += "\"";
+            }
+            out += "]\n";
+        }
     }
 
     if (!dependencies.empty()) {
@@ -299,7 +482,10 @@ std::string Manifest::to_toml() const {
     if (!android_package.empty() || !android_label.empty() ||
         !android_icon.empty() || !android_orientation.empty() ||
         !android_version_code.empty() || !android_version_name.empty() ||
-        !android_assets.empty() || !android_splash_color.empty()) {
+        !android_assets.empty() || !android_splash_color.empty() ||
+        !android_cutout.empty() || !android_target_sdk.empty() ||
+        android_internet >= 0 || android_lan >= 0 || android_bildirim >= 0 ||
+        !android_url_scheme.empty()) {
         out += "\n[android]\n";
         auto akv = [&](const char *k, const std::string &v) {
             if (v.empty()) return;
@@ -316,6 +502,15 @@ std::string Manifest::to_toml() const {
         akv("version_name", android_version_name);
         akv("assets", android_assets);
         akv("splash_color", android_splash_color);
+        akv("cutout", android_cutout);
+        akv("target_sdk", android_target_sdk);
+        akv("url_scheme", android_url_scheme);
+        if (android_internet >= 0)
+            out += android_internet ? "internet = true\n" : "internet = false\n";
+        if (android_lan >= 0)
+            out += android_lan ? "lan = true\n" : "lan = false\n";
+        if (android_bildirim >= 0)
+            out += android_bildirim ? "bildirim = true\n" : "bildirim = false\n";
     }
     if (!build_target.empty() || !build_entry.empty() || !build_output.empty()) {
         out += "\n[build]\n";
@@ -329,6 +524,16 @@ std::string Manifest::to_toml() const {
         bkv("target", build_target);
         bkv("entry", build_entry);
         bkv("output", build_output);
+    }
+    if (!ext_paths.empty()) {
+        out += "\n[ext]\npaths = [";
+        for (size_t i = 0; i < ext_paths.size(); i++) {
+            if (i) out += ", ";
+            out += "\"";
+            out += escape_for_toml(ext_paths[i]);
+            out += "\"";
+        }
+        out += "]\n";
     }
     return out;
 }

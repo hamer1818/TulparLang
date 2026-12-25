@@ -11,60 +11,28 @@ toplandı. Yeni eksiklikler buradaki **Açık eksikler** bölümüne eklenir;
 
 ## 📊 Mevcut durum (özet)
 
-> **Yeni (2026-09-15, `engine/faz3-sahne` dalı, yayınlanmadı): `import "engine"` — Tulpar
-> Engine köprüsü.** Ayrı C++ motor çekirdeği (`engine/`, Vulkan + Jolt) artık Tulpar
-> betiklerinden sürülüyor: **motor C++, oyun mantığı Tulpar**, aynı ikilide, script sınırı
-> yok. Düz skaler C ABI (`engine/bridge/engine_api.h`, **156 fonksiyon**), üretilmiş bağlama
-> katmanı (`engine/tools/gen_engine_bindings.py` tek `SPEC`'ten binding + backend tablosu +
-> typeinfer + LSP yazar — "5 noktada bağlama" bu ailede **mekanik**), gömülü `lib/engine.tpr`
-> sarmalayıcı (TR + EN adlar). Köprü aileleri: yaşam döngüsü, dünya/kamera, derlenmiş sahne +
-> **sıcak yükleme**, varlık/fizik, girdi, HUD, **anlık-kip arayüz** (düğme/onay/kaydırıcı),
-> **kalıcı kayıt**, ses, model animasyonu, bloom, **ışın/örtüşme/navmesh sorguları**, ölçüm.
-> Üç örnek oyun, hepsi **saf Tulpar**: `examples/engine_ilk_oyun.tpr` (94 satır),
-> `engine_arena.tpr` (editörde hazırlanan sahne → `engine_sahnec` → blob → oyun),
-> `engine_aksiyon.tpr` — **"Gölge Salonları"**, iki bölümlü aksiyon dikey dilimi (fizik tabanlı
-> vuruş, iki davranışlı düşman durum makinesi, navmesh yol bulma, ana menü/duraklat/ayarlar,
-> kalıcı rekor; 1070 satır). Android emülatöründe **60 fps**, dokunmatik ve skor döngüsü Tulpar
-> tarafında. Bu, raylib tabanlı `tame`/`arcade` hattının **yerini almaz** (o hat donduruldu ama
-> gönderilmeye devam ediyor); iki oyun hattı yan yana duruyor.
+> **Eski oyun hattı kaldırıldı (2026-11-30).** Tame / arcade / scene3d (`lib/{tame,arcade,scene3d}.tpr`,
+> vendored raylib, `tulpar_tame` hedefi ve 114 `tm_*`/`tm3_*` builtin), TameEngine sahne editörü ve
+> sürüm paketi, 68 oyun/sahne örneği (+ `examples/en/` ikizleri, varlıklar), `web_demo/` ve CI'daki
+> paketleme/X11 adımları depodan **silindi**. tulpar-engine bu hattı kullanmıyordu (yalnız derleyici,
+> `--ext`, `--target=android`, runtime arşivi, paketleme betikleri). Web hedefi yalnız runtime
+> (`<pre>` konsol kabuğu); Android'de eklentisiz programın `android_main`'i artık
+> `runtime/android_kabuk.c` (`libtulpar_android_kabuk.a`). Betikler: `wasm/build_runtime_web.sh`,
+> `android/build_runtime_android.sh`. Aşağıdaki tame/arcade/scene3d satırları tarihsel kayıttır.
+> ADR: `docs/mindmap/Decisions.md`.
+
+> **Motor ayrı depoya taşındı (2026-09-20).** `import "engine"` köprüsü ve arkasındaki
+> C++ oyun motoru (Vulkan + Jolt, eski `engine/` ağacı) artık bu depoda **değil**:
+> <https://github.com/hamer1818/tulpar-engine> (geçmiş `git subtree split` ile korundu).
+> Bu ağaçtan birlikte çıkanlar: `engine/`, `runtime/engine_bindings.cpp`, üretilmiş üç
+> `engine_builtins*.inc`, `lib/engine.tpr`, **175 `eng_*` builtin** + `uses_engine` /
+> `engine_link_flags()`, `examples/engine_*.tpr`, `tests/engine_bridge.test.tpr`,
+> `engine_tests` paket koşucusu, `docs/engine/`, CI'daki Vulkan/MoltenVK bağımlılıkları.
+> **`tulpar` artık yalnız dili derliyor.** Motorun durumu, faz raporları ve köprü
+> sözleşmesi o deponun `docs/` dizininde (`DURUM.md`, `FAZ3.md`, `KOPRU.md`, `MIMARI.md`,
+> `TUZAKLAR.md`); köprünün Tulpar tarafı orada `tulpar/` altında.
 >
-> Aynı dalda motor tarafında kapanan Faz kalemleri (hepsi cihaz gerektirmeyen yol, yenileri
-> **varsayılan kapalı** — açık/kapalı piksel farkı ölçülerek 0 doğrulandı): **kademeli gölge**
-> (CSM, 3 kademe tek atlas, 6 MB), **paketlenmiş vertex** (32 → 20 bayt), **derlenmiş render
-> graph + bloom**, **Faz 4 UI** (SDF atlas, tek batch, opak-önce, retained blok, ölçülmüş
-> overdraw — kapı: 7000 dörtgen / 2 batch / < 1,5 ms), **Faz 4 ses** (uzamsal + DSP + oklüzyon),
-> **Faz 5 temporal** (jitter, hareket vektörü, dinamik çözünürlük), **Faz 6 içerik** (`.tpak`
-> pack + delta yama + önbellek, sahne blob **sürüm 4**: yerleşik küme + navmesh + küme DAG +
-> **GI sondaları**), **Faz 9** (küme DAG builder, GPU cull + dolaylı çizim).
-> Kapılar (kaynaktan): `engine/tests/*.cpp` **141 `ENGINE_TEST`**, Tulpar tarafında
-> `tests/engine_bridge.test.tpr` **17** test, katman denetimi **159 dosya / 0 ihlal**.
-> **Çarpışma olayları geldi (2026-09-16).** Köprü "neye çarptım"ı yalnız sorguyla verebiliyordu;
-> FFI geri çağrım taşımadığı için çözüm **kuyruk** oldu: fizik adımındaki temaslar sabit boy halkaya
-> yazılıyor, oyun karede okuyor. Ayırma yok, kilit yok (atomik yuva rezervasyonu), taşma **görünür**
-> (`carpisma_dusen()` sayar, motor karede bir kez loglar). Köprü **169 builtin**.
->
-> Tam koşu (2026-09-16): `engine_tests` **164/164, 0 atlandı**, `./build.sh suites` **84/84**,
-> `./build.sh test` yeşil.
->
-> **Faz 6 kalanı kapandı:** PBR (Cook-Torrance/GGX; glTF metallic/roughness artık malzemeye akıyor —
-> daha önce PBR renderer'da vardı ama içerik yolu okumadığı için **ölüydü**), düşük segment için
-> stokastik tile ışıklandırma (varsayılan kapalı, kapalıyken bit-aynı), ve **PSO ön-üretimi**
-> (`VkPipelineCache` + diske kalıcılık). Android'de önbellek iki ayrı yoldan sessizce kapanıyordu;
-> düzeltildikten sonra emülatörde süreçler-arası kazanç ölçüldü: **6.5 ms → 1.1 ms**.
->
-> **Faz 8 fizibilitesi bitti:** Tulpar sözdiziminin GPU alt kümesi → GLSL → SPIR-V; 21 shader'ın 19'u
-> taşındı ve çevrilenler depodaki başlıklarla **bayt bayt aynı**. Backend kararı Slang'den
-> **GLSL + glslc**'ye döndü (gerekçe: `slangc` yok, ve MSL/WGSL çıkışının bugün alıcısı yok).
->
-> **Açık kalanlar:** Faz 3 kapısı (üç cihazda bant genişliği), Faz 5 cihaz kapısı, PBR, PSO
-> üretimi — hepsi **üç fiziksel cihaz** bekliyor (kullanıcı kararı: şimdilik pas);
-> **Faz 8** (Tulpar shader stage — PLAN §11 dil alt kümesi gerekiyor, başlanmadı);
-> **Faz 10** (Metal/iOS — Mac + geliştirici hesabı gerekiyor, başlanmadı); mağaza/servis
-> kalemleri (Play Asset Delivery, Firebase, IAP — hesap gerekiyor).
-> Durum: [engine/docs/DURUM.md](engine/docs/DURUM.md) · Faz 3:
-> [engine/docs/FAZ3.md](engine/docs/FAZ3.md) · Köprü: [engine/docs/KOPRU.md](engine/docs/KOPRU.md).
-> (Motor belgeleri artık **motor deposunda** — bu yollar submodule klonluyken açılır:
-> `git submodule update --init --recursive`.)
+> Tame / arcade / scene3d (`tm_*`, raylib, TameEngine) **ayrı bir hattı**; 2026-11-30'da kaldırıldı (yukarıda).
 >
 > **Yan etki — web hedefi onarıldı.** Köprü çalışırken `tulpar build --target=web` **her** oyunda
 > `undefined symbol: aot_intern_string` ile düşüyordu ve `tests/dist_archive_audit.py` buna
@@ -85,8 +53,9 @@ toplandı. Yeni eksiklikler buradaki **Açık eksikler** bölümüne eklenir;
 > döngüsünün iki ucunda IR özetini karşılaştıran bir kapı klonlamanın kaldırılmasını
 > derleme anında yakalıyor. **İlk ABI (arm64) her zaman doğruydu**, yani telefon
 > doğrulamaları geçerli; emülatör için daha önce üretilmiş çıktılar yenilenmeli.
-> Düzeltmeden sonra hem `examples/engine_aksiyon.tpr` hem `examples/arcade_zipla.tpr`
-> emülatörde koşuyor (Tuzaklar 8ap).
+> Düzeltmeden sonra hem o günün motor örneği (`engine_aksiyon.tpr`, artık
+> tulpar-engine deposunda) hem `examples/arcade_zipla.tpr` emülatörde koşuyor
+> (Tuzaklar 8ap — o da motor deposunun `docs/TUZAKLAR.md`'inde).
 
 > **Geliştirme dalı (yayınlanmadı): ÜÇÜNCÜ mobil dalga** — app kabuğu + juice +
 > 3 yeni oyun + full-stack global skor tablosu; hepsi Android emülatöründe
@@ -188,23 +157,15 @@ toplandı. Yeni eksiklikler buradaki **Açık eksikler** bölümüne eklenir;
 > bölüm sistemi + codegen düzeltmeleri. GitHub Release'te 3-OS ikilileri +
 > Windows installer + GPG-imzalı SHA256SUMS.
 >
-> **Geliştirme (yayınlanmadı) — platform politikası:** 3.13.0'da natif Windows
-> bırakılmıştı (CI işi, release varlıkları, `build.bat`/`build.ps1`/`run_tests.*`
-> ve Inno Setup installer kaldırıldı; kaynaktaki `PLATFORM_WINDOWS` dalları
-> bilerek bırakılmıştı). **2026-09-18'de natif Windows YERELDE geri geldi:**
-> Linux'tan MinGW-w64 çapraz derlemesi + Wine ile doğrulama
-> (`windows/setup_sysroot.py`, `windows/build.sh`, `./build.sh windows
-> test|suites`, `cmake/toolchain-mingw64.cmake`). Bırakılan dallar **tekrar
-> derleniyor ve koşuluyor**; 3.13.0'daki "bakımsız ve test edilmemiş" notu
-> geçersiz. Kapsam: dil + stdlib (Wings/socket/SQLite/async=Win32 fiber/gzip/
-> thread), tame/raylib, TLS (Windows sistem sertifika deposu) **ve `engine/`
-> (Vulkan motoru)** — motor da aynı gün portlandı: `engine_tests.exe` Wine'da
-> 469/469, `engine_demo --headless` çıktısı Linux'unkiyle bayt bayt aynı,
-> `import "engine"` eden Tulpar programı çalışıyor. Kapsam dışı: Windows
-> hosttan web/Android hedefleri. CI'ya **henüz dönülmedi** (kullanıcı kuralı: önce yerel
-> yeşil); `main`'in branch protection'ındaki eski `build-windows` zorunlu check'i
-> hâlâ elle temizlenmeli. Ayrıntı: [windows/README.md](windows/README.md),
-> tuzaklar: docs/mindmap/Tuzaklar.md §9.
+> **Platform politikası (2026-09-28 itibarıyla):** natif Windows 3.13.0'da
+> bırakılmıştı, 2026-09-21/22'de **geri geldi** (#340, #341, #342): CI'daki
+> `build-windows` işi MSYS2 UCRT64 ile derliyor (2026-11-22'ye kadar MINGW64), örnekleri ve `build.sh
+> suites`i koşuyor, Inno Setup kurulumcusunu üretiyor; sürümde Windows
+> varlıkları var. `build-windows` dal korumasında **zorunlu** check'tir.
+> ⚠️ Buradaki eski metin "zorunlu check elle kaldırılmalı" diyordu; bu artık
+> **yanlış ve tehlikeli** (Windows kırmızısı sessizce birleşirdi). Ayrıntı:
+> `docs/PLATFORM_SUPPORT.md`. `build.bat`/`build.ps1` geri gelmedi; Windows'ta
+> derleme MSYS2 kabuğunda `build.sh` ile.
 >
 > **Geliştirme (yayınlanmadı) — 3D oyun katmanı:** TulparLang artık 3D oyun
 > yapabiliyor. Vendored raylib'in zaten derlenen 3D modülü **35 `tm3_*` builtin**
@@ -565,10 +526,17 @@ toplandı. Yeni eksiklikler buradaki **Açık eksikler** bölümüne eklenir;
 - **Tooling:** `tulpar fmt`, `tulpar --lsp`, `tulpar typecheck`,
   `tulpar update`. VS Code eklentisi (`vscode-tulpar` v0.3+) LSP
   client.
-- **Performans:** AOT loopsum ~1.9 ms (C'nin 3.17×ı), fib(35) ~32 ms
-  (C'nin 1.87×ı, Rust seviyesinde). HTTP Wings ~22-26k rps CI Linux,
-  Node.js'i 1.7-2.1× geçiyor. Bench auto-refresh CI'da çalışıyor,
-  README + RESULTS.md her commit'te güncelleniyor.
+- **Performans (2026-09-28'de yeniden ölçüldü):** CPU tarafı
+  `benchmarks/fair/RESULTS.md`'de (9 dil, çıktı mutabakatlı): tamsayı
+  çekirdeklerinde C sınıfı (`intloop` 134,8 / C 134,6 ms, `sieve` 8,0 / 7,7),
+  kayan nokta dizilerinde uzak (`matmul` 26,6×, `nbody` 11,6× C). Eski
+  "loopsum C'nin 3.17×ı" satırı eski düzenektendi. **HTTP:** eski "Node.js'i
+  1.7-2.1× geçiyor" iddiası yeniden ÜRETİLEMEDİ. `benchmarks/http_vs_node.sh`
+  (tur eşli, aynı `loadtest.c`, keep-alive 50 bağlantı, istemci aynı makinede;
+  Ryzen 7 9800X3D, node v26.10.0): `listen_evented` ↔ node tek süreç
+  **1,29–1,32×** (275k / 208k RPS), `listen_pool` ↔ node cluster **0,81–0,83×**
+  (1,01M / 1,23M RPS — Node önde). Bench auto-refresh CI'da koşmuyor
+  (`benchmarks/CI.md` bayat).
 
 ---
 
@@ -587,6 +555,9 @@ toplandı. Yeni eksiklikler buradaki **Açık eksikler** bölümüne eklenir;
   `tests/kod_uretimi_tam.scene.json` (kutu+küre bölge, eylem+miktar+ses,
   tek atım, kapalı bölge, sesli/sessiz kural). Üç bozma da iğnelemeyle
   doğrulandı; ikisini yalnız yeni düzenek yakalıyor. → [[Scene3D]]
+  *(Tarihsel: denklik kapısı ve `tests/kod_uretimi_tam.scene.json`
+  2026-09-22'de (2d72fd0, #341) silindi — sahne hattı artık tulpar-engine
+  deposunda; `lib/scene3d.tpr`'yi bu depoda hiçbir kapı koşmuyor.)*
 
 - **`tulpar build` önbelleği import edilen modül değişikliklerini görmüyordu
   (2026-09-01):** önbellek denetimi yalnız ANA kaynağın ve sürücü ikilisinin
@@ -793,11 +764,45 @@ toplandı. Yeni eksiklikler buradaki **Açık eksikler** bölümüne eklenir;
     origin'de `Vary: Origin`; `credentials:true` →
     `Access-Control-Allow-Credentials` (registry'nin proxy workaround'ına
     neden olan boşluk buydu). methods/headers/expose/max_age opsiyonları.
-  - ✅ **Rate-limit middleware:** `rate_limit(max, window_s)` — fixed-window,
-    `use()` zinciri üstünden (3 serve modunu da kapsar). Anahtar:
-    X-Forwarded-For/X-Real-IP ilk hop, yoksa global bucket. Pencere
-    devrilince tablo sıfırlanır (bellek sınırlı). Aşımda 429 +
-    `Retry-After`. Canlı: aynı IP'den tam 100×200 → 5×429, farklı IP 200.
+  - ✅ **Rate-limit middleware:** `rate_limit(max, window_s)` (global) ve
+    `rate_limit_route(method, desen, max, window_s)` (rota deseni başına) —
+    fixed-window, `use()` zinciri üstünden. Handler içinden
+    `limiter_allow/limiter_reset/limiter_retry_after` + `too_many_requests()`
+    (giriş kilidi: 10 başarısız / 15 dk / IP, başarıda sıfırla).
+    **Anahtar `client_ip(req)` (2026-11-25):** TCP eşi; `X-Real-IP` yalnız eş
+    özel/loopback ise ve geçerli IP ise; `X-Forwarded-For` HİÇ okunmaz. Önceden
+    XFF'nin ilk değerine koşulsuz güveniyordu (istemci sınırı atlatıyordu),
+    başlık yoksa tek global kova vardı. Sayaçlar paylaşılan tabloda
+    (`shared_incr`): `listen_pool` işçileri aynı sayımı görüyor — eski kilitsiz
+    json tablo pool altında fazla sayıyordu (ölçüldü: 1000 sınırda 1002).
+    Kapılar: `tests/wings_istemci_ip.test.tpr`, `tests/wings_rate_limit_smoke.py`.
+    Bilinen boşluk: `wings_tls` dinleyicisi `remote_addr` doldurmuyor →
+    orada `client_ip` "unknown" (tek kova); dinleyici zaten 127.0.0.1'e bağlı.
+  - ✅ **Taşıma paketi (2026-11-25, hamza.tr API'si için):**
+    `max_body(bytes)` + `max_body_prefix(önek, bytes)` — aşım Content-Length'ten
+    karar verilip GÖVDE OKUNMADAN 413 (önceden bağlantı sessizce kapanıyordu;
+    `http_recv_error()` nedeni söylüyor); `security_headers()`; `cors([liste])`
+    tam eşleşmeli izinli liste (`Vary: Origin`, cached_get bu kipte önbelleğe
+    almaz — aksi hâlde ilk origin sızıyordu, ölçüldü); `static(önek, dizin,
+    başlıklar)` mount başına başlık (CSP/CORP/Cache-Control), yalnız GET/HEAD,
+    jpg/gif/webp/ico/woff2/pdf/wasm MIME; `save_upload(dosya, dizin, uzantılar)`
+    (uzantı beyaz listesi + `detect_content_type` imzası + üretilen ad) ve
+    `make_dirs`; standart RFC 7519 `jwt_sign`/`jwt_verify` (golang-jwt ile
+    bayt bayt aynı; alg HS256'ya sabit, exp zorunlu, nbf) + `jwt_required` /
+    `jwt_optional` bağımlılıkları. Kapılar: `tests/wings_tasima_smoke.py`,
+    `tests/wings_jwt_standart.test.tpr`.
+  - ✅ **Düzgün kapanış (2026-11-25):** `graceful_shutdown(sn)` + `on_shutdown("fn")`
+    — SIGTERM/SIGINT'te `listen`/`listen_pool` kabulü bırakır, süren
+    istekleri (en çok `sn`) bitirir, kancaları (DB kapatma) koşar, 0 ile
+    çıkar; boşta keep-alive beklenmez. Opt-in: çağrılmazsa SIGTERM eskisi
+    gibi öldürür. `listen_evented`/`listen_async`/`wings_tls` kapsamda değil.
+    Kapı: `tests/wings_kapanis_smoke.py` (+ set-password/backup tarifi:
+    stdin'den parola, `VACUUM INTO ?`).
+  - ✅ **Alpine Docker (2026-11-25):** `examples/docker/Dockerfile.alpine` —
+    derleyici musl üzerinde kurulup uygulama orada AOT derleniyor (glibc'li
+    ikili alpine'de açılmaz; statik glibc DNS'i bozar). 21 MB imaj; konteyner
+    içinden HTTPS + SMTP TLS doğrulaması + kendinden imzalı ret ölçüldü,
+    `graceful_shutdown` ile `docker stop` 0,1 sn. CI'da değil.
   - ✅ **JWT guard:** `jwt_guard(secret)` — `wings_jwt` paketiyle birebir
     wire-interop (HS256, base64url segmentler, imza=base64url(hex MAC));
     doğrulama `_wings_jwt_verify` (çifte-HMAC imza karşılaştırma + exp).
@@ -1007,7 +1012,7 @@ toplandı. Yeni eksiklikler buradaki **Açık eksikler** bölümüne eklenir;
     - ✅ **Küçük cila turu (2026-06-22):** (1) **Wings banner tutarlılığı** —
       tüm serve modları ortak `_wings_print_banner(port, suffix)` helper'ını
       çağırıyor (renkli kutu + route tablosu her modda aynı, mod Server satırında,
-      sürüm v3.1). (2) **Wings TLS yük testi** (OpenSSL 3.5.5) — 1000 istek/50
+      sürüm o gün v3.1; bugün banner `Tulpar Wings v3.6`). (2) **Wings TLS yük testi** (OpenSSL 3.5.5) — 1000 istek/50
       paralel → 0 hata ~663 req/s, keep-alive ~1.5ms, stabil. (3) **DB
       per-connection `cache_size`** — `db_apply_pragmas` her bağlantıya
       `PRAGMA cache_size=-2048` (2 MiB, `TULPAR_DB_CACHE_KB` ile tunable) → pool'da
@@ -1631,7 +1636,8 @@ girildiğinde ne yapacağımı bilelim.
 
 **Durum (2026-08-04):** Faz 7, 8 ve 9 bitti; aşağıdaki maddelerin tamamı
 uygulandı ve `tests/scene3d_engine.test.tpr`de **49 headless test** ile
-korunuyor. Motor artık "gezilebilir sahne" değil, **üstüne oyun yazılabilir**:
+korunuyordu *(o paket 2026-09-22'de (2d72fd0, #341) silindi; sahne hattı
+tulpar-engine deposunda ölçülüyor)*. Motor artık "gezilebilir sahne" değil, **üstüne oyun yazılabilir**:
 bölüm sistemi, düşman AI, mermi, can/hasar, parçacık, karakter animasyonu,
 konumsal ses, kamera-duvar çarpışması, şekil farkında (küre/kapsül/OBB)
 çarpışma, katı gövde çözümü ve rampalı zemin var. Örnek:
@@ -1662,7 +1668,8 @@ karakter animasyonu bağlantısı, kamera-duvar çarpışması, dönen/küresel
 çarpışma gövdesi, eğimli zemin.
 
 Not: `scene3d` saf Tulpar (`lib/scene3d.tpr`) — C wiring'i olmayan her madde
-yalnız `./build.sh clean` re-embed'i ister. C binding'i olan madde 5-nokta
+yalnız yeniden derleme ister (`cmake --build` 2026-09-27'den beri
+yeniden gömüyor). C binding'i olan madde 5-nokta
 bağlama + **`wasm/dist` ve `android/dist` yeniden derlemesi** demek.
 
 - ✅ **Faz 7-10'un TAMAMI bitti (2026-08 boyunca).** Bu blok yazıldığında
@@ -1698,7 +1705,7 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
 
 #### ✅ Güven altyapısı — hepsi kapandı
 
-- ✅ **54 test paketi artık CI'da (2026-08-04).** Bu paketler daha önce
+- ✅ **54 test paketi artık CI'da (2026-08-04; 2026-09-28'de 85).** Bu paketler daha önce
   HİÇBİR otomasyonda koşmuyordu — 49 testlik `scene3d_engine.test.tpr` dahil.
   `assert` hatası tam olarak bu körlükte yaşadı: paketler yeşil görünüyordu
   ama hiçbir şey doğrulamıyordu. Yeni `./build.sh suites` hedefi hepsini
@@ -1741,7 +1748,11 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
       onu öğretiyor ve `123456789012345678901234567890 * 2` için **`-2`** basıyordu
       (literal int64'e doyuyor, çarpım sarıyor). Bölüm, int64 sınırını ve taşma
       davranışını doğru gösteren bir bölümle değiştirildi.
-    - `input` arity **AÇIK, kasten dokunulmadı**: `input("You: ")` istemi
+    - `input` arity **DÜZELTİLDİ (a025b44, 2026-09-17)**: bugün
+      `VMValue aot_input(VMValue promptVal)` istemi basıyor;
+      `tests/dist_archive_audit.py` aynı committe genişletildi, ön-derlenmiş
+      arşivlerin kendisi yenilenmedi (plans/09 K174/K232). Aşağısı o günün
+      teşhisi: `input("You: ")` istemi
       **sessizce düşüyor** — `aot_input()` sıfır argümanlı (`runtime_bindings.cpp`)
       ve codegen argümanı okumadan atıyor, yani kullanıcı istemi hiç görmüyor
       (`examples/09_socket_server.tpr:38`, `09_socket_client.tpr:17`). Aile
@@ -1753,6 +1764,19 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
       denetlemez — yani arşivler aynı anda yenilenmezse ortaya tam olarak bu
       projenin "sessiz yanlış" sınıfı çıkar. Bu yüzden imza değişikliği
       arşiv yenilemesiyle **birlikte** yapılmalı, sonradan değil.
+    - `call` arg **TEŞHİS EDİLDİ ve DÜZELTİLDİ (2026-09-27, K082/K058)**:
+      kalan 9 korpus tanısının hepsi `Argument 1 of 'call': expected str,
+      got int` idi (`lib/arcade.tpr` 4, `lib/scene3d.tpr` 5). Kök: fonksiyon
+      referansı tutan kanca global'leri `var _start_fn = 0;` ile int nöbetçiyle
+      başlatılıyordu; typeinfer `var`'ı int sanıyor, `call()` dizgi bekliyor
+      (fonksiyon referansı çalışma zamanında fonksiyonun ADI — `typeof`
+      "string"). Bir de `int fn = _hitF[h]; call(fn);` (scene3d çarpışma
+      kancası, aslında dizgi). Yanlış pozitifti ve zararsızdı (`var` kutulu
+      kalıyor; ölçüldü: `0` ve `""` nöbetçiyle aynı davranış) — nöbetçi
+      `""`, yerel `str`. Taban **9 → 0**. arcade/scene3d CI dışı olduğu için
+      elle doğrulandı: `arcade_zipla`, `scene3d_arena`, `scene3d_collector`
+      derleniyor; arcade `on_frame`/`on_start` kancaları pencersiz `step()`
+      ile çağrılıyor, `_lx_clear` sonrası çağrılmıyor.
   - Regresyon: `tests/typeinfer/{pass,fail}/` altına 6 fixture. Üç `fail`
     fixture'ının **doğru mesajla** reddedildiği tek tek doğrulandı.
 
@@ -1926,7 +1950,8 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
   Artık `kovala` davranışının bir bayrağı ("duvarlari dolas"), biçimde
   `"path": 1`. Izgara ihtiyaç anında tembel kuruluyor, bölüm değişince
   geçersiz kılınıyor.
-  🟢 **Kalan:** ızgara statik — duvar TAŞINIRSA `nav_build3d` yeniden
+  ⏸ **Kalan (DONDURULDU — sahne hattı 2026-09-22'den beri tulpar-engine
+  deposunda; bu depoda iş açılmayacak):** ızgara statik — duvar TAŞINIRSA `nav_build3d` yeniden
   çağrılmalı. Artık sessiz değil: sahne denetimi hareketli duvar + yol bulma
   birlikteyken uyarıyor. Açık liste doğrusal taranıyor (ızgara tavanı 4096,
   yol birkaç karede bir hesaplandığı için ölçülebilir bir sorun değil).
@@ -1967,7 +1992,8 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
     kilidi otomatik bırakılıyor (FPS modunda düğmeye tıklanamazdı).
   - Yan kazanç: `is_over3d()` / `bitti_mi3d()` ve `alive_count3d()` —
     arcade'de karşılıkları vardı, 3B'de yoktu.
-  - Regresyon: 9 test (`tests/scene3d_engine.test.tpr`, 52 → 61). Biri
+  - Regresyon: 9 test (`tests/scene3d_engine.test.tpr`, 52 → 61; paket
+    2026-09-22'de #341 ile silindi). Biri
     yazarken gerçek bir hata yakaladı: kanca `int` global'de saklanıyordu ve
     fonksiyon referansı natif i64'e kırpılıyordu — dosyadaki diğer kancalar
     zaten `var` kullanıyordu.
@@ -1988,7 +2014,9 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
   ölçekliyor; seviye duraklat menüsündeki Ayarlar ekranından sürülüyor ve
   kayıt açıksa diske yazılıyor. Seviye ses aygıtı açılmadan önce de
   ayarlanabiliyor (C tarafında saklanıp aygıt açılınca uygulanıyor).
-- 🟢 **Menü katmanının kalan eksikleri.** arcade'de olan ama 3B'ye
+- ⏸ **Menü katmanının kalan eksikleri — DONDURULDU** (sahne/arayüz hattı
+  2026-09-22'de tulpar-engine deposuna devredildi; bu depoda iş açılmayacak).
+  arcade'de olan ama 3B'ye
   taşınmayanlar: rozet/başarım, skor tablosu, dil/FPS ayarı (dil sistem
   yerelinden geliyor, FPS'i motor sürmüyor — ikisi de "ayar" olarak
   eklenirse çalışmayan düğme olurdu).
@@ -2029,19 +2057,24 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
 - ✅ **`scene3d` ve editör belgeleri yazıldı.** Starlight'ta
   `games/{overview,scene3d,editor}` (TR+EN). 197 API adının hepsi motora
   karşı doğrulandı — uydurma ad yok.
-  🟢 **Kalan:** web deposunda dal birleştirme kararı (yerel dal ile master
-  ayrışık içerik taşıyor); ayrıntı TODO.md'de.
+  ✅ **Dal birleştirme KAPANDI:** tulpar-lang-web PR #18 (2026-09-11) ile
+  birleşti; `games/*` sayfaları master'da ve yayında.
 - ✅ **3B örneklerin İngilizce ikizi geldi (2026-08-25).** 15 dosya:
   8 `scene3d_*` + 7 `tame3d_*`. Yan bulgu: `examples/en/` HİÇ test
   edilmiyormuş — koşucu yalnız `examples/*.tpr` üzerinde geziyordu, yani
   ikizler kaynaktan ayrışsa kimse görmezdi. Artık hepsi koşuyor.
+  **Güncelleme 2026-09-28:** bu artık YANLIŞ — 2026-09-22'den beri
+  `build.sh test`'teki `GRAFIK_DESEN` tame/arcade/scene3d import eden her
+  örneği atlıyor; `examples/en/`'in 30 dosyasının 30'u bu yüzden hiç
+  derlenmiyor (koşum "N sahne/arayuz ornegi atlandi" satırında sayıyor).
 
 #### 🟢 Temizlik
 
 - ✅ **Windows shim'leri: KARAR VERİLDİ, iş yok.** Dallar bilerek duruyor;
   sökmek soketler/thread'ler/dl/yollar boyunca büyük ve riskli bir refactor,
-  desteklenen platformlarda kazancı yok, durmasının maliyeti sıfır. Bakımsız
-  ve test edilmemiş sayılıyorlar. Açık madde olarak taşımak yanlıştı.
+  kazancı yok. **Güncelleme 2026-09-28:** "bakımsız ve test edilmemiş"
+  artık doğru değil — Windows 2026-09-21/22'de geri geldi (#340/#341) ve
+  shim'ler `build-windows` CI işinde derlenip örnekler + suites ile koşuyor.
 - ✅ **`%` operatörü geldi (2026-08-24).** `mod()` duruyor ve ikisi AYNI
   sonucu veriyor (işaret bölünenden, C ile aynı). Ondalıkta `fmod`.
   Maddenin şikâyet ettiği "sessizce kesen sözcükleyici hatası" da ayrıca
@@ -2051,6 +2084,41 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
 
 ### Dil seviyesi
 
+- ✅ **Tipli struct dizisi `Dusman[]` (2026-09-21, P1.1 — `plans/08_oyun_dili_p0.md`).**
+  Elemanlar ardışık + kutusuz (`ObjStructArray`); `d[i].x` satır içi eleman
+  işaretçisi + GEP. Paralel dizi zorunluluğunu bitirir: `benchmarks/dusman_dizisi`
+  2000×500 karede **7,2 ms**, aynı işi yapan 11 paralel dizi 10,8 ms (ilk,
+  çağrılı yazım 13,7 — yerinden ettiği yazımdan yavaştı, satır içine alındı).
+  Eleman struct'ı yalnız int/bool/float alanlı olabilir. `tests/struct_dizisi.test.tpr`
+  10/10, `tests/struct_dizisi_hatalari.sh` 5/5, `examples/45_struct_dizisi.tpr`.
+- ✅ **Çoklu dönüş / tuple (2026-09-21, P0.1 — `plans/08_oyun_dili_p0.md`).**
+  `func f(): (float, float) { return a, b; }`, `float x, y = f();`,
+  `x, y = f();`, `var q, r = bol(17, 5);`. Ayrıştırıcı şekeri: tip listesi
+  için sentezlenmiş struct (`__tup_float_float`), P0.3 sayesinde native
+  res-ptr → sıfır tahsis (IR kanıtı). Bildirim sırası önemsiz (ön tarama).
+  v1 sınırı: sağ taraf aynı dosyadaki adlandırılmış fonksiyonun doğrudan
+  çağrısı; tuple tek değişkene bağlanamaz. `tests/tuple_return.test.tpr`
+  11/11, `tests/tuple_hatalari.sh` 9/9, `examples/44_coklu_donus.tpr`.
+- ✅ **Float alanlı struct kutusuz (2026-09-21, P0.3 — `plans/08_oyun_dili_p0.md`).**
+  `struct_is_trivially_unboxable` artık `float`ı da kabul ediyor: alan
+  başına 8 baytlık skaler yuva (`i64` / `double`), yerleşim değişmediği
+  için `ObjStruct` bit-kopyası aynı. *(2026-09-29 notu: artık her alan 8
+  bayt değil — `f32`/`i32` alanlar 4 bayt (#414), `@repr(C)` struct'ta
+  `bool` 1 bayt (#418); struct dizisinin eleman adımı `sizeof(T)`.)* `benchmarks/vec3_sum` 1671,8 → 49,5 ms
+  (C 6,5). Üç eski sessiz hata da kapandı: bütün-struct yeniden atama
+  (0 okunuyordu), bildirimde kopya (SIGSEGV), fonksiyondan struct global
+  erişimi (çalışma zamanı hatası) — üçü int struct'ta da vardı.
+  `tests/struct_float.test.tpr` 10/10. Kalan: `str`/iç içe alanlar kutulu,
+  typed struct dizisi yok (P1).
+- ✅ **`enum` eklendi (2026-09-21, P0.2 — bkz. `plans/08_oyun_dili_p0.md`).**
+  `enum Ekran { MENU, OYUN, DURAKLAT = 5, AYAR }` → 0, 1, 5, 6; `Ekran.MENU`
+  **ayrıştırmada** IntLiteral'e katlanır, `Ekran` tip adı `int` demektir
+  (değişken/parametre/dönüş/struct alanı). Bildirim sırası önemsiz (ön
+  tarama); `sayım`/`sayim` Türkçe takma ad. Neden: motorun oyun betiği durum
+  makinelerini `int EKRAN_MENU = 0;` sihirli sayılarıyla yazıyordu. v1 sınırı:
+  yalnız üst düzey ve aynı dosya; nominal değil (int ile karışır, `match`
+  tamlık uyarısı yok). `tests/enum.test.tpr` 7/7, `tests/enum_hatalari.sh` 6/6
+  (suites içinde), `examples/43_enum.tpr`.
 - ✅ **StringBuilder canlandırıldı (düzeltildi 2026-07-21).** `sb_append`
   VMValue argümanını ham {i32,i64} aggregate deklarasyonuyla değerle
   geçiriyordu — `llvm_make_vmvalue_func_type`'ta belgelenen SysV lowering
@@ -2065,7 +2133,25 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
   başarısız yazma (olmayan dizin, izin yok) başarıdan ayırt edilemiyordu.
   Artık yalnız dosya açılıp her byte yazılınca true. `tests/file_io.test.tpr`
   4/4.
-- ✅ **Ölçüldü, bug ÇIKMADI (2026-07-21 taraması):** sıfıra bölme (int→0
+- ⚠ **2026-09-27 yeniden ölçüm (strict sözleşme, K123):** aşağıdaki 07-21
+  kaydının iki satırı strict flip'ten (2026-09-10) sonra BAYAT: `int / 0`,
+  `int % 0` ve dizi sınır dışı okuma/yazma artık **fırlatıyor** (`try/catch`
+  yakalar, yakalanmazsa çıkış 1) — "sessiz 0 / nötr değer" değil. `mod(x, 0)`
+  ise hâlâ sessizce 0 dönüyordu (çıkış 0) ve `%` ile ayrışıyordu;
+  `mod(INT64_MIN, -1)` SIGFPE ile tek kelime etmeden ölüyordu (çıkış 136),
+  ondalıkta `mod(x, 0.0)` 0.0 dönerken `x % 0.0` NaN. Düzeltildi: `mod()`
+  üç kolda da `%`'nin aynısı, sayı olmayan argüman fırlatır
+  (`tests/modulo.test.tpr` +4). Değişmeyenler yeniden ölçüldü ve aynı:
+  `float / 0` → inf, int64 `max + 1` → wrap, `toInt("12abc")` → 12,
+  `sqrt(-1)` → NaN, `round(±2.5)` → ±3, `split("a,,b")` → 3 parça, boş
+  iğneyle `replace` no-op, `substring` ters → "" / taşma kırpılır, `ord`
+  sınır dışı → -1 (fırlatmaz), `pop(boş)` → 0 (fırlatmaz). Yan bulgu: NaN
+  için `n != n` **false** dönüyor (IEEE: true; `n == n` doğru biçimde false).
+- ✅ **Ölçüldü, bug ÇIKMADI (2026-07-21 taraması):** *(Bu kaydın sıfıra
+  bölme ve dizi sınırı kısmı 2026-09-10 strict flip'inden beri BAYAT: int
+  `x / 0`, `mod(x, 0)` ve sınır dışı dizi okuma/yazma artık fırlatıyor,
+  yakalanmazsa exit ≠ 0 — 2026-09-28'de yeniden ölçüldü. `pop(boş)` → 0
+  değişmedi.)* sıfıra bölme (int→0
   sessiz, float→inf IEEE, mod(x,0)→0 — tanımlı davranış), int64 wraparound,
   toInt/toFloat strtol-önek semantiği, sqrt(-1)→NaN, round-half-away,
   string kenarları (split boş parça korunur, replace boş-needle no-op,
@@ -2108,9 +2194,11 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
   (`for (int k…) { var g = () => k; }`) yakalayan lambda hiçbir şey çözemeyip
   nullptr dönüyordu (globaller zaten çalışıyordu). Program kökü artık aynı
   capture analizini alıyor ve `main` gerekirse env array ayırıyor. Semantik
-  not: döngüde üretilen closure'lar frame'in TEK slotunu paylaşır (JS-`var`/
-  Python gibi son değeri görürler). `tests/closure_edges.test.tpr` 5/5 +
-  top-level kontrol.
+  not (**2026-11-26'da DEĞİŞTİ**, RFC C1): döngüde üretilen closure'lar artık
+  iterasyon başına bağlama alır (JS `let`); eskiden frame'in TEK slotunu
+  paylaşıp son değeri görüyorlardı. Döngüden önce bildirilen yakalanan
+  değişken paylaşılır. `tests/closure_edges.test.tpr` 5/5 + top-level kontrol,
+  `tests/dongu_kapanis.test.tpr` 12/12 (Decisions.md).
 - ✅ **`parse_iso8601` imkânsız takvim gününü reddediyor (düzeltildi
   2026-07-21).** Gün yalnız 1..31 aralık-kontrollüydü; days-from-civil formülü
   "2026-02-30"u sessizce 2 Mart'a normalize ediyordu (diğer her bozuk girişe -1
@@ -2126,6 +2214,8 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
 - ✅ **Float→string en-kısa-round-trip (düzeltildi 2026-07-20).** `toString(1000000.5)`
   → "1e+06" veriyordu (`%g` 6 basamak → kesir kaybı + bilimsel gösterim); float 32-bit
   olduğu için sabit yüksek precision da gürültü gösteriyordu (3.14 → "3.14000010490417").
+  *(Bugün `float` 64-bit double: 2026-09-28'de `0.1 + 0.2` → `0.30000000000000004`,
+  `3.14` → `3.14`; aşağıdaki float32 örnekleri o günün.)*
   Artık aynı float32'ye round-trip eden en kısa ondalık basılıyor (`aot_format_float`;
   toString/print/concat/JSON ortak): 3.14→"3.14", 1000000.5→"1000000.5", 0.1+0.2→"0.3".
 - ✅ **String sıralama karşılaştırması (`<`,`>`,`<=`,`>=`) ÇALIŞIYOR (düzeltildi 2026-07-20).**
@@ -2220,11 +2310,64 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
   bitcast ediyordu → LLVM "Invalid bitcast". `tests/unary_boxed.test.tpr`
   4/4.
 
-- 🟢 **Generics.** Type system overhaul; `func f<T>(T x): T` parse
-  hatası veriyor.
-  - **Sıradaki adım:** v1.0 sonrası. Typecheck pre-pass'te `<T>`
-    syntax'ını parse + iz sürebilecek şekilde genişlet,
-    monomorphization stratejisini seç.
+- ✅ **Generics (2026-11-26) — tip silme.** `func f<T, U>(T x, U[] ys): T`,
+  `struct Kutu<T> { T deger; }`, `Kutu<int> k`. Kodgen `T`'yi tipsiz (kutulu),
+  `T[]`'yi `array` görür — tek gövde, monomorfizasyon YOK (Decisions.md "Jenerikler: tip silme").
+  Typeinfer `T`'yi çağrı yerinde bağlar: çelişki hata (`ayni(1, "iki")`),
+  dönüş tipi bağlanan `T` (`str s = ilk([1, 2])` hata); açık tip argümanı
+  `ilk<int>(xs)` / `bos<str>()`. Sınırlar: jenerik struct alanının okunan tipi bilinmeyen,
+  struct tipli argüman `T`'ye bağlanmıyor. `tests/jenerik.test.tpr`,
+  `tests/jenerik_hatalari.sh`, `tests/typeinfer/*/…jenerik…`.
+- ✅ **Güvenlik ağı (2026-11-26).** Altın çıktı + `-O0`/`-O3` karşılaştırması
+  (`tests/altin_cikti.py`, `TULPAR_AOT_OPT`), sarkan işaretçi zehri
+  (`TULPAR_ARENA_ZEHIR`, `tests/sarkan_isaretci.sh`) — ilk koşuda async ARC/arena
+  sınırını ve `thread_create("ad")` no-op'unu buldu (düzeltildi).
+- ✅ **FFI v1 (2026-11-26).** `ptr`, `fn(...)` C-ABI geri çağrı trampolini (K305),
+  `cbool` (C `_Bool`), `tulpar bindgen başlık.h` (zlib 80/82, SDL_video 112/114),
+  struct DEĞER geçişi (K304: x86-64 SysV / AArch64 / Win64 C ABI'si; Android ve web'de
+  derleme hatası).
+- ✅ **Profilleyici (2026-11-26).** `tulpar --profile`: öz/kapsayıcı süre, çağrı,
+  arena baytı, folded yığın (`tests/profil_smoke.py`).
+- ✅ **Dil tanımı v0 + paket imzası (2026-11-26).** `docs/SPEC.md` (örnekleri
+  `tests/spec_ornekleri.py` koşar); `tulpar pkg keygen/sign/verify` + `[trust]`.
+- ✅ **Async bellek sözleşmesi (2026-11-27, #504/#505).** Coroutine'ler ayrı arena
+  bağlamında, coroutine'de açık nokta `await`'i aşamaz, `gather` argümanı kaçar, promise
+  bölgede (`promoted_promises`), async'ten ARC çıktı. `tests/async_arena.sh` (üç platform).
+- ✅ **İşçi thread belleği + Bellek RFC uyum testleri (2026-11-27).**
+  İşçi arenası ve 64 KB başlık tamponu thread bitince bırakılmıyordu: 1000 thread
+  +1 GB heap, `listen_async` 2000 yeni bağlantıda +2,2 GB (artık +125 KB). Thread
+  bitince kesin ölü bloklar bırakılıyor; işçinin ilk bloğu 4 KB (noktasız işçi ~5 KB
+  tutar). Eksik uyum testleri: Kural 4.2 (noktayı aşan yerel, zehir), 6.1
+  (`tests/muteks.test.tpr`), 6.4 (`tests/thread_bellek.test.tpr`), 7.1/7.2
+  (`tests/wings_baglanti_bellek_smoke.py`: throw → 500, sonra 200, heap düz).
+  `sarkan_isaretci` artık Windows'ta da koşuyor.
+- ✅ **Thread yaşam katmanı (2026-11-30).** Üç ömür: süreç > thread > kontrol noktası.
+  İşçinin nokta dışı ayırmaları thread ömürlü; global'e / kalıcı kaba yazılırken
+  kopyalanır, thread bitince arena, kaplar, argüman kopyası ve async bağlamı tamamen
+  bırakılır. 1000 thread: noktasız işçi 4 609 → 78 KB, json argümanlı 5 281 → 78,
+  async işçi 5 331 → 78 (taban: thread kaydı). Kaçış yolları (dizgi, kap, anahtar,
+  kapanış, struct dizisi, iç thread, async) zehir kipinde sınanıyor; beş sabotaj
+  kırmızı. `tests/thread_bellek.test.tpr` 8 test.
+- ✅ **D3 derinlik katmanı (2026-11-30).** İç içe kontrol noktalarında dış noktanın kabına iç
+  noktadan yazılan değer (dizgi, kap, anahtar, kapanış) ve sığ arena kabının büyüyen tamponu
+  iç drop'ta bırakılıyordu (normal kipte bile çöp/`null`/`<object>`, bir desende SIGSEGV).
+  Artık değer kabın derinliğine kopyalanıyor, kopya o derinlikte bırakılıyor (20 000 tur × 80
+  iç içe kopya: heap +1 KB). Nokta dışında kurulan arena kabına (`fromJson`/`keys`/`range`)
+  nokta içinden yazma da düzeldi. Noktayı aşan **yerel** (Kural 4.2, `acc = acc + x`) de:
+  `arena_save` çağıran fonksiyonda derleyici yerelin bildirim derinliğini saklıyor, atamayı o
+  derinliğe kopyalıyor (nokta açmayan fonksiyonda kod yok — 40 örnek bayt bayt aynı). Bedel:
+  nokta dışında bildirilen yerelin kopyası kalıcı (elle `persist()` kadar). K131 lint'i
+  kaldırıldı. `tests/d3_derinlik.test.tpr` 23 test; sabotajlar ve bariyersiz kontrol kırmızı.
+- 🟡 **Noktayı aşan yerel, kalan kollar.** Noktayı başka fonksiyonda açan desen (yardımcı
+  `arena_save`'i döndürüyorsa) kopyalanmıyor; nokta dışında bildirilen yerele döngüde atama
+  her turda bir kalıcı kopya bırakıyor (çerçeve ömrü yok).
+- ✅ **Wings evented (2026-11-26).** Bloklamayan yazma, pipelining düzeltmesi,
+  `evented_workers(n)` çok çekirdek; gecikme histogramı Wings Serve Modes.md'de.
+- ✅ **Result + `?` (2026-11-26).** `import "sonuc"` (ya da `"result"`):
+  `tamam(v)`/`hata(e)` (`ok`/`err`), `ac`, `ac_yoksa`, `donustur`, `sonra`,
+  `sarmala`; `match r { {tamam: true, deger} => …, {hata} => … }`. `?`
+  ayrıştırıcı şekeri: fonksiyonda `int x = f()?;` hata ise aynı sonucu döner.
+  Yalnız deyim sonunda (bildirim/atama/return/ifade). `tests/sonuc.test.tpr`.
 
 - ✅ **`async/await` (AOT) ÇALIŞIYOR.** `async func f(){ await sleep_async(10);
   return 1; }`, `var p = f(); int r = await p;`. Gerçek kooperatif eşzamanlılık:
@@ -2264,6 +2407,10 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
     nokta; codegen zaten flat VMValue array + argc ile çağırıyor)
     `runtime/tulpar_async.cpp` içinde 9–16 case'leriyle genişletildi. 16 param +
     karışık tip doğrulandı (`/tmp` smoke). >16 hâlâ net hata mesajı verir.
+    **Güncelleme 2026-09-27:** "net hata mesajı" yanıltıcıydı — mesaj basılıp
+    `0` dönüyor, süreç 0 ile çıkıyordu. Switch artık `call()`/kapanışla ortak
+    (`src/vm/boxed_call.hpp`), tavan **32**, üstü çağrı yerinde fırlatır;
+    9–20 ve 33 parametre `tests/async.test.tpr`'de kalıcı test.
   - ✅ **reject/try hata yayılımı ÇALIŞIYOR.** Bir `async func` içindeki
     yakalanmayan `throw` promise'i **reject** eder (state=2); `await` reject'i
     bekleyen tarafta (coroutine veya main) yeniden fırlatır → normal `try/catch`
@@ -2292,11 +2439,52 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
     `TULPAR_AOT_LINK_FLAGS` (örn. `-fsanitize=address`) final clang++ link'ine
     forward edilir (`src/aot/aot_pipeline.cpp`); set edilmezse no-op.
   - **Kalan (🟡):** yok — async/await v1 tamam (timer + gather + gerçek async
-    HTTP I/O + reject/try, reject-yolu temizliği dahil). Not: `>16` parametreli
-    async fn ileride. (VM paritesi yok — AOT-only.)
+    HTTP I/O + reject/try, reject-yolu temizliği dahil). ~~Not: `>16`
+    parametreli async fn ileride.~~ 32'ye kadar destekli (2026-09-27), üstü
+    fırlatır. (VM paritesi yok — AOT-only.)
 
 ### Runtime + codegen
 
+- 🟢 **Native fonksiyonda global kabın elemanına yazmak derleyiciyi çökertiyordu —
+  ÇÖZÜLDÜ (2026-11-30, aynı gün bulundu).** `str[] g = ["", ""]; func f(int k): int
+  { g[1] = "e"; return 0; }` (ya da `g["x"] = {...}`, `g.x = v`, `int[]` eleman)
+  → `tulpar` SIGSEGV, `get_local_native` ← `codegen_native_func_def`. Thread yaşam
+  katmanı testleri yazılırken bulundu. **Kök neden:** native (i64) ABI kapısı
+  `native_codegen_supports_stmt` atamayı `stmt->name != NULL` ile "düz `x = v`"
+  sayıyordu; parser'ın C köprüsü ise `Assignment` adını koşulsuz `dup_cstr`'liyor,
+  yani alt simge hedefinde ad `""` (null değil) ve `left` = ArrayAccess. Kapı
+  `left`'e hiç bakmadan geçti, üretici `get_local_native(left->name == NULL)` ile
+  `strcmp` yaptı. Yerel `json`/`str[]` bildirimi zaten kutulu yola düşürdüğü için
+  yalnız **global** hedefte görünüyordu; dönüş tipi yokken fonksiyon native aday
+  değil, `push(...)` çağrı deyimi de kapıyı kapatıyor. **Düzeltme:** `left` doluysa
+  (karmaşık hedef) kutulu yola düş, düz atama boş olmayan ad ister. Kapı:
+  `tests/native_global_alt_simge.test.tpr` (str[]/json/alan/int[] yazma, döngü
+  gövdesi, düz global atama); düzeltme geri alınınca derleyici rc 139, `Tests:`
+  satırı yok → `build.sh suites` kırmızı.
+- 🟢 **Fonksiyon içinde `int a = await p;` beklemiyordu — ÇÖZÜLDÜ (2026-11-30).**
+  `func f(int x): int { var p = ikiye(x); int a = await p; return a; }` 6 yerine
+  promise'in adresini döndürüyordu, görev hazır kuyrukta kalıyordu; ana thread'de
+  ve `thread_create` işçisinde aynı. (İlk raporda "`var a = await p;` doğru"
+  deniyordu — ölçünce o da yanlıştı; doğru olan dönüş tipi *yazılmamış*
+  `func f(int x)` idi.) **Kök neden:** `: int` dönüşlü, int parametreli fonksiyon
+  native (i64) ABI'ye düşüyordu; native yol her yereli çıplak i64 alloca'da
+  tutar, `var p = ikiye(x)` promise'in yalnız yükünü saklayıp etiketini
+  kaybediyordu, `await` bir INT alıp beklemeden döndürüyordu. **Düzeltme:**
+  `native_abi_eligible` gövdenin herhangi bir yerinde `await` görürse kutulu
+  yolu seçer (`subtree_has_await`, `src/aot/llvm_backend.cpp`). Yan düzeltme
+  (typeinfer): dönüş tipi yazılmamış `async func`'ın await sonucu
+  `TYPE_UNSPECIFIED` sızdırıyordu → `: int` fonksiyonda `return await p` /
+  `var a = await p; return a` sahte "Return type mismatch … got unknown"
+  uyarısı (`--strict`'te hata); artık dinamik. Kapılar:
+  `tests/async.test.tpr` (fonksiyon içinde `int`/`var`/`str`/`json` tipli
+  await + `thread_create` işçisi — kapı kapatılınca 2 test kırmızı, "expected 6
+  got 580908000"), `tests/typeinfer/pass/27_await_tipsiz_async_donus.tpr`.
+- 🟡 **Native fonksiyonda await'siz promise hâlâ i64'e iniyor (2026-11-30).**
+  `func g(int x): int { var p = uzun(x); bool c = cancel(p); return c; }` → `cancel`
+  `false` (kutulu yolda `true`). Üstteki düzeltme yalnız `await` içeren gövdeleri
+  kutulu yola alıyor. Kapı async çağrıyı görmeli; `is_async` imza ön bildiriminde
+  sonradan bildirilen fonksiyonlar için henüz boş, önce program async adları için
+  taranmalı (Tuzaklar 7aa).
 - 🟢 **Per-request bellek sızıntısı (Wings hot path) — ÇÖZÜLDÜ (2026-06-17).**
   Benchmark ortaya çıkarmıştı: salt-okuma `GET /users/1` altında bile RSS lineer
   ve sınırsız büyüyordu (~2.6 KB/istek; 6.7→33 MB / 10k istek). **Kök neden:**
@@ -2335,7 +2523,10 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
   "AOT derleme/baglama basarisiz" sanıp yanıltıcı mesaj basıyordu
   (`aot_compile_and_run_silent` `run_result != 0` için `AOT_ERROR_LINK`
   döndürüyordu). Yeni `AOT_RAN_NONZERO` durumu eklendi: derleme+link zaten
-  başarılı, program çalıştı → sürücü çıkış kodunu mesajsız iletir. SIGINT
+  başarılı, program çalıştı → sürücü mesajsız çıkar *(kodu aynen
+  iletmiyordu: sıfır olmayan her kod 1'e düzleniyordu — 2026-09-28'de
+  `exit(3)` → 1 ölçüldü; #401 kodu aynen geçiriyor, sinyalle ölüm 128 +
+  sinyal)*. SIGINT
   (Ctrl+C, sunucu için normal durdurma) `WIFSIGNALED`+`SIGINT` ile temiz çıkışa
   (exit 0) eşlenir. `aot_pipeline.cpp/.hpp` + `main.cpp`.
 
@@ -2364,6 +2555,13 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
     olduğundan ve doğrulama kapısı zorunlu olduğundan, çalışan Linux yolunu
     bozma riskiyle körlemesine ABI değişikliği yapılmadı — Windows test
     erişimi gelene kadar açık bırakıldı.
+  - ✅ **KAPANDI — ÖLÇÜMLE (2026-09-27).** Windows CI 2026-09-21'den beri var
+    ama çok çerçeve vakası hiçbir platformda ölçülmüyordu (sonda tek çerçeve
+    gönderiyordu). `tests/ws_masked_client_smoke.py` artık AYNI bağlantıda
+    beş maskeli çerçeve gönderiyor (kısa, 16-bit uzunluk, tek `send`'de
+    BİTİŞİK iki çerçeve, son kısa) ve `build-windows` işi onu ayrı bir
+    adımda koşuyor: MinGW64'te **PASS** (Linux ve macOS'ta da). Güncel ağaçta
+    belirti yok; kod değişikliği gerekmedi. Kapı geri gelmesini önlüyor.
 
 - 🟢 **VM'de native struct desteği yok.** `tests/struct_native.test.tpr`
   altında 17/19 yeşil ama `_translate_x(Point p, int dx)` gibi
@@ -2489,12 +2687,15 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
   0-arg `all()` çağrıları değişmeden çalışır (typeinfer eksik trailing arg'ı
   serbest bırakıyor). `order` ham SQL parçasıdır (`raw()` gibi kullanıcı
   girdisini gömme uyarısıyla belgelendi); `limit` `toInt(toString(...))` ile
-  coerce edilir. `tests/orm.test.tpr` yeni test + tümü **13/13**; tüm örnek
+  coerce edilir. `tests/orm.test.tpr` yeni test + tümü **13/13** (2026-09-28'de
+  dosyada 12 test); tüm örnek
   + `wings_dx.test.tpr` 10/10 regresyon temiz. `WINGS_CHEATSHEET.md`
   güncellendi.
   - **Kalan (🟢, talep görürse):** ilişkiler (`has_many`), migration
-    sistemi, tipli query-builder (`Note.q().eq(...)`), `where`'siz
-    `first(m)` overload'u. WINGS_DX.md "Kapsam dışı" bölümünde gerekçeli.
+    sistemi, tipli query-builder (`Note.q().eq(...)`). WINGS_DX.md "Kapsam
+    dışı" bölümünde gerekçeli. ~~`where`'siz `first(m)` overload'u~~ —
+    yapıldı (2026-09-27, K297): `first(m)` eskiden hata vermiyor, satırlar
+    varken sessizce `{}` dönüyordu (SQL "WHERE  LIMIT 1" yutuluyordu).
 
 ### Tooling
 
@@ -2536,7 +2737,8 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
 - 🟢 **Server-side `/v1/search` endpoint.** Bugün `pkg search`
   client-side filtreliyor — registry catalog'u büyüdüğünde
   server-side full-text + featured-flag endpoint'ine geçmek gerek.
-  Şu anki paket sayısı (2) ile gereksiz.
+  Şu anki paket sayısı ile gereksiz (2026-09-28: registry'de 3 — `demo`,
+  `multipkg`, `wings_jwt`).
   - **Sıradaki adım:** N>50 paket olduğunda; tulpar-be'ye
     `/v1/search?q=…` ekle, SQLite FTS5 ile.
 
@@ -2644,27 +2846,27 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
     doğrulandı (401 token'sız, hatalı kimlik bilgisinde 401, login→token→
     `/me` claim'leri doğru). `astro build` sonrası 72 sayfa temiz.
   - **Kalan:** pkg/wings derinlemesine başka guide'lar genişletilebilir.
-    **Site canlı deploy (Cloudflare Pages/wrangler) — dışa-dönük, credential
-    gerekir:** `astro build` lokalde temiz çalışıyor (`./node_modules/.bin/astro
-    build` → `dist/`);
-    deploy adımı kullanıcının CF hesabı/wrangler auth'unu istiyor
-    (`wrangler pages deploy dist`). v1.0 release blocker'ının büyük kısmı kapandı.
+    **Site canlı deploy: KAPANDI.** tulparlang.dev Vercel'de canlı —
+    `tulpar-lang-web` `master`'a push = yayın (Cloudflare Pages/wrangler
+    yolu kullanılmadı). Belgeler `/docs/` altında değil, kök yollarda.
 
 ---
 
 ## 🎯 Olgunluk kriterleri (sürüm bağımsız)
 
-> **Sürümleme notu (2026-09-01'de tazelendi):** Proje **v1.0'ın çok ötesinde**
-> — yayınlı son tag **`v3.13.1`** (2026-09-02). `v3.13.0` (2026-09-01) 3B oyun
+> **Sürümleme notu (2026-09-28'de tazelendi):** Proje **v1.0'ın çok ötesinde**
+> — yayınlı son tag **`v3.18.3`** (2026-09-28). 2026-09-21'den beri `main`'e
+> giren her PR `otomatik-surum.yml` ile bir sürüm çıkarıyor (varsayılan yama;
+> `Surum: minor` satırı büyütür). Aşağısı 2026-09-01 notu: `v3.13.0` (2026-09-01) 3B oyun
 > motorunu + TameEngine sahne editörünü + mobil hedefleri getirdi (PR #300,
 > 165 commit, +23k satır); `v3.13.1` onun iki eksiğini kapattı: macOS'ta
 > `tulpar build`in hiçbir şeyi derleyememesi (`library 'ssl' not found`) ve
 > TameEngine'in indirilebilir olmaması.
 >
-> ⚠️ **macOS CI işi test KOŞMUYOR** — yalnız derleyip artefakt yüklüyor.
-> v3.13.0'ın iki eksiği de bu kör noktadan geldi ve biri ancak tesadüfen
-> bulundu. Yayınlanan her platformda en az bir uçtan uca iş koşmalı.
-> → [[Tuzaklar]] §3e
+> ~~⚠️ **macOS CI işi test KOŞMUYOR**~~ — **KAPANDI:** macOS işi bugün
+> "AOT end-to-end smoke" ve "Language suites (arm64)" adımlarını koşuyor
+> (`build.yml`). O gün yalnız derleyip artefakt yüklüyordu; v3.13.0'ın iki
+> eksiği de bu kör noktadan gelmişti. → [[Tuzaklar]] §3e
 > Aşağıdaki kriterler "dil olgun mu?" kalıcı gate'leridir, bir sürüm
 > numarasına bağlı değil.
 >
@@ -2676,6 +2878,10 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
    yeşil (`./build.sh test` 48/48 örnek + 27 focused suite yeşil).
 2. **Motto taşınıyor** — bench'ler C/Rust sınıfında (loopsum 3×C içinde,
    HTTP Node'u 2×+ geçiyor); örnekler Python kadar okunur.
+   *Ölçüm 2026-09-28:* tamsayı çekirdekleri ✓ (C ile başa baş), kayan nokta
+   dizileri ✗ (11–27× C, FINDINGS "Float dizi unboxing"), HTTP ✗ — tek
+   süreçte Node'un 1,3 katı, çok çekirdekte (pool ↔ cluster) Node'un 0,8'i
+   (`benchmarks/http_vs_node.sh`). Kriter bugün KARŞILANMIYOR.
 3. **Ekosistem self-host** — tulpar-be prod'da, kullanıcı `tulpar pkg
    add foo@^1` ile çalışan dep ekleyebiliyor (✓ teknik altyapı; içerik
    eksik).
@@ -2684,9 +2890,14 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
 5. **Stable release süreci** — `v*` git tag + binary release artifact'leri;
    `tulpar update` bunu çekiyor (✓ v2.2.0 + v3.0.0 yayınlandı).
 
-**Şu an konumumuz:** **v3.13.0 yayınlandı.** (1) ve (2) karşılandı — 59 paket ·
-129 örnek · 8 denetim yeşil. (3) altyapı tam, içerik az. (4) reference büyük
-ölçüde hazır, canlı deploy eksik. (5) süreç işliyor.
+**Şu an konumumuz (2026-09-28):** son etiket **`v3.18.3`** (her birleşme
+otomatik sürüm çıkarıyor). (1) karşılandı; (2) yalnız tamsayı çekirdeklerinde
+— FP ve HTTP (2026-09-28 ölçümü) karşılanmıyor — 85 paket (`build.sh
+suites`) · 103 örnek (+30 İngilizce ikiz, `GRAFIK_DESEN` ile atlanıyor) · CI
+üç platformda (Linux, macOS arm64, Windows MSYS2). (3) altyapı tam, içerik
+az (registry'de 3 paket). (4) reference büyük ölçüde hazır, site Vercel'de
+canlı. (5) süreç işliyor. *(Eski metin "v3.13.0 yayınlandı · 59 paket · 129
+örnek · canlı deploy eksik" diyordu — 2026-09-01'in durumu.)*
 
 **Sürüm turundan çıkan kalıcı ders:** CI üç kez kırmızı döndü ve üçü de gerçek
 hataydı ama üçü de **yerelde görünmeyen ortam farkındandı** — ses aygıtı yok,

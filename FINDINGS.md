@@ -53,18 +53,18 @@ Bundan küçük diller arası farklar derleyici farkıdır.
 | T1 | Paylaşılan global'ler atomik | **çürütüldü** — korumasız 8 thread × bir artırma → 7; **`mutex_*` ile tam 400 000** | Concurrency |
 | T2 | Thread yazmaları görünür | **çürütüldü** — spin-wait sonsuza döner; `sleep()` varken kazara çalışır | Concurrency |
 | T3 | Paylaşılan dizinin eşzamanlı okunması bozuluyor | **GERİ ÇEKİLDİ** — test `push` dönüşünü atıyordu, dizi tek thread'de bile boştu | [Tuzaklar 7a](docs/mindmap/Tuzaklar.md) |
-| T4 | `arr_debox` okuma yolundan yazıyor | **açık (incelemeyle)** — sertleştirildi, ama tetikleyen test yok | Concurrency |
+| T4 | `arr_debox` okuma yolundan yazıyor | **kilitli (2026-09-27)** — sertleştirildi; `tests/debox_yaris.sh` 8 thread × 60 dizide tek çevrimi ölçüyor, kilitsiz kopya (pozitif kontrol) 60/60 çift çeviriyor, kilit sökülünce gerçek arr_debox da 60/60 kırmızı | Concurrency |
 | T7 | json okuma yolu da yazma içeriyor (P15) | **çürütüldü (incelemeyle)** — `vm_get_element`→`vm_object_get` saf doğrusal tarama; `ObjObject`'te tembel/önbellek alanı yok. Dizilerdeki `arr_items`→`arr_debox` yazmasının karşılığı json'da **yok** | P15 |
 | R11 | Dizi literali döngüde güvenli | **çürütüldü, DÜZELTİLDİ** — döngü gövdesine düşen `alloca` yinelemede yığın harcıyordu; `[1,2,3]` 175 000 yinelemede **SIGSEGV**. Aşağıda | S3 fikstürü |
 | R10 | Tanı sızıntısı kalmadı | **çürütüldü, DÜZELTİLDİ** — `vm_get_element`/`vm_set_element`'in "gecersiz hedef" tanıları stdout'a yazıyordu; ilk #19 koruması **satır-bazlı olduğu için göremedi** | P15 turu |
-| Y1 | Dil statik tipli | **daraltılmalı** — `var` çapraz-tip yeniden atamaya izin veriyor | `tests/typeinfer/` |
+| Y1 | Dil statik tipli | **daraltılmalı** — `var` çapraz-tip yeniden atamaya izin veriyor *(2026-09-28: `var` artık izin vermiyor (Y4); dinamik kalan tipsiz parametre ve `json`. README daraltıldı — "static type checking … unannotated parameters and `json` stay dynamically typed"; site sayfaları henüz "statically-typed" diyor)* | `tests/typeinfer/` |
 | Y2 | `void` dönüşün atanması denetleniyor | **çürütüldü, DÜZELTİLDİ** — `e = push(e,3)` geçiyordu; artık hata | `tests/typeinfer/fail/11_void_assignment.tpr` |
-| Y3 | Eleman ataması tip denetleniyor | **çürütüldü, DÜZELTİLDİ (branch)** — `str[] s; s[0]=5;` geçiyor VE çalışıyordu | `fail/13_element_assign_type.tpr` |
-| Y4 | `var` çıkarıldığı tipte kalıyor | **çürütüldü, DÜZELTİLDİ (branch)** — `var b=[1,2]; b=5;` geçiyordu | `fail/12_var_cross_type.tpr` |
+| Y3 | Eleman ataması tip denetleniyor | **çürütüldü, DÜZELTİLDİ (main'de, #313)** — `str[] s; s[0]=5;` geçiyor VE çalışıyordu | `fail/13_element_assign_type.tpr` |
+| Y4 | `var` çıkarıldığı tipte kalıyor | **çürütüldü, DÜZELTİLDİ (main'de, #313)** — `var b=[1,2]; b=5;` geçiyordu | `fail/12_var_cross_type.tpr` |
 | Y5 | `call("ad")` adın varlığını doğruluyor | **çürütüldü** — literal adda bile doğrulamıyor; hata çalışma zamanına kalıyor | P25 |
 | R1 | Çalışma zamanı hatası süreci başarısız kılıyor | **çürütüldü, DÜZELTİLDİ (FLIP 2026-09-10)** — strict artık **varsayılan**: tanı stderr'e, yakalanmazsa exit≠0; `TULPAR_SOFT_RUNTIME=1` bir sürüm döngüsü kaçış kapısı | P25 |
 | R5 | "Sınır dışı → 0, devam" bir kaza | **çürütüldü; SÖZLEŞME DEĞİŞTİ** — `loop_versioning` 8 testi yeni sözleşmeye göre yazıldı (fırlatma = bekçinin kanıtı) | R1 seti · P36/P37 |
-| R9 | Tüm çalışma zamanı hataları aynı sözleşmede | **çürütüldü, DÜZELTİLDİ** — `aot_div_error`'ün taşma dalı flip'te gözden kaçmıştı (farklı `printf` biçimi); sıfıra bölme fırlatırken taşma stdout'a yazıp 0 ile çıkıyordu | flip |
+| R9 | Tüm çalışma zamanı hataları aynı sözleşmede | **çürütüldü, DÜZELTİLDİ** *(2026-09-28: iki kaçak da kapandı — `mod(x, 0)` artık fırlatıyor (ölçüldü), 32'den fazla parametreli async çağrı 2026-09-27'den beri fırlatıyor (STATUS); ayrı not: `tulpar dosya.tpr` `exit(3)`'ü 1'e düzlüyordu, #401 kodu aynen geçiriyor)* — `aot_div_error`'ün taşma dalı flip'te gözden kaçmıştı (farklı `printf` biçimi); sıfıra bölme fırlatırken taşma stdout'a yazıp 0 ile çıkıyordu | flip |
 | R8 | strict'te longjmp runtime çerçevelerini bozar | **çürütüldü** — 76 suite strict altında koşuldu, **0 çökme** | P26b |
 | R6 | Sondalar tanıyı doğru yerde arıyor | **çürütüldü, DÜZELTİLDİ** — `silent_failure_probe.py` tanıyı stdout'ta bekliyordu; stderr süzgeci eklendi | R1 seti |
 | R7 | Site'nin "invalid body → 422" vaadi tutuyor | **doğrulandı** — 422 + alan detayı (`name: required`, `expected str, got int`) | P28 |
@@ -476,7 +476,9 @@ Karar ikiye ayrıldı:
    traversal 5,45× → ~1×, bellek 16,1 → 8,1 bayt/eleman.
 2. **`matmul` açığı AYRI bir iş kalemi: eleman yazma yolu.** 2,84×'lik tek
    şekil, üç ölçümün en büyüğü. Onu kapatmadan hiçbir depolama değişikliği
-   `matmul`i kapıdan geçiremez.
+   `matmul`i kapıdan geçiremez. *(2026-09-29: eleman yazma yolu K201 (#405)
+   ile KAPANDI — oku-yaz 0,85× C — ama int `matmul` 6,14× kaldı; asıl açık
+   iç içe döngüde hesaplı indeks, bkz. S11.)*
 
 ⚠ **Kaydedilmesi gereken:** bu turun ürünü kod değil, **yapılmayan iş**.
 Ölçüm yapılmasaydı ~117 değinmelik bir refactor yapılacak, sonunda `matmul`
@@ -643,7 +645,7 @@ yalnız `&&`/`||`'de idi.
 | S4 | SSE/WS akışında handler ortası throw | **ÖLÇÜLDÜ, KAPANDI ve KİLİTLENDİ** — `tests/stream_contract_smoke.py` (16 kontrol; kancalar sökülünce kırmızı verdiği **ölçüldü**) |
 | S5 | `at` / `json_get` sınır politikası | **belgelendi** — negatif indeks "sondan" değil, sınır dışı |
 | S7 | Thread sözleşmesi: **kopyayla girer, join'le çıkar** | **yazıldı** — argüman derin kopya, join sonucu taşır; paylaşmak isteyen `mutex_*` kullanır |
-| S11 | **Float-dizi unboxing İKİ KAPILIDIR** | **ölçüldü, iş YAPILMADI** — *depolama kapısı* (tarama ≤2×, eleman ≤8 bayt) değerli ve ulaşılabilir (int lineer **0,97×** kanıt). *`matmul` kapısı* (≤4×) **geçilemez**: tavan, zaten kutusuz olan int yolunun bugünkü oranıdır ve o **5,95×**. Önce eleman-yazma yolu (tek başına 2,84×). Bu satır, bir yıl sonra *"float kutulu, unboxing yapsak?"* diye soracak kişi için yazıldı: soru zaten soruldu, ölçüldü, ve cevabı sırayla bağlı |
+| S11 | **Float-dizi unboxing İKİ KAPILIDIR** | *(2026-09-29 yeniden ölçüldü — dayanağın YARISI değişti, SONUÇ değişmedi: K201 (#405) izole oku-yaz şeklini 2,84× → **0,85×** C'ye indirdi (`shapes.py`), ama int `matmul` hâlâ **6,14×** (C 68,5 / Tulpar 420,4 ms, N=640, en iyi 5, çıktı aynı, Ryzen 7 9800X3D). Kalan açık iç içe döngüde hesaplı indeks: kanıt yalnız EN DIŞ döngüde kuruluyor, `matmul`ün iç `j` döngüsü sınır denetimli kalıyor. Yani "`matmul` kapısı geçilemez" DURUYOR; "kök eleman yazma yolu" açıklaması artık YANLIŞ.)* **ölçüldü, iş YAPILMADI** — *depolama kapısı* (tarama ≤2×, eleman ≤8 bayt) değerli ve ulaşılabilir (int lineer **0,97×** kanıt). *`matmul` kapısı* (≤4×) **geçilemez**: tavan, zaten kutusuz olan int yolunun bugünkü oranıdır ve o **5,95×**. Önce eleman-yazma yolu (tek başına 2,84×). Bu satır, bir yıl sonra *"float kutulu, unboxing yapsak?"* diye soracak kişi için yazıldı: soru zaten soruldu, ölçüldü, ve cevabı sırayla bağlı |
 | S10 | **Lint'in mutex-ilişkilendirmesi yaklaşıktır** | **belgelendi** — kilit derinliği *deyim* düzeyinde izleniyor ama **hangi mutex'in hangi global'i koruduğu bilinmiyor** (dilde o bağ yok); dallanma/erken dönüş de izlenmiyor. Yanlış negatif üretebilir, yanlış pozitif üretmemesi bilerek seçildi (#25) |
 | S9 | Uzun ömürlü süreçte **değer-başı geri kazanım yok** (join-dönüş dahil) | **ölçüldü** — join-dönüş değerleri sürecin ömrü boyunca yaşar; binlerce join içeren süreçte RSS ~N×değer-boyu artar (P43). M2'nin çözülmesi bu sınıfın **tamamını** kapatır; yamayı her ekleme noktasına serpmek değil, kök düzeltme tek yerde |
 | S8 | Handle sözleşmesi | **yazıldı + fikstür** — *join handle'ı tüketir; ikinci join hatadır; detach edilmiş handle join edilemez* |
@@ -740,8 +742,8 @@ bugünkü hâlini fotoğraflamıyor.
 `tests/wings_tls_smoke.py` hiçbir otomasyonda koşmuyordu. Yeni üç harness
 (`stream_contract_smoke`, `arena_contract_smoke`, `stack_growth_smoke`)
 `build.sh suites`e bağlandı — çünkü **yalnız elle koşulan bir test yoktur**
-(#19'un yapısal hâli). Eski iki harness hâlâ otomasyon dışı; S4 artık kendi
-fikstürüyle korunduğu için bu bir borç değil, bir temizlik kalemi.
+(#19'un yapısal hâli). ~~Eski iki harness hâlâ otomasyon dışı~~ — KAPANDI
+(2026-09-11): ikisi de `build.sh suites` içinde, üç CI işinde koşuyor.
 
 **S1'in ampirik yarısı (P38a):** korpusta `if(<ad>)` deseninde **165 site**,
 bunların **39'u** bool bildirimi olmayan değerler — yani truthiness'e yaslanıyor.
@@ -1115,13 +1117,19 @@ için değil; **eksik hâli zararlı olduğu için**.
 4. **Float dizi unboxing'i** — yol haritası + kârlılık kapısı yukarıda yazılı
 5. ~~P11/P12 (`fib` atribüsyonu; gcc bayrak ikili araması)~~ — **KAPANDI 2026-09-11**
 
-Küçük kalemler: `ws_masked_client_smoke.py` + `wings_tls_smoke.py` hâlâ
-otomasyon dışı · yığın taraması async/closure/match şekillerini kapsamıyor ·
-`benchmarks/RESULTS.md` ve tulparlang.dev tabloları FP satırlarını henüz
-içermiyor (veri hazır, yayın kararı bekliyor).
+Küçük kalemler: ~~`ws_masked_client_smoke.py` + `wings_tls_smoke.py` hâlâ
+otomasyon dışı~~ (KAPANDI 2026-09-11, suites) · ~~yığın taraması async/closure/match şekillerini kapsamıyor~~
+(KAPANDI 2026-09-27: lambda, closure yakalama, match ifade/deyim, `chr`, async
+gövdede await şekilleri eklendi — ikisi GERÇEK sızıntı buldu: yakalanan yerele
+yazma ve `chr()` döngüde ~500 bin / 2 milyon yinelemede SIGSEGV veriyordu) ·
+~~`benchmarks/RESULTS.md` ve tulparlang.dev tabloları FP satırlarını henüz
+içermiyor~~ (KAPANDI 2026-09-28: site `ecosystem/benchmarks.mdx` FP bölümünü
+taşıyor, `benchmarks/RESULTS.md` `fair/RESULTS.md`'ye yönlendiriyor, README
+"does not establish" bölümü FP sonuçlarını içeriyor).
 
 `srv_json` soak · `thread_join` dönüş değeri · `thread_create` derin kopya
-(5 koşulla onaylı) · global lint · donmuş 9 dilli CSV + checksum kolonu ·
+(5 koşulla onaylı) · global lint · ~~donmuş 9 dilli CSV + checksum kolonu~~
+(KAPANDI 2026-09-27: `benchmarks/fair/results.csv`) ·
 llvm-mca ile `fib` atribüsyonu · gcc üstünlüğünün bayrak ikili araması ·
 FP/SIMD.
 
@@ -1244,7 +1252,9 @@ Geriye **iki adlandırılmış iş kalemi** kalıyor, ikisi de ölçülmüş ger
 
 1. **Eleman yazma yolu** — `a[i] = a[i] + b[i]` tek başına **2,84×**; üç
    erişim şeklinin en büyüğü ve `matmul` açığının kökü. Bu kapanmadan hiçbir
-   depolama değişikliği `matmul`ü kapıdan geçiremez.
+   depolama değişikliği `matmul`ü kapıdan geçiremez. *(2026-09-29: KAPANDI —
+   K201 (#405), oku-yaz 0,85× C; ama "kökü" değilmiş: int `matmul` hâlâ
+   6,14×, açık iç içe döngüde hesaplı indekste — S11.)*
 2. **Float-dizi unboxing, kendi kapısıyla** — tarama ≤2× ve eleman ≤8 bayt.
    Ulaşılabilir (int lineer **0,97×**). `matmul` gerekçesiyle değil.
 
