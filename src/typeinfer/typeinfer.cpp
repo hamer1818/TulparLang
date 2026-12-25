@@ -513,6 +513,55 @@ static bool expr_is_function_ref(TypeInferContext *ctx, const ASTNode *expr) {
   return id && is_function_ref_name(ctx, id->name);
 }
 
+// ---- KAPSAM ----------------------------------------------------------------
+// Sembol tablosu duz (ad -> tip). Kodgen'in `enter_scope`/`exit_scope`una
+// karsilik, icteki bildirim ezdigi kaydi saklar ve kapsam bitince geri koyar.
+//
+// Tablonun TAMAMI degil yalniz icerde BILDIRILEN adlar geri alinir: distaki
+// degiskene icerden yapilan etki (`move`, future atamasi) kapsamdan sonra da
+// gecerlidir.
+//
+// for-in ve try/catch govdeleri infer_stmt'te gezilmiyor, yani oradan sizacak
+// tip yok; gezilmeye baslanirsa dongu/catch degiskeni de bir ScopeGuard ister.
+template <typename Map>
+static auto find_entry(const Map &map, const std::string &name) {
+  auto it = map.find(name);
+  return it == map.end() ? std::nullopt : std::make_optional(it->second);
+}
+
+template <typename Map, typename Entry>
+static void restore_entry(Map &map, const std::string &name, const Entry &entry) {
+  if (entry) map[name] = *entry;
+  else map.erase(name);
+}
+
+// `name` bu kapsamda bildiriliyor. Tablolara yazilmadan ONCE cagrilir.
+static void declare_in_scope(TypeInferContext *ctx, const std::string &name) {
+  if (ctx->scopes.empty()) return;   // ust duzey: global, geri alinmaz
+  auto &scope = ctx->scopes.back();
+  if (scope.count(name)) return;     // ayni kapsamda ikinci bildirim
+  scope[name] = {find_entry(ctx->symbols, name), find_entry(ctx->future_symbols, name),
+                 find_entry(ctx->enum_symbols, name)};
+}
+
+class ScopeGuard {
+public:
+  explicit ScopeGuard(TypeInferContext *ctx) : ctx_(ctx) { ctx_->scopes.emplace_back(); }
+  ~ScopeGuard() {
+    for (const auto &[name, old] : ctx_->scopes.back()) {
+      restore_entry(ctx_->symbols, name, old.symbol);
+      restore_entry(ctx_->future_symbols, name, old.future);
+      restore_entry(ctx_->enum_symbols, name, old.enum_name);
+    }
+    ctx_->scopes.pop_back();
+  }
+  ScopeGuard(const ScopeGuard &) = delete;
+  ScopeGuard &operator=(const ScopeGuard &) = delete;
+
+private:
+  TypeInferContext *ctx_;
+};
+
 static bool symbol_is_moved(TypeInferContext *ctx, const std::string &name) {
   auto it = ctx->symbols.find(name);
   if (it == ctx->symbols.end()) {
@@ -1332,6 +1381,7 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
   }
 
   if (const auto *decl = as_node<VariableDecl>(stmt)) {
+    declare_in_scope(ctx, decl->name);
     DataType declared_type = decl->data_type;
     // Validate custom-typed declarations: `Point p;` / `Point p = ...;`
     // referencing a user-defined struct must point at a registered
@@ -1793,6 +1843,7 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
   }
 
   if (const auto *for_stmt = as_node<ForLoop>(stmt)) {
+    ScopeGuard scope(ctx);   // `for (int i = ...)`: i dongude yasar
     infer_stmt(ctx, for_stmt->init.get());
     if (for_stmt->condition) {
       DataType cond_type = infer_expr(ctx, for_stmt->condition.get());
@@ -1804,6 +1855,7 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
   }
 
   if (const auto *block = as_node<Block>(stmt)) {
+    ScopeGuard scope(ctx);
     for (const auto &child : block->statements) {
       infer_stmt(ctx, child.get());
     }
@@ -1833,7 +1885,9 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
     ctx->current_is_async = func->is_async;
     ctx->current_return_enum = enum_tag(func->return_type, func->return_enum_type);
 
+    ScopeGuard scope(ctx);   // parametreler; govdenin kendi blogu ayrica acar
     for (const auto &param : func->parameters) {
+      declare_in_scope(ctx, param.name);
       typeinfer_add_symbol(ctx, param.name.c_str(), param.type);
       ctx->future_symbols.erase(param.name);
       set_symbol_enum(ctx, param.name, enum_tag(param.type, param.enum_type));
