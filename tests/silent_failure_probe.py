@@ -121,6 +121,15 @@ c("ic ice blok golgeleme",
   'int x = 1;\nif (true) { int x = 2; if (true) { int x = 3; print(x); } print(x); }\n'
   'print(x);', "3\n2\n1")
 c("blok dis degiskeni yazar", 'int x = 7;\nif (true) { x = 9; }\nprint(x);', "9")
+# catch degiskeni cevreleyen kapsama ekleniyordu (2026-12-25, Tuzaklar 7ag):
+# dis adi golgeliyor, disarida da tanimli sayiliyordu.
+c("catch degiskeni dis adi golgelemez",
+  'json gz = "metin";\nfunc f(): str { try { throw "hata"; } catch (gz) { print(gz); } '
+  'var r = gz; return r; }\nprint(f());', "hata\nmetin")
+c("catch degiskeni disarida tanimsiz",
+  'func f() { try { throw "h"; } catch (e) { } print(e); }\nf();', None)
+c("catch degiskeni finally icinde tanimsiz",
+  'func f() { try { throw "h"; } catch (e) { } finally { print(e); } }\nf();', None)
 
 # --- 7b. Bilesik atamalar ---
 c("%= operatoru", 'int x = 17;\nx %= 5;\nprint(x);', "2")
