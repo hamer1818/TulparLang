@@ -13,6 +13,28 @@ tag still works;
 
 ## [Unreleased]
 
+### Hız — fonksiyon içindeki `int` ve `float` gerçek makine sayısı
+
+- Bir fonksiyonun `int`/`float` yereli, tipi kanıtlanabiliyorsa artık 16 baytlık etiketli kutuda değil ham
+  `i64`/`double` olarak duruyor; `float` parametreler de öyle geçiyor. Kod değişikliği gerekmez. Ölçüldü (Xeon 2,3 GHz,
+  LLVM 18, bir önceki `main` ile yan yana): matris çarpımı 195 → 17,5 ms, mandelbrot 169 → 54, collatz 616 → 135,
+  Newton karekökü 195 → 33, nbody 82 → 53.
+- `s[i]` ve `chr()` her çağrıda yeni dizgi ayırmıyor (1 milyon karakter gezme 26 → 12 ms).
+
+### Değişti — davranış
+
+- **`float` bildirilen değişken gerçekten `float`:** `float x = 7; x / 2` artık `3.5` (eskiden `3`). Aynı kural
+  parametre, dönüş, global ve `float[]` elemanı için de geçerli.
+- **`float[]` elemanına başka bir ad üzerinden dizgi/nesne yazılıp** eleman sayı olarak okunursa artık yakalanabilir bir
+  hata. `int x = nesne["k"]` gibi tipi çalışırken belli olan atamalar eskisi gibi: değer olduğu gibi saklanır.
+- **Tanımsız ad ifade içinde de derleme hatası:** `int a = 5 + yok;` eskiden derlenip `0` basıyordu.
+
+### Düzeltildi
+
+- `contains(nesne, "anahtar")` her zaman `false` dönüyordu.
+- `: int` dönen fonksiyona eksik argüman verilince çöp sayı okunuyordu; eksikler artık `0`.
+- `: int` dönen fonksiyondan `float` bir globale yazılan değer kayboluyordu.
+
 ### Düzeltildi — Türkçe karakterli ya da boşluklu kullanıcı adı
 
 - **Windows:** `C:\Users\Çağrı` altında `tulpar` derleyemiyordu (`extension not found`, `Cannot convert character

@@ -716,6 +716,7 @@ typedef struct {
   // ("HATA (lib/router.tpr:245): ..."). May be null for stdin/embedded input.
   const char *source_filename;
   void *capture_data;
+  void *num_state;   // NumState (llvm_backend.cpp): statik sayi tipleri
   // Bu cercevede (fonksiyon/lambda govdesi) acik dongu ortamlari — RFC C1
   // dongu basina ortam. std::vector<LoopEnvEntry>*; nullptr = yok. Lambda /
   // fonksiyon govdesine girerken saklanip bosaltilir (baska LLVM fonksiyonu).

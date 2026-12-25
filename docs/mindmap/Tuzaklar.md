@@ -2704,6 +2704,19 @@ Wine junction desteklemiyor (hata 50), yani bunu yalnız gerçek Windows ölçer
 yolda olan kullanıcı hiçbir programı derleyemiyordu. **Kural:** kapının geçici dizini `Çağrı Işık` gibi olsun — ASCII, boşluksuz
 bir `mktemp` yolu iki hata sınıfını birden gizler. `tests/turkce_yol.sh`. [[Build System]]
 
+## 7ag. İki deyim üreticisi: yeni yuva tipi yalnız birine öğretilir (2026-12-25)
+
+`: int` dönen ve yalnız `int` alan fonksiyon ayrı bir üreticiden
+(`codegen_native_func_def`) çıkıyor; o üretici her yazmayı i64 sayıyor. Global
+`float` yuvası ham `double` olunca oradan yapılan `g = i` int bitlerini double
+yuvaya yazdı (`3` → `1.5e-323`); öncesinde ise değer sessizce kayboluyordu.
+Süitlerin hiçbiri görmedi — hepsi kutulu yoldan yazıyordu.
+
+**Kural:** yuva gösterimini değiştirirken aynı soruyu native üreticiye de sor.
+Onun yazamadığı gövde `native_abi_eligible`da reddedilir (`native_stores_ok`);
+karar saklanır çünkü imza ile gövde ayrı geçişlerde üretiliyor.
+Kapı: `tests/native_sayilar.test.tpr` "native abi".
+
 ## 8. Motor tuzakları — **ayrı depoda**
 
 Motorun C++ çekirdeğine ait tuzaklar (8a–8ap) 2026-09-20'de motorla birlikte

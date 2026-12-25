@@ -253,6 +253,8 @@ set(PARSER_SOURCES
 set(AOT_SOURCES
     src/aot/llvm_backend.cpp
     src/aot/llvm_array_shape.cpp
+    src/aot/llvm_num_types.cpp
+    src/aot/llvm_num_types.hpp
     src/aot/llvm_backend.hpp
     src/aot/llvm_types.cpp
     src/aot/llvm_types.hpp
