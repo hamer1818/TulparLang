@@ -196,7 +196,9 @@ struct Parameter {
     // `Dusman[] d` — dizi tipinin ELEMAN struct adi (P1.1). Yalniz dizi
     // tipleri icin dolu; codegen tipli struct dizisi yerelini bundan tanir.
     std::optional<std::string> elem_custom_type;
-    std::optional<std::string> enum_type;   // K027: `func f(Renk r)` (tip int kalir)
+    // K027: `func f(Renk r)` (tip int kalir); `Renk[] rs` icin ELEMAN enum'u
+    // (tip int[] kalir). Hangisi oldugunu `type` soyler.
+    std::optional<std::string> enum_type;
     // JENERIK (2026-11-26): `func f<T>(T x, T[] xs)` — "T" ya da "T[]".
     // Kodgen gormez (tip silinir: parametre tipsiz/`array`); typeinfer cagri
     // yerinde T'yi baglar.
@@ -211,7 +213,7 @@ struct VariableDecl {
     DataType data_type;
     std::optional<std::string> custom_type;
     std::optional<std::string> elem_custom_type;  // `Dusman[] d` (P1.1)
-    std::optional<std::string> enum_type;         // K027: `Renk r` (tip int kalir)
+    std::optional<std::string> enum_type;         // K027: `Renk r` / `Renk[] rs` (bkz. Parameter)
     // `Kutu<int> k` (jenerik struct ornegi): tip argumanlari, typeinfer icin.
     std::vector<DataType> generic_args;
     std::unique_ptr<ASTNode> initializer;
@@ -298,7 +300,7 @@ struct FunctionDecl {
     std::vector<Parameter> parameters;
     DataType return_type;
     std::optional<std::string> return_custom_type;
-    std::optional<std::string> return_enum_type;   // K027: `func f(): Renk`
+    std::optional<std::string> return_enum_type;   // K027: `func f(): Renk` / `: Renk[]`
     std::vector<std::string> type_params;          // `func f<T, U>` (jenerik)
     std::string return_generic;                    // "T" / "T[]" / ""
     std::unique_ptr<ASTNode> body;
