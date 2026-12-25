@@ -21,6 +21,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -210,6 +211,19 @@ static std::string enum_name_of_call(TypeInferContext *ctx, const FunctionCall *
   return ret_array ? elem + "[]" : elem;
 }
 
+// `l <op> r`nin etiketi (operandlarin etiketlerinden).
+// `e + 1` / `e - 1` (enum ± duz int) ayni enum'un bir degeridir — C'deki
+// gibi; korpusta `func sonraki(Ekran e): Ekran { return e + 1; }` bu
+// bicimde (tests/enum.test.tpr). Iki enum'un farki (`a - b`) ise int.
+static std::string enum_tag_of_sum(bool plus, const std::string &l, const std::string &r) {
+  if (is_enum_array_tag(l) || is_enum_array_tag(r))
+    return l == r ? l : unknown_enum_tag(TYPE_ARRAY_INT);
+  if (!l.empty() && r.empty()) return l;
+  if (l.empty() && !r.empty() && plus) return r;
+  if (l == kEnumBelirsiz || (r == kEnumBelirsiz && !l.empty())) return kEnumBelirsiz;
+  return "";
+}
+
 static std::string enum_name_of(TypeInferContext *ctx, const ASTNode *expr) {
   if (const auto *lit = as_node<IntLiteral>(expr)) return lit->enum_name;
   if (const auto *id = as_node<Identifier>(expr)) {
@@ -243,20 +257,10 @@ static std::string enum_name_of(TypeInferContext *ctx, const ASTNode *expr) {
       return unknown_enum_tag(inner);
     return enum_name_of(ctx, un->operand.get());
   }
-  // `e + 1` / `e - 1` (enum ± duz int) ayni enum'un bir degeridir — C'deki
-  // gibi; korpusta `func sonraki(Ekran e): Ekran { return e + 1; }` bu
-  // bicimde (tests/enum.test.tpr). Iki enum'un farki (`a - b`) ise int.
   if (const auto *bin = as_node<BinaryOp>(expr)) {
-    if (bin->op == TOKEN_PLUS || bin->op == TOKEN_MINUS) {
-      const std::string l = enum_name_of(ctx, bin->left.get());
-      const std::string r = enum_name_of(ctx, bin->right.get());
-      if (is_enum_array_tag(l) || is_enum_array_tag(r))
-        return l == r ? l : unknown_enum_tag(TYPE_ARRAY_INT);
-      if (!l.empty() && r.empty()) return l;
-      if (l.empty() && !r.empty() && bin->op == TOKEN_PLUS) return r;
-      if (l == kEnumBelirsiz || (r == kEnumBelirsiz && !l.empty())) return kEnumBelirsiz;
-    }
-    return "";
+    if (bin->op == TOKEN_PLUS || bin->op == TOKEN_MINUS)
+      return enum_tag_of_sum(bin->op == TOKEN_PLUS, enum_name_of(ctx, bin->left.get()),
+                             enum_name_of(ctx, bin->right.get()));
   }
   return "";
 }
@@ -381,15 +385,27 @@ static std::string resolve_call_name(TypeInferContext *ctx, const FunctionCall *
 
 // true: `want` enum'lu bir yuvaya (tip `got`, enum adi `got_enum`) yazilamaz.
 static bool enum_mismatch(const std::string &want, DataType got, const std::string &got_enum) {
+  const std::string unknown_array = unknown_enum_tag(TYPE_ARRAY_INT);
   if (want.empty() || want == kEnumBelirsiz || got_enum == kEnumBelirsiz) return false;
-  // Dizinin kendisi (`Renk[]` yuvasi / degeri) burada denetlenmiyor: tip
-  // uyusmazligini genel denetim soyler.
-  if (is_enum_array_tag(want) || is_enum_array_tag(got_enum)) return false;
-  if (!got_enum.empty()) return got_enum != want;
+  if (want == unknown_array || got_enum == unknown_array) return false;
+  // Dizi <-> skaler: tip uyusmazligini genel denetim soyler.
+  if (!got_enum.empty())
+    return is_enum_array_tag(want) == is_enum_array_tag(got_enum) && got_enum != want;
+  // Adsiz deger: yalniz KESIN duz int / int[] reddedilir. `[]`, `array` ve json
+  // TYPE_ARRAY / TYPE_JSON'dur, yani dinamik — serbest.
+  if (is_enum_array_tag(want)) return got == TYPE_ARRAY_INT;
   return got == TYPE_INT;
 }
 
 static std::string enum_label(DataType t, const std::string &e);
+
+// `Renk[]` elemanina yazma (`rs[i] = x`, `rs[i] *= x`). `want`: elemanin etiketi.
+static void check_enum_element_store(TypeInferContext *ctx, const std::string &want, DataType got,
+                                     const std::string &got_enum, int line) {
+  if (!enum_mismatch(want, got, got_enum)) return;
+  report_error(ctx, "Element type mismatch: array holds enum %s, assigned %s at line %d",
+               want.c_str(), enum_label(got, got_enum).c_str(), line);
+}
 
 static void register_fn_enum(TypeInferContext *ctx, const std::string &name,
                              const FunctionDecl *func) {
@@ -682,6 +698,8 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
     auto old_enums = ctx->enum_symbols;
     auto old_ret = ctx->current_return_type;
     ctx->current_return_type = TYPE_UNKNOWN;
+    // Lambda'nin `return`u saran fonksiyonun enum donusune gore denetlenmesin.
+    const std::string old_ret_enum = std::exchange(ctx->current_return_enum, "");
     for (const auto &param : lam->parameters) {
       TypeSymbol sym = { param.type, param.custom_type, true, false };
       ctx->symbols[param.name] = sym;
@@ -697,6 +715,7 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
     ctx->symbols = old_symbols;
     ctx->enum_symbols = old_enums;
     ctx->current_return_type = old_ret;
+    ctx->current_return_enum = old_ret_enum;
     return TYPE_UNKNOWN;
   }
 
@@ -1074,6 +1093,20 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
                      tulpar::i18n::tr_en("to_struct: '%s' adinda bir struct yok (satir %d)",
                                          "to_struct: no struct named '%s' at line %d"),
                      lit->value.c_str(), call->loc.line);
+      }
+    }
+
+    // K027: `push(rs, x)` / `rs.push(x)` — diziye YAZMA. Katalogdaki imza
+    // (UNKNOWN, UNKNOWN) eleman tipini tasimiyor.
+    if (effective_name == "push" && !ctx->user_functions.count("push") && arg_nodes.size() == 2) {
+      const std::string at = enum_name_of(ctx, arg_nodes[0]);
+      if (is_enum_array_tag(at)) {
+        const std::string want = at.substr(0, at.size() - 2);
+        const std::string ve = enum_name_of(ctx, arg_nodes[1]);
+        if (enum_mismatch(want, arg_types[1], ve))
+          report_error(ctx, "Argument %d of '%s': expected enum %s, got %s at line %d", 2,
+                       call->name.c_str(), want.c_str(), enum_label(arg_types[1], ve).c_str(),
+                       call->loc.line);
       }
     }
 
@@ -1483,10 +1516,11 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
         }
       } else if (decl->enum_type) {
         // K027: nominal enum (bkz. enum_mismatch).
+        const std::string want = enum_tag(declared_type, decl->enum_type);
         const std::string ie = enum_name_of(ctx, decl->initializer.get());
-        if (enum_mismatch(*decl->enum_type, init_type, ie)) {
+        if (enum_mismatch(want, init_type, ie)) {
           report_error(ctx, "Type mismatch in declaration of '%s': expected enum %s, got %s at line %d",
-                       decl->name.c_str(), decl->enum_type->c_str(),
+                       decl->name.c_str(), want.c_str(),
                        enum_label(init_type, ie).c_str(), decl->loc.line);
         }
       }
@@ -1548,7 +1582,19 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
                 "at line %d"),
             spelling, datatype_to_string(lt), datatype_to_string(rt),
             ca->loc.line);
+        return;
       }
+    }
+    // K027: `rs[0] *= 2` ile `rs[0] = rs[0] * 2` ayni seyi soylemeli. `+=` /
+    // `-=` duz int ile enum'da kalir (bkz. enum_tag_of_sum).
+    if (ca->target && lt == TYPE_INT) {
+      const std::string want = enum_name_of(ctx, ca->target.get());
+      const bool plus = ca->op == TOKEN_PLUS_EQUAL;
+      const std::string res =
+          plus || ca->op == TOKEN_MINUS_EQUAL
+              ? enum_tag_of_sum(plus, want, enum_name_of(ctx, ca->value.get()))
+              : "";
+      check_enum_element_store(ctx, want, promote_types(lt, rt), res, ca->loc.line);
     }
     return;
   }
@@ -1585,6 +1631,10 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
                        "Element type mismatch: array holds %s, assigned %s at line %d",
                        datatype_to_string(want), datatype_to_string(got),
                        assign->loc.line);
+        } else {
+          // K027: `rs[0] = 5` / `rs[0] = Sekil.KARE` (rs: Renk[]).
+          check_enum_element_store(ctx, enum_name_of(ctx, assign->target.get()), got,
+                                   enum_name_of(ctx, assign->value.get()), assign->loc.line);
         }
       }
       infer_expr(ctx, assign->value.get());

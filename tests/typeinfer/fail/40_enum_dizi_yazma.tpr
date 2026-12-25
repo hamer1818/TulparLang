@@ -1,0 +1,72 @@
+// Beklenen: `Renk[]`e YAZMA da NOMINAL (K027). Okuma bildirimin sozune
+// guveniyor (`Renk t = rs[0]` sessiz), yani yanlis deger ancak yazilirken
+// yakalanabilir. Pozitif ikizi pass/32.
+
+// EXPECT: [typecheck]
+// EXPECT: Type mismatch in declaration of 'lit': expected enum Renk[], got arrayInt
+// EXPECT: Type mismatch in declaration of 'lit_baska': expected enum Renk[], got enum Sekil[]
+// EXPECT: Type mismatch in declaration of 'karisik': expected enum Renk[], got arrayInt
+// EXPECT: Type mismatch in declaration of 'baska': expected enum Renk[], got enum Sekil[]
+// EXPECT: Type mismatch in declaration of 'duz': expected enum Renk[], got arrayInt
+// EXPECT: Type mismatch in declaration of 'aralik': expected enum Renk[], got arrayInt
+// EXPECT: Type mismatch in declaration of 'sabit': expected enum Renk[], got arrayInt
+// EXPECT: Type mismatch in declaration of 'genis_geri': expected enum Renk[], got arrayInt
+// EXPECT: Type mismatch in declaration of 'yerel': expected enum Renk[], got enum Sekil[]
+// EXPECT: Type mismatch in assignment to 'rs': expected enum Renk[], got arrayInt
+// EXPECT: Type mismatch in assignment to 'rs': expected enum Renk[], got enum Sekil[]
+// EXPECT: Type mismatch in assignment to 'vs': expected enum Renk[], got arrayInt
+// EXPECT: Argument 1 of 'boya': expected enum Renk[], got arrayInt
+// EXPECT: Argument 1 of 'boya': expected enum Renk[], got enum Sekil[]
+// EXPECT: Return type mismatch in 'kotu_int': expected enum Renk[], got arrayInt
+// EXPECT: Return type mismatch in 'kotu_enum': expected enum Renk[], got enum Sekil[]
+// EXPECT: Element type mismatch: array holds enum Renk, assigned int at line 62
+// EXPECT: Element type mismatch: array holds enum Renk, assigned enum Sekil at line 63
+// EXPECT: Element type mismatch: array holds enum Renk, assigned int at line 64
+// EXPECT: Element type mismatch: array holds enum Renk, assigned int at line 65
+// EXPECT: Element type mismatch: array holds enum Renk, assigned enum Sekil at line 66
+// EXPECT: Argument 2 of 'push': expected enum Renk, got int at line 67
+// EXPECT: Argument 2 of 'push': expected enum Renk, got enum Sekil at line 68
+// EXPECT: Argument 2 of 'push': expected enum Renk, got int at line 69
+// EXPECT: Argument 2 of 'push': expected enum Renk, got int at line 70
+
+enum Renk { A, B }
+enum Sekil { KARE, DAIRE }
+
+int[] sayilar = [0, 1];
+Sekil[] sekiller = [Sekil.KARE, Sekil.DAIRE];
+func boya(Renk[] ps): int { return length(ps); }
+func kotu_int(): Renk[] { return [1]; }
+func kotu_enum(Sekil[] ss): Renk[] { return ss; }
+func govde(Sekil[] ss) { Renk[] yerel = ss; print(length(yerel)); }
+
+Renk[] lit = [1, 2];
+Renk[] lit_baska = [Sekil.KARE];
+Renk[] karisik = [Renk.A, 1];
+Renk[] baska = sekiller;
+Renk[] duz = sayilar;
+Renk[] aralik = range(2);
+Renk[2] sabit = [0, 1];
+int[] genis = [Renk.A];
+Renk[] genis_geri = genis;
+
+Renk[] rs = [Renk.A];
+var vs = [Renk.B];
+rs = [1, 2];
+rs = sekiller;
+vs = [1];
+print(boya([1]));
+print(boya(sekiller));
+print(sekiller.boya());
+rs = [Renk.A];
+vs = [Renk.B];
+rs[0] = 5;
+rs[0] = Sekil.KARE;
+vs[0] = sayilar[1];
+rs[0] *= 2;
+rs[0] = sekiller[1];
+push(rs, 5);
+push(rs, Sekil.KARE);
+rs.push(5);
+push(vs, sayilar[0]);
+print(length(kotu_int()) + length(kotu_enum(sekiller)));
+govde(sekiller);
