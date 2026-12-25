@@ -41,9 +41,19 @@ struct StructTypeInfo {
   std::vector<std::optional<std::string>> field_custom_types;
 };
 
+// Bir kapsamda bildirilen adin, bildirimden ONCEKI kaydi. Bos optional =
+// "o tabloda kayit yoktu", kapsam bitince silinir.
+struct ShadowedSymbol {
+  std::optional<TypeSymbol> symbol;
+  std::optional<DataType> future;
+  std::optional<std::string> enum_name;
+};
+
 // Type checker context
 struct TypeInferContext {
   std::unordered_map<std::string, TypeSymbol> symbols;
+  // Acik kapsamlar, icteki sonda: ad -> golgelenen kayit. Ust duzeyde bos.
+  std::vector<std::unordered_map<std::string, ShadowedSymbol>> scopes;
   std::unordered_map<std::string, FunctionSignature> functions;
   std::unordered_map<std::string, StructTypeInfo> struct_types;
   // Kullanicinin (bu dosya + ice aktarilan moduller) tanimladigi fonksiyon
