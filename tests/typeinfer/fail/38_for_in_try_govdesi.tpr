@@ -1,5 +1,5 @@
 // pass/30_for_in_try_govdesi'nin negatif ikizi. Bu govdeler infer_stmt'te hic
-// gezilmiyordu: asagidaki on hatanin sekizi tanisiz geciyordu.
+// gezilmiyordu: asagidaki on iki hatanin onu tanisiz geciyordu.
 func bildirimler() {
     for (x in [1]) { int a = "s"; print(a); }
     try { int b = "s"; print(b); }
@@ -15,6 +15,11 @@ func dizi_ifadesi() { for (x in [len(5)]) { print(x); } }
 func donguden_sonra(): int { str ad = "a"; for (ad in [1]) { ad++; } return ad; }
 func catchten_sonra(): int { str ad = "a"; try { throw 1; } catch (ad) { print(ad); } return ad; }
 func finallyde(): int { str ad = "a"; try { throw 1; } catch (ad) { print(ad); } finally { return ad; } return 0; }
+// Dongu degiskeni dizinin eleman enum'unu tasir.
+enum Renk { KIRMIZI, YESIL }
+enum Sekil { DAIRE, KARE }
+func baska_enum(Sekil[] ss) { for (s in ss) { Renk r = s; print(r); } }
+func duz_int(int[] ns) { for (n in ns) { Renk r = n; print(r); } }
 
 bildirimler();
 // EXPECT: Type mismatch in declaration of 'a': expected int, got str at line 4
@@ -27,3 +32,5 @@ bildirimler();
 // EXPECT: Return type mismatch in function 'donguden_sonra': expected int, got str at line 15
 // EXPECT: Return type mismatch in function 'catchten_sonra': expected int, got str at line 16
 // EXPECT: Return type mismatch in function 'finallyde': expected int, got str at line 17
+// EXPECT: Type mismatch in declaration of 'r': expected enum Renk, got enum Sekil at line 21
+// EXPECT: Type mismatch in declaration of 'r': expected enum Renk, got int at line 22

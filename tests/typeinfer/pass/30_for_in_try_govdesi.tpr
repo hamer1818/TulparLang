@@ -29,8 +29,7 @@ func tipsiz(json j, liste): str {
     return iz;
 }
 
-// `Renk[]` elemani `Renk`tir: enum adi dizide tasinmadigi icin denetlenmez,
-// ama "expected enum Renk, got int" diye de reddedilmez.
+// `Renk[]` elemani `Renk`tir ("expected enum Renk, got int" denmez).
 func enum_dizisi(Renk[] renkler): int {
     int toplam = 0;
     for (r in renkler) { Renk t = r; if (t == Renk.YESIL) { toplam++; } r = Renk.KIRMIZI; }
