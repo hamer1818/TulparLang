@@ -2704,6 +2704,19 @@ Wine junction desteklemiyor (hata 50), yani bunu yalnız gerçek Windows ölçer
 yolda olan kullanıcı hiçbir programı derleyemiyordu. **Kural:** kapının geçici dizini `Çağrı Işık` gibi olsun — ASCII, boşluksuz
 bir `mktemp` yolu iki hata sınıfını birden gizler. `tests/turkce_yol.sh`. [[Build System]]
 
+## 7ag. Kapsamlı dilde ADLA analiz: gölgeleyen bildirim kaybolur ya da dıştakini ezer (2026-12-25)
+`var a = 1; for (a in [7, 8]) { push(fs, () => a); }` üst düzeyde `null null` veriyordu. Yakalama analizi değişkeni **adıyla**
+tanıyordu; global'ler yakalanmasın diye bütün global adları kümeden siliniyor, onları gölgeleyen iç bildirim de siliniyordu.
+Yuva almayan bildirimi kodgen kapsam zincirinde yine buluyor ve lambda gövdesine **`main`'in alloca'sını** koyuyordu
+(başka fonksiyonun değeri: geçersiz IR). Sonuç şekle göre `null`, çökme ya da **doğru sayı**: `if (true) { int a = 7; ... }`
+7 veriyordu, ikinci bir kardeş blok eklenince ilki `null` oldu. Fonksiyonlarda aynı kökün öteki yüzü: yuva tablosu
+ad → yuva olduğu için gölge, dıştaki değişkenin yuvasına yazıyordu.
+**Düzeltme:** `CaptureResolver` ağacı kodgenin kapsamlarıyla aynı sırada yürüyüp her kullanımı bir **bildirim düğümüne** çözer;
+`cd->slots[sahip][düğüm]`. Global'e çözülen ad yakalanmaz, özel silme satırına gerek kalmadı. **Kural:** kodgende yeni bir
+`enter_scope` ya da bağlama biçimi (`add_local`) eklenirse çözücüde de eklenmeli; ayrışırlarsa lambda yine yabancı alloca okur.
+**Ders:** "şu biçim doğru çalışıyor" gözlemi geçersiz IR'de kanıt değildir; aynı biçimi iki kez yan yana koy.
+Kapı `tests/golge_yakalama.test.tpr`. [[AOT Backend]]
+
 ## 8. Motor tuzakları — **ayrı depoda**
 
 Motorun C++ çekirdeğine ait tuzaklar (8a–8ap) 2026-09-20'de motorla birlikte

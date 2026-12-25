@@ -277,6 +277,8 @@ print(match {"x": 3, "y": 4} { {x, y} => x * x + y * y, _ => 0 });
 - **Döngü kapanışları iterasyon başına bağlanır** (JS `let`, 2026-11-26): `for` başlığında ya da
   gövdesinde bildirilen yakalanan değişken her iterasyonda yenidir; döngüden **önce** bildirilen
   paylaşılır.
+- Kapanış, yazıldığı yerde görünen **en içteki** bildirimi yakalar (2026-12-25): iç bloktaki ya da
+  döngüdeki aynı adlı bildirim ayrı bir değişkendir, dıştakini (global'i de) ne ezer ne onunla karışır.
 
 ```tpr
 func uygula(fn, x) { return call(fn, x); }
@@ -285,9 +287,15 @@ var fns = [];
 for (int i = 0; i < 3; i++) { push(fns, () => i * 10); }
 print(uygula(iki_kat, 21));
 print(call(fns[0]) + call(fns[1]) + call(fns[2]));
+var a = 1;
+var golge = [];
+for (a in [7, 8]) { push(golge, () => a); }
+push(golge, () => a);
+print(call(golge[0]), call(golge[1]), call(golge[2]));
 // cikti:
 // 42
 // 30
+// 7 8 1
 ```
 
 ## 6. Hata değerleri: `Result` ve `?`

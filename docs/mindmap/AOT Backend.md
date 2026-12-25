@@ -27,12 +27,17 @@ tags: [component, backend, llvm]
 
 ## Kapanış modeli (ortam dizileri)
 - Yakalanan değişken alloca'da değil **ortam dizisinde** yaşar: yuva 0 üst
-  ortam, 1.. yakalananlar. Yuvalar `analyze_module_captures` →
-  `assign_capture_decl_slots`'ta atanır, okuma/yazma `find_env_for_decl` ile
-  `func_stack` zinciri üzerinden yürür.
+  ortam, 1.. yakalananlar. Yuvaları `CaptureResolver` atar, okuma/yazma
+  `find_env_for_decl` ile `func_stack` zinciri üzerinden yürür.
+- **Anahtar bildirim düğümü, ad değil (2026-12-25):** `cd->slots[sahip][düğüm]`.
+  `CaptureResolver` ağacı kodgenin `enter_scope`/`add_local` kapsamlarıyla aynı
+  sırada yürür, her kullanımı en içteki bildirime çözer; bildirim başka bir
+  çerçevenin yereliyse yakalanır, global ise yakalanmaz. Kodgende her yakalanan
+  bildirim (değişken, parametre, for-in, catch, match deseni) `declare_captured`'dan
+  geçer. Yeni kapsam/bağlama biçimi ikisine birden eklenmeli (Tuzaklar 7ag).
 - **Döngü başına ortam (RFC C1, 2026-11-26):** döngünün kendi bildirdiği ve
   döngüdeki bir lambdanın yakaladığı adlar `cd->slots[dongu]` tablosuna gider
-  (`assign_loop_slots`). Codegen döngüye girerken bir ortam kurar
+  (sahip = döngü düğümü). Codegen döngüye girerken bir ortam kurar
   (`loop_env_push`; geçerli ortam bir alloca'da, döngü `func_stack`'e itilir),
   `for` artımdan önce yeni ortama kopyalar, `while` gövde başında yeniler
   (`loop_env_renew`). Böyle bir döngü sürümleme yollarına (iv/fv/ver) girmez.
@@ -40,7 +45,8 @@ tags: [component, backend, llvm]
   (`loop_envs_enter_frame`). `for-in` değişkeni yakalanıyorsa indirgeme onu
   gövdede bildirir (atama yerine). Karar: [[Decisions]].
 - Yakalanan değişkende `++`/`--` ortam yuvasından geçer
-  (`codegen_captured_step`) — 2026-11-26'ya dek derleme hatasıydı.
+  (`codegen_captured_step`) — 2026-11-26'ya dek derleme hatasıydı; `+=` ailesi
+  2026-12-25'e dek öyleydi (`AST_COMPOUND_ASSIGN` başı).
 
 ## İlgili
 [[Runtime]] · [[Memory Model]] · [[Type Inference]] · [[Build System]]

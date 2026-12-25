@@ -13,6 +13,21 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — aynı adı gölgeleyen değişkeni kapanış yanlış yakalıyordu
+
+- **Üst düzeyde global'le aynı adlı döngü değişkeni ya da blok yereli hiç yakalanmıyordu:**
+  `var a = 1; for (a in [7, 8]) { push(fs, () => a); }` kapanışları `null null` veriyordu (doğrusu `7 8`);
+  `for (int a = ...)` de öyleydi, gövdede/`try` içinde bildirilen ad süreci çökertebiliyordu. `if (true) { int a = 7; ... }`
+  7'yi yakalamadan, `main`'in yığın yuvasından okuyordu — şans eseri doğruydu.
+- **Fonksiyonda aynı adlı bildirimler tek yuvayı paylaşıyordu:** içteki gölge dıştaki değişkeni eziyor, kardeş
+  bloklardaki `int z = 4` / `int z = 5` kapanışlarının ikisi de `5` veriyordu. Artık her bildirim ayrı bir değişken.
+- `catch (e)` ve `match` deseninde bağlanan adlar kapanışlarca yakalanabiliyor (eskiden çöküyordu) ve aynı adlı
+  dıştaki değişkeni bloktan / koldan sonra ezmiyor.
+- Bir değişkene yalnız **yazan** kapanış da onu yakalıyor (eskiden çöküyordu); yakalanan değişkende `+=` ailesi
+  derleniyor (eskiden "bileşik atamada tanımsız"); `for (a in a)` dıştaki `a`'yı geziyor (eskiden hiç dönmüyordu).
+- Global'i doğrudan okuyup yazan kapanışlar değişmedi: yakalama yapılmıyor.
+- Kapı: `tests/golge_yakalama.test.tpr` (15 test; eski derleyicide paket çöküyor).
+
 ### Düzeltildi — Türkçe karakterli ya da boşluklu kullanıcı adı
 
 - **Windows:** `C:\Users\Çağrı` altında `tulpar` derleyemiyordu (`extension not found`, `Cannot convert character
