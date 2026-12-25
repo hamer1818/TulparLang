@@ -876,7 +876,7 @@ std::unique_ptr<ASTNode> Parser::parse_variable_decl() {
 
     // COKLU DONUS BILDIRIMI (P0.1): `float dx, dz = f(...);`
     if (check(TOKEN_COMMA)) {
-        return parse_tuple_var_decl(loc, type, custom_type_name, name, is_const);
+        return parse_tuple_var_decl(loc, type, custom_type_name, enum_t, name, is_const);
     }
 
     // Optional initializer
@@ -2813,6 +2813,7 @@ std::unique_ptr<ASTNode> Parser::parse_primary() {
                         Token param_name = expect(TOKEN_IDENTIFIER, "Expected parameter name");
                         Parameter par(param_name.value(), param_type);
                         par.custom_type = std::move(param_custom_type);
+                        par.enum_type = last_type_enum_name_;   // K027
                         par.elem_custom_type = is_array_type(param_type) ? last_type_custom_name_ : std::nullopt;  // `Dusman[] d` (P1.1)
                         parameters.push_back(std::move(par));
                     }
@@ -3261,7 +3262,7 @@ std::vector<Parser::TupleElem> Parser::resolve_tuple_elems(
     for (const auto& r : raw) {
         TupleElem e;
         if (r.base == TYPE_CUSTOM) {
-            if (is_enum_name(r.ident)) { e.type = TYPE_INT; }
+            if (is_enum_name(r.ident)) { e.type = TYPE_INT; e.enum_name = r.ident; }
             else { e.type = TYPE_CUSTOM; e.custom = r.ident; }
         } else {
             e.type = r.base;
@@ -3270,6 +3271,7 @@ std::vector<Parser::TupleElem> Parser::resolve_tuple_elems(
             e.type = tuple_array_of(e.type);
             e.custom.reset();
         }
+        if (e.type != TYPE_INT && e.type != TYPE_ARRAY_INT) e.enum_name.reset();
         out.push_back(std::move(e));
     }
     return out;
@@ -3319,6 +3321,7 @@ std::vector<Parser::TupleElem> Parser::parse_tuple_type_list() {
         if (check(TOKEN_IDENTIFIER)) cn = current().value();
         e.type = parse_type();
         if (e.type == TYPE_CUSTOM) e.custom = cn;
+        e.enum_name = last_type_enum_name_;
         elems.push_back(std::move(e));
     } while (match(TOKEN_COMMA));
     expect(TOKEN_RPAREN, "coklu donus tip listesinden sonra ')' bekleniyordu / "
@@ -3377,18 +3380,21 @@ std::unique_ptr<ASTNode> Parser::make_tuple_field(const std::string& var, size_t
 std::unique_ptr<ASTNode> Parser::parse_tuple_var_decl(SourceLocation loc,
                                                       DataType first_type,
                                                       std::optional<std::string> first_custom,
+                                                      std::optional<std::string> first_enum,
                                                       const std::string& first_name,
                                                       bool is_const) {
     struct Bind {
         std::string name;
         DataType type;
         std::optional<std::string> custom;
+        std::optional<std::string> enum_name;
     };
     std::vector<Bind> binds;
-    binds.push_back({first_name, first_type, first_custom});
+    binds.push_back({first_name, first_type, first_custom, first_enum});
     while (match(TOKEN_COMMA)) {
         DataType t = first_type;               // tip yazilmazsa ilkininki
         std::optional<std::string> c = first_custom;
+        std::optional<std::string> en = first_enum;
         const bool has_type = is_type_keyword_token(current().type()) ||
                               (check(TOKEN_IDENTIFIER) && peek().type() == TOKEN_IDENTIFIER);
         if (has_type) {
@@ -3396,9 +3402,10 @@ std::unique_ptr<ASTNode> Parser::parse_tuple_var_decl(SourceLocation loc,
             if (check(TOKEN_IDENTIFIER)) cn = current().value();
             t = parse_type();
             c = (t == TYPE_CUSTOM) ? cn : std::nullopt;
+            en = last_type_enum_name_;
         }
         Token nt = expect(TOKEN_IDENTIFIER, "Expected variable name");
-        binds.push_back({nt.value(), t, c});
+        binds.push_back({nt.value(), t, c, en});
     }
     expect(TOKEN_ASSIGN, "coklu bildirim baslatici ister: `float a, b = f();` / "
                          "tuple declaration requires an initialiser");
@@ -3426,9 +3433,15 @@ std::unique_ptr<ASTNode> Parser::parse_tuple_var_decl(SourceLocation loc,
     for (size_t i = 0; i < binds.size(); i++) {
         DataType t = binds[i].type;
         std::optional<std::string> c = binds[i].custom;
-        if (t == TYPE_UNKNOWN) { t = (*sig)[i].type; c = (*sig)[i].custom; }  // `var a, b`
+        std::optional<std::string> en = binds[i].enum_name;
+        if (t == TYPE_UNKNOWN) {  // `var a, b`
+            t = (*sig)[i].type;
+            c = (*sig)[i].custom;
+            en = (*sig)[i].enum_name;
+        }
         VariableDecl vd(binds[i].name, t, make_tuple_field(tmp, i, loc), loc);
         vd.custom_type = c;
+        vd.enum_type = en;   // K027
         vd.is_const = is_const;
         scope_declare(binds[i].name, is_const);
         pending_after_.push_back(std::make_unique<ASTNode>(std::move(vd)));
@@ -3604,7 +3617,7 @@ DataType Parser::parse_type() {
         }
         break;  // `arr[i]` gibi bir ifade — tip sonekini burada bitir.
     }
-    if (base != TYPE_INT) last_type_enum_name_.reset();  // `Renk[]` izlenmiyor
+    if (base != TYPE_INT && base != TYPE_ARRAY_INT) last_type_enum_name_.reset();  // `Renk[][]`
     last_type_generic_ = generic_name.empty() ? std::string()
                          : (base == TYPE_UNKNOWN ? generic_name : generic_name + "[]");
     last_type_generic_args_ = std::move(generic_args);
