@@ -1,0 +1,74 @@
+#ifndef TULPAR_LLVM_NUM_TYPES_HPP
+#define TULPAR_LLVM_NUM_TYPES_HPP
+
+#include "../parser/parser.hpp"
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+
+// Statik SAYI tipi cozumlemesi (LLVM'e bagimsiz, yalniz AST).
+//
+// Soru: hangi yerel degisken / parametre gercek bir makine sayisinda (i64 /
+// double) durabilir? Kutulu yuva her aritmetikte etiket denetimi ve
+// `vm_binary_op` geri dusus cagrisi demek; cagri hic yurutulmese bile LLVM'in
+// dongu degismezlerini yazmacta tutmasini engelliyor.
+//
+// KANIT MUHAFAZAKAR: bir ad ancak ona yazilan HER SEY sayiysa aday. `int x =
+// json["k"]` gibi tipi calisma zamaninda belli olan tek bir yazma, degiskeni
+// bugunku kutulu yuvasinda birakir (null / dizgi tasiyabilsin diye).
+enum NumType {
+  NUM_BOTTOM = 0, // henuz bilinmiyor (sabit nokta hesabinin alt elemani)
+  NUM_INT,
+  NUM_FLOAT,
+  NUM_BOOL,
+  NUM_DYN,  // sayi, ama int mi float mi oldugu calisma zamaninda belli
+  NUM_NONE, // sayi oldugu kanitlanamiyor
+};
+
+// Bir ifadenin tipini sorarken gereken dis bilgi.
+struct NumEnv {
+  virtual ~NumEnv() {}
+  // Degiskenin tasidigi sayi tipi.
+  virtual NumType ident(const char *name) const = 0;
+  // Bildirilen tip (dizi elemanlari icin); bilinmiyorsa TYPE_UNKNOWN.
+  virtual DataType declared(const char *name) const = 0;
+  // Kullanici fonksiyonu: varsa true ve *out dolar. Yerlesikler false.
+  virtual bool user_call(const char *name, NumType *out) const = 0;
+};
+
+// Bir fonksiyon / lambda / program govdesinin sonucu.
+struct FnNumInfo {
+  std::unordered_map<std::string, NumType> slot;   // NUM_INT / NUM_FLOAT / NONE
+  std::unordered_map<std::string, DataType> decl;  // cakisma -> TYPE_UNKNOWN
+  // `try` blogu icinde yazilan adlar. setjmp/longjmp bunlari yazmacta
+  // tutamaz: `catch` eski degeri gorurdu.
+  std::unordered_set<std::string> try_assigned;
+  bool has_name(const char *n) const { return decl.count(n) != 0; }
+};
+
+NumType num_expr_type(ASTNode_C *n, const NumEnv &env);
+
+// `lower_for_in`: for-in'i yerinde indirger (codegen'deki ayni fonksiyon).
+// `native_params`: int/float parametreler sayi sayilsin mi (giriste etiket
+// denetimi yapan hizli surum) yoksa kutulu mu kalsin (genel surum).
+void num_analyze_function(ASTNode_C *fn, bool native_params,
+                          const NumEnv &outer,
+                          bool (*is_captured)(ASTNode_C *fn, const char *name,
+                                              void *ctx),
+                          void *ctx, void (*lower_for_in)(ASTNode_C *),
+                          FnNumInfo *out);
+
+// Govdedeki `return` ifadelerinin ortak tipi (NONE = sayi degil).
+NumType num_return_type(ASTNode_C *fn, const FnNumInfo &info,
+                        const NumEnv &outer);
+
+// Ust duzey `float` degiskene programin herhangi bir yerinde sayi olmayan
+// (ya da tipi belirsiz) bir sey yaziliyor mu?
+bool num_global_stores_numeric(ASTNode_C *program, const char *name,
+                               const NumEnv &outer);
+
+// `name` bir dongunun (kosulu, artimi ve govdesi) icinde geciyor mu — ya da
+// dongulu bir govdede bir yerele aktariliyor mu (`int i = lo;`)?
+bool num_used_in_loop(ASTNode_C *body, const char *name);
+
+#endif

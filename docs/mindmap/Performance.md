@@ -1011,3 +1011,35 @@ nbody 14×, fonksiyon içi int hesabı 3-4×. En büyük kaldıraç `float[]` DE
 fonksiyon içindeki `int`/`float` yereller etiketli 16 baytlık yuvada. Aynı
 collatz üst düzeyde 138 ms, fonksiyonda 634 ms. matmul'da depolamanın payı
 ~340 ms, kutulu aritmetiğinki ~1465 ms (C taklitleriyle ayrıştırıldı).
+
+## Sayı yuvası: `int`/`float` kutudan çıktı (2026-12-25)
+
+Kök neden: fonksiyon içindeki her `int`/`float` 16 baytlık `VMValue` yuvasında
+duruyordu. Aynı `collatz` üst düzeyde 138 ms, fonksiyonda 634 ms sürüyordu —
+aradaki farkın tamamı etiket denetimi.
+
+- **Kanıt ayrı dosyada, saf AST:** `src/aot/llvm_num_types.cpp`. Yükselen sabit
+  nokta; bir ada yazılan her ifade statik sayı ise native yuva. Kapanışın
+  yakaladığı, `catch` değişkeni ve çelişkili bildirim kutuda kalır.
+- **Parametre bekçisi:** `.f` girişinde etiketler denetlenir, sayı değilse aynı
+  gövdenin genel ikizi `t_<ad>.g` (soğuk, satır içi alınmaz) çağrılır.
+- **`float[]`:** `ObjArray::idata` üçüncü bir tür kazandı (`ARR_ELEM_F64`,
+  negatif). Şekil önbelleği `is_f64` girdisinde yalnız double depoyu kabul eder.
+
+| ms (LLVM 18) | önce | sonra | C |
+|---|--:|--:|--:|
+| matmul N=400 | 481 | 63 | 27 |
+| nbody 1M | 614 | 145 | 46 |
+| mandelbrot 1000 | 168 | 54 | 53 |
+| collatz 1M | 637 | 135 | 200 |
+| qsort 1M | 176 | 123 | 81 |
+
+**Koşulsuz ikizleme pahalıydı:** her `int` parametreli fonksiyona `.g` üretmek
+`wings_features` derlemesini 2,6 → 3,7 sn yapıyordu. `num_params_worth_it` bunu
+`float` parametre ya da döngüde kullanılan `int` ile sınırlıyor (≈ 2,9 sn).
+Yalnız "döngüde geçiyor mu" ölçütü `qsort`u kaçırıyordu (123 → 170 ms):
+`int i = lo` aktarımı da sayılmalı.
+
+**Kalan fark (matmul 2,3x, nbody 3,2x):** iç döngülerde sınır denetimi duruyor
+(sürümleme yalnız en dış döngüde) ve şekil önbelleği 4 dizi alıyor, `nbody` 7
+kullanıyor.

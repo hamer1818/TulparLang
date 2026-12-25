@@ -84,8 +84,8 @@ void arc_free_array(Obj *obj) {
   // Release all items in array
   if (arr->items_) {
     for (int i = 0; i < arr->count; i++) {
-      if (IS_OBJ(arr_items(arr)[i])) {
-        arc_release(AS_OBJ(arr_items(arr)[i]));
+      if (IS_OBJ(arr_at(arr, i))) {
+        arc_release(AS_OBJ(arr_at(arr, i)));
       }
     }
     if (!obj->arena_allocated) {

@@ -133,7 +133,9 @@ typedef struct {
     LLVMValueRef len_slot;
     // Eleman genisligi yuvasi: 1 = 32-bit depo, 0 = degil. Dongu basinda bir
     // kez okunuyor; surumleme kosulu bunu kullaniyor.
+    // `is_f64` girdisinde: 1 = ham double depo.
     LLVMValueRef is32_slot;
+    bool is_f64;   // `float[]` diye BILDIRILMIS ad: yalniz double depo uygun
     // Bos degilse: bu dizinin `[<ivar>]` erisiminde SINIR DENETIMI
     // GEREKSIZ (kanit: tulpar_loop_index_proven). Yalniz dongunun HIZLI
     // surumunde dolu — genel surumde daima nullptr.
@@ -146,6 +148,10 @@ typedef struct {
   int shape_count;
 
   LLVMValueRef func_aot_div_error;
+  LLVMValueRef func_aot_num_type_error;
+  LLVMValueRef func_aot_farr_pack;
+  LLVMValueRef func_aot_farr_get;
+  LLVMValueRef func_aot_farr_set;
   // Sekil onbellegi tazeleme (codegen ic yardimcisi). Yavas yolda SATIR ICI
   // uretmek yerine cagriliyor: satir ici bicim 4 blok + ~25 komut ve dongu
   // govdesini LLVM'in acamayacagi kadar sisiriyordu (olculdu: arrayiter'de
@@ -163,7 +169,7 @@ typedef struct {
   // bilinmeyen etkileri BUTUN fonksiyonu kirletiyor ve `len` kullanmayan
   // sicak dongular de bedelini oduyordu (olculdu: sieve 9,07 -> 9,60).
   // [eager][want]  want: 0 = 64-bit varsay, 1 = 32-bit varsay, 2 = varsayma
-  LLVMValueRef fn_shape_refill[2][3];
+  LLVMValueRef fn_shape_refill[2][4];
   // Su an uretilen kodun ELEMAN GENISLIGI VARSAYIMI:
   //   1  -> dizi 32-bit (dongunun HIZLI surumu icindeyiz)
   //   0  -> dizi 64-bit (GENEL surum)
@@ -664,6 +670,7 @@ typedef struct {
   // avoids re-walking the API per declaration). NULL when --debug
   // is off.
   LLVMMetadataRef di_int_type;
+  LLVMMetadataRef di_float_type;
   // Plan 07 PR 3f: cached opaque `DIBasicType` for the 16-byte
   // `VMValue` carrier. Boxed locals (`json`, `str`, `array`, plus any
   // typed `VMValue` parameter) get this type for `info locals` /
@@ -680,6 +687,7 @@ typedef struct {
   // ("HATA (lib/router.tpr:245): ..."). May be null for stdin/embedded input.
   const char *source_filename;
   void *capture_data;
+  void *num_state; // NumState: sayi yuvasi cozumlemesi (llvm_num_types.hpp)
 } LLVMBackend;
 
 LLVMBackend *llvm_backend_create(const char *module_name);

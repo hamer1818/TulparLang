@@ -35,6 +35,28 @@ Bu turda beş kırıcı değişiklik indi. Projenin SemVer politikası gereği
   *"her zaman doğru"* uyarısı alıyor (eski "boolean ya da integer olmalı"
   cümlesi yanlıştı — o şekiller izinli ve tanımlı).
 
+### Performance — `int`/`float` gerçek makine sayısı, `float[]` kutusuz
+
+- **Fonksiyon ve blok içindeki `int`/`float` değişkenler, parametreler ve
+  `float` global'ler** artık 16 baytlık etiketli kutuda değil, doğrudan
+  i64/double yuvada. Yalnız "bu ada yazılan her şey sayı" kanıtlanınca
+  (`src/aot/llvm_num_types.cpp`); kanıtlanamayan eski yolda kalıyor.
+- **`float[]` elemanları ham double** (16 → 8 bayt), okuma/yazma satır içi.
+- Ölçüm (LLVM 18, aynı makine, önce → sonra): `matmul` 481 → 63 ms, `nbody`
+  614 → 145 ms, `mandelbrot` 168 → 54 ms, `collatz` 637 → 135 ms, `arrayiter`
+  36 → 8 ms, `qsort` 176 → 123 ms. `fib`, `strcat`, `intloop` değişmedi.
+
+### Fixed — sayı anlamı
+
+- `float x = 7; x / 2` artık **3.5** (eskiden int 7 saklanıyor ve 3 çıkıyordu).
+  Aynısı `float` parametre, dönüş, global ve `float[]` elemanı için de geçerli.
+  ⚠ Eski sonuca dayanan kodun cevabı değişir.
+- `float` üzerinde `x++` / `x--` çöp sayı veriyordu (bit deseni artırılıyordu).
+- `try` içinde değiştirilen yerel, `catch`'te **eski** değerini gösteriyordu.
+- `NaN != NaN` artık `true`.
+- `float` beklenen yere sayı olmayan bir değer gelirse (`float[]` içine konmuş
+  dizgi gibi) sessiz çöp yerine **yakalanabilir hata** fırlatılıyor.
+
 ### Performance — sözlükler (`json` nesneleri) hash indeksli
 
 - **Anahtar arama O(n) → O(1).** Her okuma/yazma bütün anahtarları `strcmp`

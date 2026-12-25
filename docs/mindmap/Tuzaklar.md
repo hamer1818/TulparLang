@@ -2959,3 +2959,26 @@ veriyordu. Bilinmeyen ad kararı TEK yerde (`codegen_expression`) verilmeli.
 
 Arena belleği sıfırlanmış gelmiyor; atlanırsa okuma yolu çöp işaretçiyi izler.
 Denetim: `grep -rn "sizeof(ObjObject)" src runtime` (bugün 8 yer).
+
+### 9s. `try` içinde yazılan yerel `volatile` olmalı
+
+`setjmp/longjmp` yazmaçları geri alır. Yerel SSA'ya çıkarsa `catch` **eski**
+değeri görür (`x = 1; try { x = 2; throw … } catch { x }` → 1). C'deki "volatile
+olmayan yerel belirsizdir" kuralının aynısı. `num_pin_try_slots` yalnız `try`
+içinde yazılan adların yuvalarını `volatile` işaretliyor. Yeni bir yerel yuva
+türü eklenirse `add_local*` üzerinden kaydedilmeli, yoksa bu hata geri gelir.
+
+### 9t. Kutusuz depoya takma ad üzerinden yazmak onu kutular
+
+`float[] a; var b = a; b[i] = 1` (int) runtime'da diziyi kutuya çevirir;
+döngüdeki kanıtlı `a[i]` ise eski tampondan okumaya devam ederdi. Bu yüzden
+`float[]` içeren sürümlenmiş döngüde **her** eleman yazması önbellekteki bir ada
+olmalı ve hepsinin türü sürüm koşulunda sınanıyor (`TulparShapeWrites`).
+Salt okuyan runtime kodu `arr_items(a)[i]` değil `arr_at(a, i)` kullanmalı:
+ilki bütün diziyi kutular.
+
+### 9u. `fptosi` aralık dışında POISON üretir
+
+`toInt(1e300)` sabit katlanınca her şey olabilir. `emit_double_to_i64` aralığı
+sınayıp INT64_MIN veriyor (runtime'ın x86 cevabı). Çıplak `LLVMBuildFPToSI`
+ekleme.

@@ -1,0 +1,240 @@
+// Fonksiyon icindeki int/float'in GERCEK makine sayisi olarak tutulmasi ve
+// `float[]`in kutusuz double deposu (src/aot/llvm_num_types.cpp).
+// Hiz degil ANLAM siniyor: yuva degisti, cevap degismemeli.
+import "test";
+
+func bol(float a, float b): float { return a / b; }
+func tam_don(): float { return 7; }
+func dusen(int x): float { if (x > 0) { return 1.5; } }
+func kimlik(int x) { return x; }
+// Dongude kullanilan parametre: sayi yuvasi + sayi olmayanlar icin yedek govde.
+func gez(int x, float f) {
+    int t = 0;
+    for (int i = 0; i < 3; i++) { if (x == i) { t = t + 1; } }
+    if (t == 0) { return x; }
+    return f / 2;
+}
+func yarim(float p) { return p / 2; }
+func fakt(int n): float { if (n <= 1) { return 1; } return n * fakt(n - 1); }
+
+func t_float_yuva() {
+    float x = 7;
+    assert(x / 2 == 3.5, "float x = 7 gercekten float");
+    x = 9;
+    assert(x / 2 == 4.5, "atamada int -> float");
+    x += 1;
+    assert(x == 10.0, "bilesik atama");
+    float y = 1.5;
+    y++;
+    assert(y == 2.5, "float ++");
+    y--;
+    y--;
+    assert(y == 0.5, "float --");
+    assert(7.5 % 2 == 1.5, "float %");
+    assert(-y == -0.5, "tekli eksi");
+    assert(bol(7, 2) == 3.5, "int arguman float parametre");
+    assert(yarim(7) == 3.5, "donus tipi yazilmamis");
+    assert(tam_don() / 2 == 3.5, "float donus int ifade");
+    assert(dusen(0) == 0.0, "sona dusen float donus");
+    assert(fakt(10) == 3628800.0, "ozyineleme");
+}
+
+func t_int_yuva() {
+    int i = 2.9;
+    assert_eq_int(i, 2);
+    int b = true;
+    assert_eq_int(b, 1);
+    int k = 9223372036854775807;
+    k = k + 1;
+    assert(k < 0, "int64 sarmasi korunuyor");
+    var v = 5;
+    v = v * 2;
+    assert_eq_int(v / 4, 2);
+    assert_eq_int(toInt(1e300), toInt(-1e300));
+    assert_eq_int(mod(7, 0), 0);
+    assert_eq_int(mod(7, -1), 0);
+    assert_eq_int(abs(-4), 4);
+}
+
+func t_genel_parametre() {
+    // Dinamik koddan dizgi gelirse parametre onu aynen tasimali.
+    json j = {"s": "abc", "n": 5};
+    assert_eq_str(kimlik(j["s"]), "abc");
+    assert_eq_int(kimlik(j["n"]), 5);
+    assert_eq_str(gez(j["s"], 3), "abc");
+    assert(gez(2, 3) == 1.5, "hizli govde");
+    assert(gez(2, j["n"]) == 2.5, "json int -> float parametre");
+}
+
+func t_nan() {
+    float s = 0.0;
+    float n = s / s;
+    assert(n != n, "NaN != NaN");
+    assert(!(n == n), "NaN == NaN degil");
+    assert(!(n < 1.0), "NaN sirali degil");
+}
+
+func t_math() {
+    float d = 2.0;
+    assert(sqrt(16) == 4.0, "sqrt int");
+    assert(floor(2.7) == 2.0, "floor");
+    assert(ceil(2.1) == 3.0, "ceil");
+    assert(round(2.5) == 3.0, "round sifirdan uzaga");
+    assert(round(-2.5) == -3.0, "round negatif");
+    assert(pow(d, 3) == 8.0, "pow");
+    assert(min(3, d) == 2.0, "min karisik");
+    assert(max(3, 2) / 2 == 1.5, "max her zaman float");
+    assert(abs(-d) == 2.0, "abs float");
+}
+
+func t_try_catch() {
+    int x = 1;
+    float f = 1.0;
+    try { x = 2; f = 2.5; throw "hata"; } catch (e) { assert_eq_int(x, 2); assert(f == 2.5, "catch float"); }
+    int tur = 0;
+    for (int i = 0; i < 5; i++) {
+        try { tur = tur + 1; if (i == 2) { throw "x"; } } catch (e) { tur = tur + 10; }
+    }
+    assert_eq_int(tur, 15);
+}
+
+func t_kapanis() {
+    float t = 1;
+    int n = 0;
+    var ekle = (d) => { t = t + d; n = n + 1; return t; };
+    ekle(0.5);
+    ekle(2);
+    assert(t == 3.5, "yakalanan float");
+    assert_eq_int(n, 2);
+}
+
+func t_golge() {
+    int a = 1;
+    if (a == 1) { float a = 2.5; assert(a == 2.5, "ic float golge"); }
+    assert_eq_int(a, 1);
+    { str a = "m"; assert_eq_str(a, "m"); }
+}
+
+float g_top = 1;
+float[] g_dizi = array_fill(4, 0);
+func g_yaz(int v) { g_top = v; g_dizi[1] = v; }
+func t_global() {
+    g_yaz(7);
+    assert(g_top / 2 == 3.5, "global float'a int");
+    assert(g_dizi[1] / 2 == 3.5, "global float[]'e int");
+    g_dizi = [1, 2, 3];
+    assert(g_dizi[2] / 2 == 1.5, "yeniden atanan literal");
+}
+
+func topla(float[] a): float {
+    float t = 0.0;
+    for (int i = 0; i < len(a); i++) { t += a[i]; }
+    return t;
+}
+func doldur(float[] a, int k) { for (int i = 0; i < len(a); i++) { a[i] = i * k; } }
+
+func t_float_dizi() {
+    float[] a = [1, 2.5, 3];
+    assert(a[0] / 2 == 0.5, "literal int elemani float");
+    assert(topla(a) == 6.5, "toplam");
+    push(a, 4);
+    push(a, 0.5);
+    assert_eq_int(len(a), 5);
+    assert(a[3] / 8 == 0.5, "push int");
+    a[0]++;
+    a[1] *= 2;
+    a[2] -= 1;
+    assert(a[0] == 2.0, "eleman ++");
+    assert(a[1] == 5.0, "eleman *=");
+    assert(a[2] == 2.0, "eleman -=");
+    assert(pop(a) == 0.5, "pop");
+    assert_eq_str(toJson(a), "[2,5,2,4]");
+    assert(contains(a, 5.0), "contains");
+    float ix = 1.0;
+    assert(a[ix] == 5.0, "float indeks");
+    float[] bos = [];
+    for (int i = 0; i < 100; i++) { push(bos, i * 0.5); }
+    assert(topla(bos) == 2475.0, "bos literal + push");
+    doldur(bos, 3);
+    assert(bos[99] == 297.0, "int doldurma");
+    float s = 0.0;
+    for (e in bos) { s = s + e; }
+    assert(s == 14850.0, "for-in");
+}
+
+func t_int_depolu() {
+    // `float[]` parametreye int[] verilirse: cagiranin dizisi int KALMALI.
+    int[] n = array_fill(4, 3);
+    assert(topla(n) == 12.0, "int deposundan okuma");
+    assert_eq_int(n[0] / 2, 1);
+    doldur(n, 2);
+    assert(topla(n) == 12.0, "int depoya float yazma");
+}
+
+func t_takma_ad() {
+    // Ayni dizi iki adla: bildirilmemis addan int/dizgi yazmak depoyu
+    // degistirir; `float[]` adi bayat tampondan okumamali.
+    float[] a = array_fill(6, 1.0);
+    var b = a;
+    float t = 0.0;
+    for (int i = 0; i < len(a); i++) { b[i] = i; t = t + a[i]; }
+    assert(t == 15.0, "takma addan int yazma");
+    b[0] = 0.25;
+    assert(a[0] == 0.25, "iki ad ayni dizi");
+    int i = 0;
+    int n = len(a) - 1;
+    float u = 0.0;
+    float[] c = array_fill(6, 2.0);
+    while (i <= n) { c[i] = c[i] * a[i]; u = u + c[i]; i = i + 1; }
+    assert(u == 30.5, "while kanitli");
+    var d = array_fill(3, 0.0);
+    d[1] = 7;
+    assert_eq_int(d[1] / 2, 3);
+    d[2] = "z";
+    assert_eq_str(d[2], "z");
+}
+
+func t_hatalar() {
+    float[] a = array_fill(3, 1.0);
+    str m = "";
+    try { float x = a[3]; m = "yok"; } catch (e) { m = "tasma"; }
+    assert_eq_str(m, "tasma");
+    try { a[-1] = 2.0; m = "yok"; } catch (e) { m = "tasma2"; }
+    assert_eq_str(m, "tasma2");
+    var h = a;
+    h[1] = "z";
+    try { float x = a[1]; m = "yok"; } catch (e) { m = "tip"; }
+    assert_eq_str(m, "tip");
+    assert(a[2] == 1.0, "digerleri saglam");
+}
+
+func t_ic_ice() {
+    int n = 8;
+    float[] a = array_fill(n * n, 0.0);
+    float[] b = array_fill(n * n, 0.0);
+    float[] c = array_fill(n * n, 0.0);
+    for (int i = 0; i < n; i++) { for (int j = 0; j < n; j++) { a[i * n + j] = i + j; b[i * n + j] = i - j; } }
+    for (int i = 0; i < n; i++) { for (int j = 0; j < n; j++) {
+        float t = 0.0;
+        for (int k = 0; k < n; k++) { t += a[i * n + k] * b[k * n + j]; }
+        c[i * n + j] = t;
+    } }
+    assert(c[0] == 140.0, "matris kosesi");
+    assert(c[63] == -252.0, "matris son");
+}
+
+test("float yuva", "t_float_yuva");
+test("int yuva", "t_int_yuva");
+test("genel parametre", "t_genel_parametre");
+test("NaN", "t_nan");
+test("matematik", "t_math");
+test("try/catch", "t_try_catch");
+test("kapanis", "t_kapanis");
+test("golgeleme", "t_golge");
+test("global", "t_global");
+test("float dizi", "t_float_dizi");
+test("int depolu dizi", "t_int_depolu");
+test("takma ad", "t_takma_ad");
+test("hatalar", "t_hatalar");
+test("ic ice dongu", "t_ic_ice");
+test_summary();

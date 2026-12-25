@@ -246,13 +246,18 @@ typedef struct ObjArray {
   int capacity;
   VMValue *items_;   // kutulu depolama (NULL ise kutulanmamis)
   long long *idata;  // kutulanmamis depolama (NULL ise kutulu)
-  // `idata`nin ELEMAN GENISLIGI: 32 ya da 64. `idata == NULL` iken anlamsiz.
+  // `idata`nin ELEMAN TURU: 32 ya da 64 = tamsayi, ARR_ELEM_F64 = ham double.
+  // `idata == NULL` iken anlamsiz.
   //
   // Dilin `int`i 64-bit KALIYOR. Dizi 32-bit baslar ve i32'ye sigmayan bir
   // deger yazilinca 64'e GENISLETILIR (aot_arr_widen) — kutulanmaz. Yani
   // genislik bir DEPOLAMA ayrintisi, tip degil.
   int elem_bits;
 } ObjArray;
+
+// float eleman deposu. NEGATIF, cunku codegen tamsayi/float ayrimini tek bir
+// isaret sinaviyla yapiyor (bkz. llvm_backend.cpp, emit_shape_fill).
+#define ARR_ELEM_F64 (-64)
 
 // Diziyi kutulu bicime cevirir. Kutuluysa hicbir sey yapmaz.
 extern "C" void arr_debox(ObjArray *a);
@@ -262,6 +267,20 @@ extern "C" void arr_debox(ObjArray *a);
 static inline VMValue *arr_items(ObjArray *a) {
   if (a && a->idata) arr_debox(a);
   return a ? a->items_ : nullptr;
+}
+
+// SALT OKUMA: elemani kutulu DEGER olarak dondurur, diziyi kutuya CEVIRMEZ.
+// `arr_items(a)[i]` okumasi butun diziyi 16 bayta cikariyor ve eski tampon
+// serbest birakilamiyor; yazdirma/JSON/kopya gibi salt okuyanlar bunu
+// kullanmali.
+static inline VMValue arr_at(const ObjArray *a, long long i) {
+  const long long *id = a->idata;
+  if (id) {
+    if (a->elem_bits == 32) return VM_INT((long long)((const int *)id)[i]);
+    if (a->elem_bits == ARR_ELEM_F64) return VM_FLOAT(((const double *)id)[i]);
+    return VM_INT(id[i]);
+  }
+  return a->items_[i];
 }
 
 // Object (Map/Dictionary) Object (Requires VMValue)

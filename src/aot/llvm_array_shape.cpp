@@ -290,11 +290,32 @@ static bool expr_is_int(ASTNode_C *n, IntCtx *ic) {
 struct WriteCtx {
   IntCtx ic;
   bool unsafe;
+  const TulparShapeWrites *sw;
 };
 
 static bool visit_elem_write_ok(ASTNode_C *n, void *p) {
   WriteCtx *w = (WriteCtx *)p;
   if (!n->left || n->left->type != AST_ARRAY_ACCESS) return true;
+  if (n->type != AST_INCREMENT && n->type != AST_DECREMENT &&
+      n->type != AST_ASSIGNMENT && n->type != AST_COMPOUND_ASSIGN)
+    return true;
+  // `float[]` deposu olan dongu. Kutulama iki yonlu olabiliyor: int diziye
+  // float yazmak da, float diziye (takma addan) int yazmak da kutular. O
+  // yuzden HER yazma, turu surum kosulunda sinanan (yani onbellekteki) bir
+  // ada olmali. `float[]`e yazilan deger codegen'de daima double'a
+  // cevriliyor, yani orada degerin ne oldugu onemsiz.
+  if (w->sw) {
+    ASTNode_C *acc = n->left;
+    const char *base = acc->name;
+    if (!base && acc->left && acc->left->type == AST_IDENTIFIER)
+      base = acc->left->name;
+    int kind = base ? w->sw->kind(base, w->sw->ctx) : 0;
+    if (kind == 2) return true;
+    if (kind == 0) {
+      w->unsafe = true;
+      return false;
+    }
+  }
   switch (n->type) {
   case AST_INCREMENT:
   case AST_DECREMENT:
@@ -351,6 +372,7 @@ static bool visit_elem_write_ok(ASTNode_C *n, void *p) {
 extern "C" int tulpar_loop_index_proven(ASTNode_C *init, ASTNode_C *cond,
                                         ASTNode_C *body, ASTNode_C *incr,
                                         const char *array_name,
+                                        const TulparShapeWrites *sw,
                                         const char **ivar_out) {
   if (!init || !cond || !incr || !array_name) return 0;
 
@@ -395,7 +417,7 @@ extern "C" int tulpar_loop_index_proven(ASTNode_C *init, ASTNode_C *cond,
   if (tulpar_loop_rebinds_name(nullptr, body, nullptr, ivar)) return 0;
 
   // HER eleman yazmasi KESIN tamsayi olmali — yoksa kutulama riski.
-  WriteCtx wc{IntCtx{ivar}, false};
+  WriteCtx wc{IntCtx{ivar}, false, sw};
   walk_all(body, visit_elem_write_ok, &wc);
   walk_all(cond, visit_elem_write_ok, &wc);
   walk_all(incr, visit_elem_write_ok, &wc);
@@ -456,6 +478,7 @@ static bool stmt_is_step(ASTNode_C *st, const char *ivar,
 }
 
 extern "C" int tulpar_while_index_proven(ASTNode_C *cond, ASTNode_C *body,
+                                         const TulparShapeWrites *sw,
                                          const char **ivar_out,
                                          const char **ub_out,
                                          const char **step_out,
@@ -506,7 +529,7 @@ extern "C" int tulpar_while_index_proven(ASTNode_C *cond, ASTNode_C *body,
   if (step && tulpar_loop_rebinds_name(cond, body, nullptr, step)) return 0;
 
   // Kutulayabilen eleman yazmasi olmamali (for kanitiyla ayni kural).
-  WriteCtx wc{IntCtx{ivar}, false};
+  WriteCtx wc{IntCtx{ivar}, false, sw};
   walk_all(body, visit_elem_write_ok, &wc);
   walk_all(cond, visit_elem_write_ok, &wc);
   if (wc.unsafe) return 0;

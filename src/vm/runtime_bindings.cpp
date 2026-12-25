@@ -1142,6 +1142,7 @@ static_assert(offsetof(ObjArray, elem_bits) == 36, "ObjArray::elem_bits @36 olma
 static_assert(offsetof(Obj, type) == 0, "Obj::type @0 olmali");
 static_assert((int)VM_VAL_INT == 0 && (int)VM_VAL_OBJ == 4,
               "VMValueType sirasi codegen ile uyusmali");
+static_assert(ARR_ELEM_F64 == -64, "ARR_ELEM_F64 = -64 olmali (codegen varsayimi)");
 static_assert((int)OBJ_ARRAY == 1, "OBJ_ARRAY = 1 olmali (codegen varsayimi)");
 
 // Kutulanmamis diziyi kutulu bicime cevirir (bkz. vm.hpp'deki ObjArray notu).
@@ -1183,6 +1184,9 @@ void arr_debox(ObjArray *a) {
   if (a->elem_bits == 32) {
     const int32_t *src = (const int32_t *)a->idata;
     for (int i = 0; i < n; i++) boxed[i] = VM_INT((long long)src[i]);
+  } else if (a->elem_bits == ARR_ELEM_F64) {
+    const double *src = (const double *)a->idata;
+    for (int i = 0; i < n; i++) boxed[i] = VM_FLOAT(src[i]);
   } else {
     for (int i = 0; i < n; i++) boxed[i] = VM_INT(a->idata[i]);
   }
@@ -1237,6 +1241,15 @@ extern "C" void aot_div_error(long long kind) {
     aot_runtime_error(tulpar::i18n::tr_en("Calisma Zamani Hatasi: Sifira bolme",
                                        "Runtime Error: Division by zero"));
   }
+}
+
+// Sayi yuvasina (native i64/double) sayi olmayan bir deger yazilmak istendi:
+// ornegin `float[]` diye bildirilmis dizinin icine dizgi konmus. Yuvada etiket
+// yok, yani deger tasinamaz; sessizce cop yazmak yerine hata firlatiliyor.
+extern "C" void aot_num_type_error(void) {
+  aot_runtime_error(tulpar::i18n::tr_en(
+      "Calisma Zamani Hatasi: sayi beklenen yere sayi olmayan bir deger geldi",
+      "Runtime Error: expected a number, got a non-numeric value"));
 }
 
 ObjString *aot_intern_string(const char *chars, int length) {
@@ -1308,10 +1321,20 @@ VMValue aot_persist(VMValue v) {
     int n = src->count;
     dst->count = n;
     dst->capacity = n;
-    dst->items_ = (n > 0) ? (VMValue *)malloc(sizeof(VMValue) * n) : nullptr;
-    for (int i = 0; i < n; i++) {
-      arr_items(dst)[i] = aot_persist(arr_items(src)[i]);
+    dst->items_ = nullptr;
+    if (src->idata && n > 0) {
+      // Kutusuz dizinin kopyasi da KUTUSUZ: elemanlar skaler, tek memcpy.
+      // Eskiden KAYNAK da kutulaniyordu (arr_items), yani bir global'e
+      // atamak iki diziyi birden yavas yola indiriyordu.
+      size_t nb = (size_t)n * (src->elem_bits == 32 ? 4 : 8);
+      dst->idata = (long long *)malloc(nb);
+      if (!dst->idata) { free(dst); return v; }
+      memcpy(dst->idata, src->idata, nb);
+      dst->elem_bits = src->elem_bits;
+      return VM_OBJ((Obj *)dst);
     }
+    dst->items_ = (n > 0) ? (VMValue *)malloc(sizeof(VMValue) * n) : nullptr;
+    for (int i = 0; i < n; i++) dst->items_[i] = aot_persist(arr_at(src, i));
     return VM_OBJ((Obj *)dst);
   }
   if (IS_OBJECT(v)) {
@@ -1911,17 +1934,12 @@ VMValue vm_array_get(ObjArray *array, int index) {
   // Kutusuz diziden okumak icin KUTULAMAYA gerek yok. Eskiden asagidaki
   // `arr_items()` diziyi kutuya ceviriyordu: genel yoldan TEK bir okuma bile
   // butun diziyi 8 bayttan 16 bayta cikariyor ve bir daha geri donmuyordu.
-  if (array && array->idata && index >= 0 && index < array->count) {
-    if (array->elem_bits == 32)
-      return VM_INT((long long)((const int32_t *)array->idata)[index]);
-    return VM_INT(array->idata[index]);
-  }
   if (!array || index < 0 || index >= array->count) {
     aot_runtime_error(tulpar::i18n::tr_en("Calisma Zamani Hatasi: Dizi indeksi sinir disinda",
                                "Runtime Error: Array index out of bounds"));
     return VM_INT(0);
   }
-  return arr_items(array)[index];
+  return arr_at(array, index);
 }
 
 void vm_array_set(ObjArray *array, int index, VMValue value) {
@@ -1929,7 +1947,12 @@ void vm_array_set(ObjArray *array, int index, VMValue value) {
     value = wb_persist_escape((Obj *)array, value);
   // Kutusuz diziye TAMSAYI yazmak da kutulamayi gerektirmiyor. i32 depoya
   // sigmayan deger once GENISLETIYOR (kutulamiyor).
-  if (array && array->idata && IS_INT(value) && index >= 0 &&
+  if (array && array->idata && array->elem_bits == ARR_ELEM_F64) {
+    if (IS_FLOAT(value) && index >= 0 && index < array->count) {
+      ((double *)array->idata)[index] = AS_FLOAT(value);
+      return;
+    }
+  } else if (array && array->idata && IS_INT(value) && index >= 0 &&
       index < array->count) {
     long long iv = AS_INT(value);
     if (array->elem_bits == 32 && (long long)(int32_t)iv != iv)
@@ -1977,7 +2000,7 @@ VMValue aot_array_get_fast(VMValue arr_val, int64_t index) {
 #if TULPAR_UNSAFE_ARRAYS
   // UNSAFE MODE: No type check, no bounds check - MAXIMUM SPEED
   ObjArray *arr = AS_ARRAY(arr_val);
-  return arr_items(arr)[index];
+  return arr_at(arr, index);
 #else
   // SAFE MODE: Full checks
   if (!IS_ARRAY(arr_val)) {
@@ -1987,7 +2010,7 @@ VMValue aot_array_get_fast(VMValue arr_val, int64_t index) {
   if (index < 0 || index >= arr->count) {
     return VM_INT(0);
   }
-  return arr_items(arr)[index];
+  return arr_at(arr, index);
 #endif
 }
 
@@ -2022,7 +2045,7 @@ void aot_array_set_fast(VMValue arr_val, int64_t index, VMValue value) {
 TULPAR_INLINE static VMValue
 aot_array_get_unsafe(VMValue arr_val, int64_t index) {
   ObjArray *arr = AS_ARRAY(arr_val); // Direct cast, no check
-  return arr_items(arr)[index];
+  return arr_at(arr, index);
 }
 
 // Unsafe array set - NO type check, NO bounds check
@@ -2047,7 +2070,7 @@ ObjArray *aot_array_get_raw(VMValue arr_val) {
 // Direct array element access via raw pointer - FASTEST!
 TULPAR_INLINE static VMValue
 aot_raw_get(ObjArray *arr, int64_t index) {
-  return arr_items(arr)[index];
+  return arr_at(arr, index);
 }
 
 TULPAR_INLINE static void
@@ -2057,7 +2080,7 @@ aot_raw_set(ObjArray *arr, int64_t index, VMValue value) {
 
 // Public versions for LLVM to call (non-inline)
 VMValue aot_array_get_raw_fast(ObjArray *arr, int64_t index) {
-  return arr_items(arr)[index];
+  return arr_at(arr, index);
 }
 
 void aot_array_set_raw_fast(ObjArray *arr, int64_t index, VMValue value) {
@@ -2245,7 +2268,7 @@ void print_vm_value(VMValue value) {
       for (int i = 0; i < arr->count; i++) {
         if (i > 0)
           printf(", ");
-        print_vm_value(arr_items(arr)[i]);
+        print_vm_value(arr_at(arr, i));
       }
       printf("]");
     } else {
@@ -2420,8 +2443,11 @@ void aot_array_push(VMValue *arr_ptr, VMValue *item_ptr) {
     // deep-copied so it outlives the per-request arena_restore.
     item = wb_persist_escape((Obj *)arr, item);
     // Kutulanmamis dizi + int deger: kutuya donmeden ekle.
-    if (arr->idata && IS_INT(item)) {
-      long long iv = AS_INT(item);
+    bool f64 = arr->idata && arr->elem_bits == ARR_ELEM_F64;
+    if (arr->idata && (f64 ? IS_FLOAT(item) : IS_INT(item))) {
+      long long iv;
+      if (f64) { double d = AS_FLOAT(item); memcpy(&iv, &d, sizeof iv); }
+      else iv = AS_INT(item);
       if (arr->elem_bits == 32 && (long long)(int32_t)iv != iv)
         aot_arr_widen(arr);
       if (arr->idata && arr->count >= arr->capacity) {
@@ -2481,7 +2507,7 @@ void aot_array_push(VMValue *arr_ptr, VMValue *item_ptr) {
 VMValue aot_array_pop(VMValue arr_val) {
   if (IS_ARRAY(arr_val) && AS_ARRAY(arr_val)->count > 0) {
     ObjArray *arr = AS_ARRAY(arr_val);
-    return arr_items(arr)[--arr->count];
+    { int last = --arr->count; return arr_at(arr, last); }
   }
   return VM_INT(0);
 }
@@ -2888,7 +2914,7 @@ static void js_serialize(JSBuilder *b, VMValue v, int depth) {
     for (int i = 0; i < arr->count; i++) {
       if (i > 0)
         js_append_char(b, ',');
-      js_serialize(b, arr_items(arr)[i], depth + 1);
+      js_serialize(b, arr_at(arr, i), depth + 1);
     }
     js_append_char(b, ']');
   } else if (IS_OBJECT(v)) {
@@ -2930,7 +2956,7 @@ static cJSON *vmvalue_to_cjson(VMValue v, int depth) {
     cJSON *json_arr = cJSON_CreateArray();
     for (int i = 0; i < arr->count; i++) {
       cJSON_AddItemToArray(json_arr,
-                           vmvalue_to_cjson(arr_items(arr)[i], depth + 1));
+                           vmvalue_to_cjson(arr_at(arr, i), depth + 1));
     }
     return json_arr;
   } else if (IS_OBJECT(v)) {
@@ -3535,12 +3561,12 @@ VMValue aot_csv_emit(VMValue rowsVal) {
     };
 
     for (int r = 0; r < rows->count; r++) {
-        VMValue rv = arr_items(rows)[r];
+        VMValue rv = arr_at(rows, r);
         if (!IS_ARRAY(rv)) continue;
         ObjArray *row = (ObjArray *)AS_OBJECT(rv);
         for (int c = 0; c < row->count; c++) {
             if (c > 0) out.push_back(',');
-            VMValue fv = arr_items(row)[c];
+            VMValue fv = arr_at(row, c);
             if (!IS_STRING(fv)) continue;
             ObjString *fs = AS_STRING(fv);
             if (needs_quote(fs->chars, fs->length)) {
@@ -4038,6 +4064,26 @@ VMValue aot_array_fill_ptr(VMValue *n_ptr, VMValue *val_ptr) {
         return VM_OBJ((Obj *)arr);
       }
     }
+    if (IS_FLOAT(item)) {
+      double d = AS_FLOAT(item);
+      long long raw;
+      memcpy(&raw, &d, sizeof raw);   // -0.0 sifir dolgusu DEGIL
+      size_t nb = sizeof(double) * (size_t)n;
+      bool zero = raw == 0 && !arr->obj.arena_allocated;
+      long long *id = arr->obj.arena_allocated ? (long long *)aot_arena_alloc(nb)
+                      : zero ? (long long *)calloc((size_t)n, sizeof(double))
+                             : (long long *)malloc(nb);
+      if (id) {
+        if (!zero)
+          for (long long i = 0; i < n; i++) id[i] = raw;
+        arr->elem_bits = ARR_ELEM_F64;
+        arr->idata = id;
+        arr->items_ = nullptr;
+        arr->capacity = (int)n;
+        arr->count = (int)n;
+        return VM_OBJ((Obj *)arr);
+      }
+    }
     size_t bytes = sizeof(VMValue) * (size_t)n;
     VMValue *items;
     if (arr->obj.arena_allocated) {
@@ -4052,6 +4098,54 @@ VMValue aot_array_fill_ptr(VMValue *n_ptr, VMValue *val_ptr) {
     arr->count = (int)n;
   }
   return VM_OBJ((Obj *)arr);
+}
+
+// ---------------------------------------------------------------------------
+// `float[]` diye BILDIRILMIS dizinin yardimcilari (codegen'in IC cagrilari).
+// ---------------------------------------------------------------------------
+
+// Yeni uretilmis bir diziyi (`float[] a = [1, 2.5]`, `= []`) ham double
+// depoya cevirir. Yalniz TAZE dizide cagriliyor: takma adi olan bir int
+// dizisini yerinde float yapmak oteki adin gordugu degeri degistirirdi.
+// Sayi olmayan eleman varsa dizi oldugu gibi kalir.
+extern "C" void aot_farr_pack(VMValue *v) {
+  if (!v || !IS_ARRAY(*v)) return;
+  ObjArray *a = AS_ARRAY(*v);
+  if (a->idata && a->elem_bits == ARR_ELEM_F64) return;
+  int n = a->count;
+  for (int i = 0; i < n; i++) {
+    VMValue e = arr_at(a, i);
+    if (!IS_INT(e) && !IS_FLOAT(e)) return;
+  }
+  int cap = n > 8 ? n : 8;
+  bool arena = a->obj.arena_allocated;
+  double *d = (double *)(arena ? aot_arena_alloc(sizeof(double) * (size_t)cap)
+                               : malloc(sizeof(double) * (size_t)cap));
+  if (!d) return;
+  for (int i = 0; i < n; i++) {
+    VMValue e = arr_at(a, i);
+    d[i] = IS_INT(e) ? (double)AS_INT(e) : AS_FLOAT(e);
+  }
+  if (!arena) { free(a->items_); free(a->idata); }
+  a->items_ = nullptr;
+  a->idata = (long long *)d;
+  a->elem_bits = ARR_ELEM_F64;
+  a->capacity = cap;
+}
+
+// Satir ici hizli yola uymayan okuma: kutulu/int depolu dizi, sinir disi
+// indeks, dizi olmayan hedef. Eleman sayi degilse hata firlatir.
+extern "C" double aot_farr_get(VMValue *arr, VMValue *idx) {
+  VMValue v = vm_get_element(*arr, *idx);
+  if (IS_FLOAT(v)) return AS_FLOAT(v);
+  if (IS_INT(v)) return (double)AS_INT(v);
+  if (IS_BOOL(v)) return AS_BOOL(v) ? 1.0 : 0.0;
+  if (IS_OBJ(v)) aot_num_type_error();
+  return 0.0;
+}
+
+extern "C" void aot_farr_set(VMValue *arr, VMValue *idx, double d) {
+  vm_set_element(nullptr, *arr, *idx, VM_FLOAT(d));
 }
 
 VMValue aot_split_ptr(VMValue *str_ptr, VMValue *del_ptr) {
@@ -4070,7 +4164,7 @@ VMValue aot_array_slice_ptr(VMValue *arr_ptr, long long start) {
     ObjArray *src = AS_ARRAY(*arr_ptr);
     if (start < 0) start = 0;
     for (int i = (int)start; i < src->count; i++)
-      vm_array_push_aot_wrapper(nullptr, out, arr_items(src)[i]);
+      vm_array_push_aot_wrapper(nullptr, out, arr_at(src, i));
   }
   return VM_OBJ((Obj *)out);
 }
@@ -5485,7 +5579,7 @@ VMValue aot_socket_poll(VMValue fdsVal, VMValue timeoutVal) {
   }
 
   for (int i = 0; i < nfds; i++) {
-    VMValue v = arr_items(arr)[i];
+    VMValue v = arr_at(arr, i);
     int64_t fd = IS_INT(v) ? AS_INT(v) : -1;
     pfds[i].fd = (tulpar_socket)fd;
     pfds[i].events = POLLIN;
@@ -6232,7 +6326,7 @@ VMValue aot_wings_find_route(VMValue routesVal, VMValue methodVal,
   // Most production apps have a handful of static routes plus a few
   // `:name`-bearing ones; this loop short-circuits on the static hits.
   for (int i = 0; i < routes->count; i++) {
-    VMValue rv = arr_items(routes)[i];
+    VMValue rv = arr_at(routes, i);
     if (!IS_OBJECT(rv)) continue;
     ObjObject *r = (ObjObject *)AS_OBJECT(rv);
     VMValue rm = vm_object_get(r, (char *)"method");
@@ -6251,7 +6345,7 @@ VMValue aot_wings_find_route(VMValue routesVal, VMValue methodVal,
   // missed entirely, and we only consider routes whose path contains
   // a ':' — non-param routes are exact-only by construction.
   for (int i = 0; i < routes->count; i++) {
-    VMValue rv = arr_items(routes)[i];
+    VMValue rv = arr_at(routes, i);
     if (!IS_OBJECT(rv)) continue;
     ObjObject *r = (ObjObject *)AS_OBJECT(rv);
     VMValue rm = vm_object_get(r, (char *)"method");
@@ -7993,7 +8087,7 @@ VMValue aot_string_contains(VMValue haystack, VMValue needle) {
   if (IS_ARRAY(haystack)) {
     ObjArray *arr = AS_ARRAY(haystack);
     for (int i = 0; i < arr->count; i++)
-      if (vm_values_equal(arr_items(arr)[i], needle)) return VM_BOOL(1);
+      if (vm_values_equal(arr_at(arr, i), needle)) return VM_BOOL(1);
     return VM_BOOL(0);
   }
   // Nesnede "bu anahtar var mi". Onceden sessizce hep false donuyordu.
@@ -8052,7 +8146,7 @@ VMValue aot_string_index_of(VMValue haystack, VMValue needle) {
   if (IS_ARRAY(haystack)) {
     ObjArray *arr = AS_ARRAY(haystack);
     for (int i = 0; i < arr->count; i++)
-      if (vm_values_equal(arr_items(arr)[i], needle)) return VM_INT(i);
+      if (vm_values_equal(arr_at(arr, i), needle)) return VM_INT(i);
     return VM_INT(-1);
   }
   if (!IS_STRING(haystack) || !IS_STRING(needle))
@@ -8120,7 +8214,7 @@ VMValue aot_at(VMValue arr_val, VMValue idx_val, VMValue def_val) {
   long long i = AS_INT(idx_val);
   if (i < 0 || i >= (long long)a->count)
     return def_val;
-  return arr_items(a)[i];
+  return arr_at(a, i);
 }
 
 VMValue aot_json_get(VMValue obj_val, VMValue key_val, VMValue def_val) {
@@ -8353,8 +8447,8 @@ VMValue aot_string_join(VMValue sep, VMValue arr) {
   // Calculate total length
   int total_len = 0;
   for (int i = 0; i < array->count; i++) {
-    if (IS_STRING(arr_items(array)[i])) {
-      total_len += AS_STRING(arr_items(array)[i])->length;
+    if (IS_STRING(arr_at(array, i))) {
+      total_len += AS_STRING(arr_at(array, i))->length;
     }
     if (i > 0)
       total_len += separator->length;
@@ -8367,8 +8461,8 @@ VMValue aot_string_join(VMValue sep, VMValue arr) {
       memcpy(result + pos, separator->chars, separator->length);
       pos += separator->length;
     }
-    if (IS_STRING(arr_items(array)[i])) {
-      ObjString *s = AS_STRING(arr_items(array)[i]);
+    if (IS_STRING(arr_at(array, i))) {
+      ObjString *s = AS_STRING(arr_at(array, i));
       memcpy(result + pos, s->chars, s->length);
       pos += s->length;
     }
@@ -9184,7 +9278,7 @@ static void db_bind_params(sqlite3_stmt *stmt, VMValue paramsVal) {
     return;
   ObjArray *arr = AS_ARRAY(paramsVal);
   for (int i = 0; i < arr->count; i++) {
-    VMValue p = arr_items(arr)[i];
+    VMValue p = arr_at(arr, i);
     int idx = i + 1; // sqlite placeholders are 1-based
     if (IS_INT(p)) {
       sqlite3_bind_int64(stmt, idx, (sqlite3_int64)AS_INT(p));
