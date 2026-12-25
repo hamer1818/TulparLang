@@ -83,7 +83,8 @@ struct TypeInferContext {
   std::unordered_map<std::string, int> local_fn_line;
   // K027: NOMINAL enum. Enum ayristiricida int'e katlaniyor; adlari burada
   // izleniyor: uyeler (match tamligi), enum tipli semboller, fonksiyonlarin
-  // enum donus/parametre tipleri.
+  // enum donus/parametre tipleri. Degerler ETIKET: "Renk", `Renk[]` icin
+  // "Renk[]", bilinmiyorsa "?" / "?[]" (bkz. typeinfer.cpp enum_name_of).
   std::unordered_map<std::string, std::vector<std::pair<std::string, long long>>> enum_members;
   std::unordered_map<std::string, std::string> enum_symbols;
   std::unordered_map<std::string, std::string> fn_return_enum;

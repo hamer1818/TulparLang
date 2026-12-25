@@ -48,6 +48,13 @@ tag still works;
   satırındaki nesne ve çıktı yolları artık tırnaklı.
 - Kapı: `tests/turkce_yol.sh` (kurulum, önbellek, proje, eklenti ve çıktı `Çağrı Işık` altında), üç platformda.
 
+### Düzeltildi — enum dizisinin elemanı enum sayılmıyordu
+
+- `Renk[] rs = [Renk.A]; Renk t = rs[0];` doğru çalışıyor ama `expected enum Renk, got int` uyarısı veriyordu
+  (`--strict` ile derlenmiyordu). Eleman enum'u artık bildirim, parametre, dönüş, dizi literali, çoklu dönüş, lambda,
+  yöntem yazımı, jenerik ve `await` boyunca izleniyor. `int[]` elemanı ve başka enum'un dizisinden okunan değer hâlâ
+  reddedilir; ikincisi artık gerçek adı söyler (`got enum Sekil`). Adı bilinemeyen elemana tanı verilmez.
+
 ### Düzeltildi — Android kiti NDK 27/28/29'da linklenmiyordu
 
 - v3.48.1 ve v3.49.0'ın Android kiti (`tulpar update --android`) CI koşucusunun en yeni NDK'sıyla

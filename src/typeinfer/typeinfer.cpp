@@ -4,6 +4,7 @@
 #include "typeinfer.hpp"
 #include "../common/import_resolve.hpp"
 #include "thread_lint.hpp"
+#include <algorithm>
 #include <cstring>
 #include "../common/localization.hpp"
 #include "../embedded_libs.h"
@@ -105,21 +106,142 @@ static void report_future_misuse(TypeInferContext *ctx, const char *where, int l
 //   * `Renk q = 42;`           duz int (literal, int degisken, int donen cagri)
 //   * `match r { Renk.A => .., Renk.B => .. }`  eksik uye, `_` yok (uyari)
 // enum -> int SERBEST (C'deki gibi genisletme): `int n = r + 5;` gecerli.
+//
+// DIZILER: `Renk[]`in kodgen tipi int[]; eleman enum'u ETIKETLE tasinir. Etiket
+// (enum_symbols, fn_return_enum ve enum_name_of'un sonucu) sunlardan biri:
+//   "Renk"    enum degeri                "Renk[]"  elemanlari Renk olan dizi
+//   "?"       int, ama enum'u BILINMIYOR "?[]"     dizinin eleman enum'u bilinmiyor
+//   ""        enum degil: duz int / int[] (ya da baska bir tip)
+// "?" ile "" ayrimi sart: duz int enum'a yazilamaz, bilinmeyene TANI VERILMEZ.
+static const char *const kEnumBelirsiz = "?";
+
+static bool is_enum_array_tag(const std::string &tag) {
+  return tag.size() > 2 && tag.compare(tag.size() - 2, 2, "[]") == 0;
+}
+
+// Bildirilen tip + ayristiricinin enum adi -> etiket.
+static std::string enum_tag(DataType type, const std::optional<std::string> &name) {
+  if (!name) return "";
+  return type == TYPE_ARRAY_INT ? *name + "[]" : *name;
+}
+
+static std::string unknown_enum_tag(DataType type) {
+  return type == TYPE_INT         ? kEnumBelirsiz
+         : type == TYPE_ARRAY_INT ? std::string(kEnumBelirsiz) + "[]"
+                                  : "";
+}
+
+// Tani basmadan / saymadan tip cikarimi (ana gezinti ayni ifadeyi denetler).
+static DataType infer_silent(TypeInferContext *ctx, const ASTNode *expr) {
+  const bool saved = ctx->silent;
+  ctx->silent = true;
+  const DataType t = infer_expr(ctx, expr);
+  ctx->silent = saved;
+  return t;
+}
+
+static std::string enum_name_of(TypeInferContext *ctx, const ASTNode *expr);
+
+// Ayni yuvaya giden degerlerin (dizi elemanlari, ternary kollari, ayni T'ye
+// baglanan argumanlar) ortak etiketi. Uyusmazlikta: iki farkli enum ya da
+// enum + duz int -> duz int; tipi dinamik (json...) bir deger varsa bilinmiyor.
+static std::string common_enum_tag(TypeInferContext *ctx,
+                                   const std::vector<const ASTNode *> &exprs) {
+  std::vector<std::string> tags;
+  tags.reserve(exprs.size());
+  for (const auto *e : exprs) tags.push_back(enum_name_of(ctx, e));
+  if (tags.empty()) return "";
+  if (std::all_of(tags.begin(), tags.end(),
+                  [&](const std::string &t) { return t == tags[0]; }))
+    return tags[0];
+  const bool arrays = std::any_of(tags.begin(), tags.end(), is_enum_array_tag);
+  const std::string unknown = unknown_enum_tag(arrays ? TYPE_ARRAY_INT : TYPE_INT);
+  for (size_t i = 0; i < exprs.size(); i++) {
+    if (tags[i] == unknown) return unknown;
+    if (tags[i].empty() &&
+        infer_silent(ctx, exprs[i]) != (arrays ? TYPE_ARRAY_INT : TYPE_INT))
+      return unknown;
+  }
+  return "";
+}
+
+static const StructTypeInfo *tuple_field_of(TypeInferContext *ctx, const ASTNode *expr,
+                                            size_t *field_index);
+static bool receiver_is_type_name(TypeInferContext *ctx, const FunctionCall *call);
+static bool struct_method_exists(TypeInferContext *ctx, const std::string &name);
+static std::string resolve_call_name(TypeInferContext *ctx, const FunctionCall *call,
+                                     DataType receiver_type, bool *is_method);
+
+static std::string enum_name_of_call(TypeInferContext *ctx, const FunctionCall *call) {
+  if (call->callee) return "";
+  bool is_method = false;
+  // Alicinin tipi yalniz ayni adda bir struct yontemi varken secimi etkiler.
+  // Kosulsuz cikarmak `r.f().f().f()` zincirinde USTEL olurdu (infer_expr her
+  // halkada enum_name_of'u, o da alicinin infer_expr'ini cagirir).
+  const DataType receiver_type = call->receiver && !receiver_is_type_name(ctx, call) &&
+                                         struct_method_exists(ctx, call->name)
+                                     ? infer_silent(ctx, call->receiver.get())
+                                     : TYPE_UNKNOWN;
+  const std::string name = resolve_call_name(ctx, call, receiver_type, &is_method);
+  auto it = ctx->fn_return_enum.find(name);
+  if (it != ctx->fn_return_enum.end()) return it->second;
+  // Jenerik donus (`T` / `T[]`): enum, T'yi baglayan argumanlardan gelir.
+  auto git = ctx->fn_generic.find(name);
+  if (git == ctx->fn_generic.end() || git->second.ret.empty()) return "";
+  const TypeInferContext::GenericSig &sig = git->second;
+  const bool ret_array = is_enum_array_tag(sig.ret);
+  const std::string tp = ret_array ? sig.ret.substr(0, sig.ret.size() - 2) : sig.ret;
+  std::vector<const ASTNode *> args;
+  if (is_method) args.push_back(call->receiver.get());
+  for (const auto &a : call->arguments) args.push_back(a.get());
+  std::vector<const ASTNode *> scalars, arrays;   // `T x` ve `T[] xs` argumanlari
+  for (size_t i = 0; i < args.size() && i < sig.params.size(); i++) {
+    if (sig.params[i] == tp) scalars.push_back(args[i]);
+    else if (sig.params[i] == tp + "[]") arrays.push_back(args[i]);
+  }
+  const std::string unknown = unknown_enum_tag(ret_array ? TYPE_ARRAY_INT : TYPE_INT);
+  if (scalars.empty() && arrays.empty()) return unknown;
+  const std::string s = common_enum_tag(ctx, scalars);
+  std::string a = common_enum_tag(ctx, arrays);
+  if (is_enum_array_tag(a)) a.resize(a.size() - 2);
+  if (!scalars.empty() && !arrays.empty() && s != a) return unknown;
+  const std::string elem = scalars.empty() ? a : s;
+  if (elem.empty() || is_enum_array_tag(elem)) return elem.empty() ? "" : unknown;
+  return ret_array ? elem + "[]" : elem;
+}
+
 static std::string enum_name_of(TypeInferContext *ctx, const ASTNode *expr) {
   if (const auto *lit = as_node<IntLiteral>(expr)) return lit->enum_name;
   if (const auto *id = as_node<Identifier>(expr)) {
     auto it = ctx->enum_symbols.find(id->name);
     return it == ctx->enum_symbols.end() ? "" : it->second;
   }
-  if (const auto *call = as_node<FunctionCall>(expr)) {
-    if (call->callee || call->receiver) return "";
-    auto it = ctx->fn_return_enum.find(call->name);
-    return it == ctx->fn_return_enum.end() ? "" : it->second;
+  if (const auto *call = as_node<FunctionCall>(expr)) return enum_name_of_call(ctx, call);
+  if (const auto *t = as_node<TernaryOp>(expr))
+    return common_enum_tag(ctx, {t->then_branch.get(), t->else_branch.get()});
+  if (const auto *arr = as_node<ArrayLiteral>(expr)) {
+    if (arr->elements.empty()) return unknown_enum_tag(TYPE_ARRAY_INT);
+    std::vector<const ASTNode *> elems;
+    elems.reserve(arr->elements.size());
+    for (const auto &e : arr->elements) elems.push_back(e.get());
+    const std::string tag = common_enum_tag(ctx, elems);
+    return tag.empty() || is_enum_array_tag(tag) ? "" : tag + "[]";   // `[[..]]` izlenmiyor
   }
-  if (const auto *t = as_node<TernaryOp>(expr)) {
-    const std::string a = enum_name_of(ctx, t->then_branch.get());
-    const std::string b = enum_name_of(ctx, t->else_branch.get());
-    return a == b ? a : "";
+  if (const auto *acc = as_node<ArrayAccess>(expr)) {
+    // `t._0`: sentezlenen `__tup_*` struct'i enum adini tutmuyor.
+    size_t fi = 0;
+    if (const StructTypeInfo *st = tuple_field_of(ctx, expr, &fi))
+      return unknown_enum_tag(st->field_types[fi]);
+    const std::string tag = enum_name_of(ctx, acc->object.get());
+    return is_enum_array_tag(tag) ? tag.substr(0, tag.size() - 2) : "";
+  }
+  if (const auto *un = as_node<UnaryOp>(expr)) {
+    if (un->op != TOKEN_AWAIT) return "";
+    // `var p = f(); await p`: future degiskeni enum adini tutmuyor.
+    DataType inner = TYPE_UNKNOWN;
+    if (as_node<Identifier>(un->operand.get()) && is_future_expr(ctx, un->operand.get(), &inner))
+      return unknown_enum_tag(inner);
+    return enum_name_of(ctx, un->operand.get());
   }
   // `e + 1` / `e - 1` (enum ± duz int) ayni enum'un bir degeridir — C'deki
   // gibi; korpusta `func sonraki(Ekran e): Ekran { return e + 1; }` bu
@@ -128,8 +250,11 @@ static std::string enum_name_of(TypeInferContext *ctx, const ASTNode *expr) {
     if (bin->op == TOKEN_PLUS || bin->op == TOKEN_MINUS) {
       const std::string l = enum_name_of(ctx, bin->left.get());
       const std::string r = enum_name_of(ctx, bin->right.get());
+      if (is_enum_array_tag(l) || is_enum_array_tag(r))
+        return l == r ? l : unknown_enum_tag(TYPE_ARRAY_INT);
       if (!l.empty() && r.empty()) return l;
       if (l.empty() && !r.empty() && bin->op == TOKEN_PLUS) return r;
+      if (l == kEnumBelirsiz || (r == kEnumBelirsiz && !l.empty())) return kEnumBelirsiz;
     }
     return "";
   }
@@ -202,9 +327,64 @@ static const StructTypeInfo *tuple_field_of(TypeInferContext *ctx, const ASTNode
   return &st->second;
 }
 
+// `Rect.area(r)` (K003): alici bir struct TIPININ adi — deger degil;
+// gezilmez (tanimsiz degisken sanilmasin), yontem acik bicimde.
+static bool receiver_is_type_name(TypeInferContext *ctx, const FunctionCall *call) {
+  const auto *recv_id = as_node<Identifier>(call->receiver.get());
+  return recv_id && !ctx->symbols.count(recv_id->name) &&
+         ctx->struct_types.count(recv_id->name) &&
+         ctx->functions.count(recv_id->name + "." + call->name);
+}
+
+// Herhangi bir struct'in `name` adli yontemi var mi (`Rect.area`).
+static bool struct_method_exists(TypeInferContext *ctx, const std::string &name) {
+  const std::string suffix = "." + name;
+  return std::any_of(ctx->user_functions.begin(), ctx->user_functions.end(),
+                     [&](const std::string &uf) {
+                       return uf.size() > suffix.size() &&
+                              uf.compare(uf.size() - suffix.size(), suffix.size(), suffix) == 0;
+                     });
+}
+
+// Cagrinin gercekte gittigi fonksiyonun adi (kodgendeki
+// `resolve_qualified_call`in ikizi). Bos: hangi yontem oldugu belirsiz.
+// `*is_method`: alici ilk konumsal argumandir.
+static std::string resolve_call_name(TypeInferContext *ctx, const FunctionCall *call,
+                                     DataType receiver_type, bool *is_method) {
+  *is_method = false;
+  if (!call->receiver) return call->name;
+  const auto *recv_id = as_node<Identifier>(call->receiver.get());
+  if (receiver_is_type_name(ctx, call)) return recv_id->name + "." + call->name;
+  if (recv_id) {
+    const std::string mangled = recv_id->name + "__" + call->name;
+    if (ctx->functions.count(mangled)) return mangled;
+  }
+  *is_method = true;
+  // YONTEM (K003): kodgen `r.area()`yi alicinin statik struct tipine
+  // gore `Rect.area`ya cozer. Alicinin struct adi biliniyorsa ayni
+  // secim burada; bilinmiyor ama bu adda bir yontem VARSA serbest
+  // fonksiyonun imzasiyla denetleme — yanlis pozitif olurdu.
+  std::string rs;
+  if (recv_id) {
+    auto sit = ctx->symbols.find(recv_id->name);
+    if (sit != ctx->symbols.end() && sit->second.type == TYPE_CUSTOM &&
+        sit->second.custom_type_name)
+      rs = *sit->second.custom_type_name;
+  }
+  if (!rs.empty() && ctx->functions.count(rs + "." + call->name)) return rs + "." + call->name;
+  if ((receiver_type == TYPE_CUSTOM || receiver_type == TYPE_UNKNOWN ||
+       receiver_type == TYPE_UNSPECIFIED) &&
+      struct_method_exists(ctx, call->name))
+    return "";   // hangi yontem oldugu belirsiz: denetleme
+  return call->name;
+}
+
 // true: `want` enum'lu bir yuvaya (tip `got`, enum adi `got_enum`) yazilamaz.
 static bool enum_mismatch(const std::string &want, DataType got, const std::string &got_enum) {
-  if (want.empty()) return false;
+  if (want.empty() || want == kEnumBelirsiz || got_enum == kEnumBelirsiz) return false;
+  // Dizinin kendisi (`Renk[]` yuvasi / degeri) burada denetlenmiyor: tip
+  // uyusmazligini genel denetim soyler.
+  if (is_enum_array_tag(want) || is_enum_array_tag(got_enum)) return false;
   if (!got_enum.empty()) return got_enum != want;
   return got == TYPE_INT;
 }
@@ -213,11 +393,12 @@ static std::string enum_label(DataType t, const std::string &e);
 
 static void register_fn_enum(TypeInferContext *ctx, const std::string &name,
                              const FunctionDecl *func) {
-  if (func->return_enum_type) ctx->fn_return_enum[name] = *func->return_enum_type;
+  if (func->return_enum_type)
+    ctx->fn_return_enum[name] = enum_tag(func->return_type, func->return_enum_type);
   std::vector<std::string> ps;
   bool any = false;
   for (const auto &p : func->parameters) {
-    ps.push_back(p.enum_type ? *p.enum_type : "");
+    ps.push_back(enum_tag(p.type, p.enum_type));
     any = any || p.enum_type.has_value();
   }
   if (any) ctx->fn_param_enum[name] = std::move(ps);
@@ -557,11 +738,13 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
 
   if (const auto *lam = as_node<LambdaExpr>(expr)) {
     auto old_symbols = ctx->symbols;
+    auto old_enums = ctx->enum_symbols;
     auto old_ret = ctx->current_return_type;
     ctx->current_return_type = TYPE_UNKNOWN;
     for (const auto &param : lam->parameters) {
       TypeSymbol sym = { param.type, param.custom_type, true, false };
       ctx->symbols[param.name] = sym;
+      set_symbol_enum(ctx, param.name, enum_tag(param.type, param.enum_type));
     }
     if (lam->body) {
       if (as_node<Block>(lam->body.get())) {
@@ -571,6 +754,7 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
       }
     }
     ctx->symbols = old_symbols;
+    ctx->enum_symbols = old_enums;
     ctx->current_return_type = old_ret;
     return TYPE_UNKNOWN;
   }
@@ -603,7 +787,7 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
           if (!missing.empty()) missing += ", ";
           missing += m.first;
         }
-        if (!missing.empty()) {
+        if (!missing.empty() && !ctx->silent) {
           const char *src = ctx->source_path.empty() ? "<kaynak>" : ctx->source_path.c_str();
           fprintf(stderr,
                   tulpar::i18n::tr_en(
@@ -891,50 +1075,12 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
     // against the function shape the AOT/VM will actually emit.
     std::string effective_name = call->name;
     if (call->receiver) {
-      const auto *recv_id = as_node<Identifier>(call->receiver.get());
-      // `Rect.area(r)` (K003): alici bir struct TIPININ adi — deger degil;
-      // gezilmez (tanimsiz degisken sanilmasin), yontem acik bicimde.
-      const bool type_receiver = recv_id && !ctx->symbols.count(recv_id->name) &&
-                                 ctx->struct_types.count(recv_id->name) &&
-                                 ctx->functions.count(recv_id->name + "." + call->name);
-      DataType receiver_type =
-          type_receiver ? TYPE_UNKNOWN : infer_expr(ctx, call->receiver.get());
-      bool resolved_as_alias = false;
-      if (type_receiver) {
-        effective_name = recv_id->name + "." + call->name;
-        resolved_as_alias = true;
-      } else if (recv_id) {
-        std::string mangled = recv_id->name + "__" + call->name;
-        if (ctx->functions.count(mangled)) {
-          effective_name = mangled;
-          resolved_as_alias = true;
-        }
-      }
-      if (!resolved_as_alias) {
-        // YONTEM (K003): kodgen `r.area()`yi alicinin statik struct tipine
-        // gore `Rect.area`ya cozer. Alicinin struct adi biliniyorsa ayni
-        // secim burada; bilinmiyor ama bu adda bir yontem VARSA serbest
-        // fonksiyonun imzasiyla denetleme — yanlis pozitif olurdu.
-        std::string rs;
-        if (recv_id) {
-          auto sit = ctx->symbols.find(recv_id->name);
-          if (sit != ctx->symbols.end() && sit->second.type == TYPE_CUSTOM &&
-              sit->second.custom_type_name)
-            rs = *sit->second.custom_type_name;
-        }
-        if (!rs.empty() && ctx->functions.count(rs + "." + call->name)) {
-          effective_name = rs + "." + call->name;
-        } else if (receiver_type == TYPE_CUSTOM || receiver_type == TYPE_UNKNOWN ||
-                   receiver_type == TYPE_UNSPECIFIED) {
-          const std::string suffix = "." + call->name;
-          for (const auto &uf : ctx->user_functions) {
-            if (uf.size() > suffix.size() &&
-                uf.compare(uf.size() - suffix.size(), suffix.size(), suffix) == 0) {
-              effective_name.clear();   // hangi yontem oldugu belirsiz: denetleme
-              break;
-            }
-          }
-        }
+      const DataType receiver_type = receiver_is_type_name(ctx, call)
+                                         ? TYPE_UNKNOWN
+                                         : infer_expr(ctx, call->receiver.get());
+      bool is_method = false;
+      effective_name = resolve_call_name(ctx, call, receiver_type, &is_method);
+      if (is_method) {
         // Method path: receiver counts as first positional arg.
         arg_types.insert(arg_types.begin(), receiver_type);
         arg_nodes.insert(arg_nodes.begin(), call->receiver.get());
@@ -1294,6 +1440,7 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
       DataType inner = TYPE_UNKNOWN;
       if (decl->initializer && is_future_expr(ctx, decl->initializer.get(), &inner)) {
         infer_expr(ctx, decl->initializer.get());   // argumanlar yine denetlensin
+        set_symbol_enum(ctx, decl->name, "");
         if (concrete_slot(declared_type)) {
           const std::string w = std::string(tulpar::i18n::tr_en("'", "declaration of '")) +
                                 decl->name + tulpar::i18n::tr_en("' bildirimi", "'");
@@ -1408,9 +1555,9 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
       }
     }
     typeinfer_add_symbol(ctx, decl->name.c_str(), declared_type);
-    // Sembolun enum'u: acik `Renk r` ya da `var r = Renk.A` (baslaticidan).
+    // Sembolun enum etiketi: acik `Renk r` / `Renk[] rs` ya da baslaticidan (`var`).
     set_symbol_enum(ctx, decl->name,
-                    decl->enum_type ? *decl->enum_type
+                    decl->enum_type ? enum_tag(declared_type, decl->enum_type)
                     : (decl->data_type == TYPE_UNKNOWN || decl->data_type == TYPE_VOID) &&
                               decl->initializer
                         ? enum_name_of(ctx, decl->initializer.get())
@@ -1749,14 +1896,14 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
     ctx->current_return_type = func->return_type;
     ctx->current_function_name = func->name;
     ctx->current_is_async = func->is_async;
-    ctx->current_return_enum = func->return_enum_type ? *func->return_enum_type : "";
+    ctx->current_return_enum = enum_tag(func->return_type, func->return_enum_type);
 
     ScopeGuard scope(ctx);   // parametreler; govdenin kendi blogu ayrica acar
     for (const auto &param : func->parameters) {
       declare_in_scope(ctx, param.name);
       typeinfer_add_symbol(ctx, param.name.c_str(), param.type);
       ctx->future_symbols.erase(param.name);
-      set_symbol_enum(ctx, param.name, param.enum_type ? *param.enum_type : "");
+      set_symbol_enum(ctx, param.name, enum_tag(param.type, param.enum_type));
       if (param.type == TYPE_CUSTOM && param.custom_type)
         set_symbol_custom(ctx, param.name, *param.custom_type);
     }
@@ -3211,7 +3358,7 @@ void typeinfer_program(TypeInferContext *ctx, const ASTNode *program) {
       if (gvar->data_type != TYPE_UNKNOWN && gvar->data_type != TYPE_VOID &&
           gvar->data_type != TYPE_UNSPECIFIED) {
         typeinfer_add_symbol(ctx, gvar->name.c_str(), gvar->data_type);
-        if (gvar->enum_type) set_symbol_enum(ctx, gvar->name, *gvar->enum_type);  // K027
+        set_symbol_enum(ctx, gvar->name, enum_tag(gvar->data_type, gvar->enum_type));  // K027
       }
       // Baslatma tarafi: hangi satirda bildirilmis? (tipi cikarilamayan
       // `var` global'leri de buraya girer — cozumlerini yapamasak da
@@ -3277,7 +3424,10 @@ void typeinfer_program(TypeInferContext *ctx, const ASTNode *program) {
       ctx->error_count = saved_errors;
       ctx->symbols = saved_symbols;
       if (found.empty()) break;
-      for (const auto &f : found) typeinfer_add_symbol(ctx, f.first->name.c_str(), f.second);
+      for (const auto &f : found) {
+        typeinfer_add_symbol(ctx, f.first->name.c_str(), f.second);
+        set_symbol_enum(ctx, f.first->name, enum_name_of(ctx, f.first->initializer.get()));
+      }
       std::vector<const VariableDecl *> rest;
       for (const auto *gv : var_globals)
         if (!ctx->symbols.count(gv->name)) rest.push_back(gv);
