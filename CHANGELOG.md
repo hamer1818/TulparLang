@@ -20,6 +20,14 @@ tag still works;
   derlenmiyordu. Aynı sızıntı, kapsamdan sonraki gerçek tip hatalarını da gizleyebiliyordu; onlar artık raporlanır.
   Üretilen kod değişmedi.
 
+### Düzeltildi — `catch` değişkeni çevreleyen kapsama sızıyordu
+
+- `catch (e)` değişkeni try/catch bittikten sonra da (ve `finally` içinde) dıştaki aynı adlı yerel, parametre ya da
+  global'i gölgeliyordu; `try` hiç fırlatmadığında okunan değer çöptü. Artık yalnız `catch` bloğunda görünür.
+- **Dikkat:** `catch` değişkenini blok dışında kullanan program (`catch (e) { } print(e);`) artık derlenmez: `e`
+  tanımsız değişken. Değeri dışarıda isteyen, dışarıda bildirilmiş bir değişkene atamalı.
+- Kapı: `tests/catch_kapsam.test.tpr`, `tests/silent_failure_probe.py`, SPEC §4.2.
+
 ### Düzeltildi — Türkçe karakterli ya da boşluklu kullanıcı adı
 
 - **Windows:** `C:\Users\Çağrı` altında `tulpar` derleyemiyordu (`extension not found`, `Cannot convert character
