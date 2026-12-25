@@ -22,6 +22,14 @@ tag still works;
   (`var a = [5, 6]; for (a in [7, 8]) { push(fs, () => a); }` sonrası `len(a)` 0). Düzeldi.
 - Kapı: `tests/forin_ayni_ad.test.tpr`; kural `docs/SPEC.md` §4.1'de.
 
+### Düzeltildi — `catch` değişkeni çevreleyen kapsama sızıyordu
+
+- `catch (e)` değişkeni try/catch bittikten sonra da (ve `finally` içinde) dıştaki aynı adlı yerel, parametre ya da
+  global'i gölgeliyordu; `try` hiç fırlatmadığında okunan değer çöptü. Artık yalnız `catch` bloğunda görünür.
+- **Dikkat:** `catch` değişkenini blok dışında kullanan program (`catch (e) { } print(e);`) artık derlenmez: `e`
+  tanımsız değişken. Değeri dışarıda isteyen, dışarıda bildirilmiş bir değişkene atamalı.
+- Kapı: `tests/catch_kapsam.test.tpr`, `tests/silent_failure_probe.py`, SPEC §4.2.
+
 ### Düzeltildi — Türkçe karakterli ya da boşluklu kullanıcı adı
 
 - **Windows:** `C:\Users\Çağrı` altında `tulpar` derleyemiyordu (`extension not found`, `Cannot convert character

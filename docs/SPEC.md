@@ -257,6 +257,26 @@ try {
 // son
 ```
 
+Yakalama değişkeni yalnız `catch` bloğunda görünür: dıştaki aynı adlı değişkeni gölgeler, ona
+dokunmaz. `finally` ve sonrası dıştakini görür.
+
+```tpr
+str e = "dis";
+try {
+    throw "ic";
+} catch (e) {
+    print(e);
+    e = "degisti";
+} finally {
+    print(e);
+}
+print(e);
+// cikti:
+// ic
+// dis
+// dis
+```
+
 ### 4.3 `match`
 
 Desenler: sabit, `_`, dizi (`[a, b]`, `[ilk, ..kalan]`), nesne (`{x, y}`, `{tamam: true,
