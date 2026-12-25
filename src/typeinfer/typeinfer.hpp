@@ -47,6 +47,9 @@ struct ShadowedSymbol {
   std::optional<TypeSymbol> symbol;
   std::optional<DataType> future;
   std::optional<std::string> enum_name;
+  // Yeni sembol yazildi mi? Bildirimin baslaticisi cikarilirken HAYIR:
+  // `{ int x = x + 1; }`da sagdaki `x` hala distakidir.
+  bool bound = false;
 };
 
 // Type checker context

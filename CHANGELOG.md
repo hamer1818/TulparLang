@@ -13,6 +13,13 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — iç kapsamdaki yerel "henüz başlatılmadı" uyarısı almıyor
+
+- Üst düzeyde `for (int i = 0; ...) { print(i); }` ardından `int i = 5;` doğru programdı ama "'i' HENUZ BASLATILMADI"
+  uyarısı alıyor, `--strict` ile derlenmiyordu; `if`/`while` gövdesindeki yereller de öyle. Denetim yalnız ada bakıyordu.
+  Bildiriminden önce okunan global (blok kapandıktan sonra ya da `{ int x = x + 1; }` içinde de) hâlâ raporlanır.
+  Üretilen kod değişmedi.
+
 ### Düzeltildi — tip denetleyicisi blok kapsamını izliyor
 
 - İçteki bildirim (`if (s > 0) { int gz = 1; }`, `for (int gz = 0; ...)`, fonksiyon parametresi) kapsam bitince dıştaki
