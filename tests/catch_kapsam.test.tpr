@@ -1,0 +1,214 @@
+import "test";
+
+// CATCH DEGISKENI KAPSAMI (Tuzaklar 7ag).
+//
+// Hata (2026-12-25): `catch (e)` degiskeni cevreleyen kapsama ekleniyordu.
+// try/catch bittikten sonra da (ve `finally` icinde) distaki ayni adli
+// degiskeni golgeliyor; ayni kapsamdaki yerelin yuvasini ise eziyordu:
+//
+//   str e = "dis";
+//   try { throw "ic"; } catch (e) { }
+//   print(e);            // "ic" basiyordu
+//
+// try HIC firlatmadiginda okunan yuva yazilmamisti bile (yigin copu) —
+// `firlatma_yok` onu olcuyor. Fonksiyonlar `str`/`int` dondurup disarida
+// karsilastiriliyor: hatali derleyicide yanlis deger, cokme degil, gorunsun.
+
+struct Nokta { int x; int y; }
+
+json gj = "metin";
+int gi = 7;
+float gf = 1.5;
+int[] ga = [10, 20, 30];
+Nokta gp = { "x": 3, "y": 4 };
+
+// ----- Global golgeleme ----------------------------------------------------
+
+func global_json(): str {
+    str s = "";
+    try { throw "hata"; } catch (gj) { s = s + gj; }
+    var r = gj;
+    return s + ":" + r;
+}
+func global_int(): int { try { throw "h"; } catch (gi) { } return gi + 1; }
+func global_float(): float { try { throw "h"; } catch (gf) { } return gf + 1.0; }
+func global_dizi(): int { try { throw "h"; } catch (ga) { } return ga[1] + length(ga); }
+func global_struct(): int { try { throw "h"; } catch (gp) { } return gp.x * 10 + gp.y; }
+// catch icinde degiskene yazmak global'e DOKUNMAZ.
+func global_yazma(): str {
+    try { throw "h"; } catch (gj) { gj = "ezildi"; }
+    return "" + gj;
+}
+
+func tc_global() {
+    assert_eq_str(global_json(), "hata:metin");
+    assert_eq_int(global_int(), 8);
+    assert_eq_float(global_float(), 2.5);
+    assert_eq_int(global_dizi(), 23);
+    assert_eq_int(global_struct(), 34);
+    assert_eq_str(global_yazma(), "metin");
+}
+
+// ----- Dis yerel / parametre ----------------------------------------------
+
+func yerel_str(): str {
+    str e = "dis";
+    str s = "";
+    try { throw "ic"; } catch (e) { s = s + e; e = "yazildi"; s = s + "," + e; }
+    return s + "," + e;
+}
+func yerel_int(): int { int e = 5; try { throw "h"; } catch (e) { } return e + 1; }
+func yerel_float(): float { float e = 5.5; try { throw "h"; } catch (e) { } return e + 1.0; }
+func yerel_dizi(): int { int[] e = [5, 6]; try { throw "h"; } catch (e) { } return e[0] * 10 + e[1]; }
+func yerel_struct(): int { Nokta e = { "x": 5, "y": 6 }; try { throw "h"; } catch (e) { } return e.x * 10 + e.y; }
+func param_int(int e): int { try { throw "h"; } catch (e) { } return e * 2; }
+func param_str(str e): str { try { throw "h"; } catch (e) { } return e; }
+
+func tc_yerel() {
+    assert_eq_str(yerel_str(), "ic,yazildi,dis");
+    assert_eq_int(yerel_int(), 6);
+    assert_eq_float(yerel_float(), 6.5);
+    assert_eq_int(yerel_dizi(), 56);
+    assert_eq_int(yerel_struct(), 56);
+    assert_eq_int(param_int(21), 42);
+    assert_eq_str(param_str("p"), "p");
+}
+
+// Dongu degiskenini golgeleyen catch dongunun ilerleyisini bozmamali.
+func dongu_for(): int {
+    int t = 0;
+    for (int i = 0; i < 4; i++) { try { throw "h"; } catch (i) { } t = t * 10 + i; }
+    return t;
+}
+func dongu_forin(): str {
+    str s = "";
+    for (x in [1, 2, 3]) { try { throw "h"; } catch (x) { } s = s + x; }
+    return s;
+}
+func tc_dongu() {
+    assert_eq_int(dongu_for(), 123);
+    assert_eq_str(dongu_forin(), "123");
+}
+
+// ----- finally dis kapsamda ------------------------------------------------
+
+func finally_firlatti(): str {
+    str e = "dis";
+    str s = "";
+    try { throw "ic"; } catch (e) { s = s + e; } finally { s = s + ":" + e; }
+    return s + ":" + e;
+}
+func firlatma_yok(): str {
+    str e = "dis";
+    str s = "";
+    try { s = "ok"; } catch (e) { s = "catch"; } finally { s = s + ":" + e; }
+    return s + ":" + e;
+}
+func tc_finally() {
+    assert_eq_str(finally_firlatti(), "ic:dis:dis");
+    assert_eq_str(firlatma_yok(), "ok:dis:dis");
+}
+
+// ----- Ic ice --------------------------------------------------------------
+
+func ic_ice_catchte(): str {
+    str e = "dis";
+    str s = "";
+    try { throw "a"; } catch (e) {
+        s = s + e;
+        try { throw "b"; } catch (e) { s = s + e; } finally { s = s + e; }
+        s = s + e;
+    }
+    return s + e;
+}
+func ic_ice_tryda(): str {
+    str e = "dis";
+    str s = "";
+    try {
+        try { throw "a"; } catch (e) { s = s + e; }
+        s = s + e;
+        throw "b";
+    } catch (e) { s = s + e; }
+    return s + e;
+}
+// Govdedeki bildirim catch degiskenini golgeler, ikisi de disari sizmaz.
+func govde_bildirimi(): str {
+    str e = "dis";
+    str s = "";
+    try { throw "a"; } catch (e) { s = s + e; if (true) { str e = "g"; s = s + e; } s = s + e; }
+    return s + e;
+}
+func tc_ic_ice() {
+    assert_eq_str(ic_ice_catchte(), "abaadis");
+    assert_eq_str(ic_ice_tryda(), "adisbdis");
+    assert_eq_str(govde_bildirimi(), "agadis");
+}
+
+// ----- Erken cikis: return / break / continue / throw ----------------------
+// Kapsam bu yollarda da kapanmali; sonraki deyimler dis `e`yi gormeli.
+
+func catch_return(bool at): str {
+    str e = "dis";
+    try { if (at) { throw "ic"; } } catch (e) { return e; }
+    return e;
+}
+func catch_break(): str {
+    str e = "dis";
+    str s = "";
+    for (int i = 0; i < 3; i++) { try { throw "ic"; } catch (e) { s = s + e; break; } }
+    return s + ":" + e;
+}
+func catch_continue(): str {
+    str e = "dis";
+    str s = "";
+    for (int i = 0; i < 3; i++) {
+        try { if (i != 1) { throw "ic"; } } catch (e) { s = s + e; continue; }
+        s = s + e;
+    }
+    return s + ":" + e;
+}
+func catch_throw(): str {
+    str e = "dis";
+    try {
+        try { throw "ic"; } catch (e) { throw e + "+"; }
+    } catch (z) { return z + ":" + e; }
+    return "ulasilmaz";
+}
+func catch_throw_finally(): str {
+    str e = "dis";
+    str s = "";
+    try { throw "ic"; } catch (e) { if (length(s) > 0) { throw e; } s = e; } finally { s = s + ":" + e; }
+    return s;
+}
+func tc_erken_cikis() {
+    assert_eq_str(catch_return(true), "ic");
+    assert_eq_str(catch_return(false), "dis");
+    assert_eq_str(catch_break(), "ic:dis");
+    assert_eq_str(catch_continue(), "icdisic:dis");
+    assert_eq_str(catch_throw(), "ic+:dis");
+    assert_eq_str(catch_throw_finally(), "ic:dis");
+}
+
+// ----- Ust duzey: main'in yereli / global'i --------------------------------
+
+int ust_i = 11;
+str ust_s = "ust";
+Nokta ust_p = { "x": 8, "y": 9 };
+str ust_iz = "";
+try { throw "h"; } catch (ust_i) { ust_iz = ust_iz + ust_i; } finally { ust_iz = ust_iz + ust_i; }
+try { throw "h"; } catch (ust_s) { ust_s = "ezildi"; }
+try { throw "h"; } catch (ust_p) { }
+str ust_sonuc = ust_iz + ":" + (ust_i + 1) + ":" + ust_s + ":" + (ust_p.x + ust_p.y);
+
+func tc_ust_duzey() {
+    assert_eq_str(ust_sonuc, "h11:12:ust:17");
+}
+
+test("global golgeleme", "tc_global");
+test("dis yerel ve parametre", "tc_yerel");
+test("dongu degiskeni", "tc_dongu");
+test("finally dis kapsamda", "tc_finally");
+test("ic ice try", "tc_ic_ice");
+test("return/break/continue/throw", "tc_erken_cikis");
+test("ust duzey", "tc_ust_duzey");
+test_summary();

@@ -17414,6 +17414,11 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     // Catch block
     LLVMPositionBuilderAtEnd(backend->builder, catchB);
     if (node->catch_var && node->catch_block) {
+      // Yakalama degiskeni + govde KENDI kapsaminda (Tuzaklar 7ag). Kapsam
+      // acilmadan add_local, adi cevreleyen kapsama yaziyordu: try/catch
+      // bittikten sonra da (ve `finally` icinde) distaki ayni adli degiskeni
+      // golgeliyor, ayni kapsamdaki yerelin yuvasini ise eziyordu.
+      enter_scope(backend);
       // Get exception: VMValue e = aot_get_exception()
       LLVMValueRef exc = llvm_call_vmvalue_func(
           backend, backend->func_aot_get_exception, nullptr, 0, "exception");
@@ -17427,6 +17432,9 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
                                               node->line);
 
       codegen_statement(backend, node->catch_block);
+      // Govde return/break/throw ile bitse de calisir: kapsam derleme
+      // zamani durumu, uretilen bloktan bagimsiz. `finally` dis kapsamda.
+      exit_scope(backend);
     }
     if (!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(backend->builder)))
       LLVMBuildBr(backend->builder, finallyB ? finallyB : endB);
