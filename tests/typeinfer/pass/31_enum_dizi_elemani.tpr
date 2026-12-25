@@ -1,0 +1,101 @@
+// 39_enum_dizi_elemani'nin pozitif ikizi (K027): `Renk[]`in elemani Renk'tir.
+//
+// Ayristirici `Renk[]`i `int[]`e katliyor ve eleman enum'unun adini
+// tasimiyordu: asagidaki her okuma "expected enum Renk, got int" aliyordu.
+enum Renk { A, B, C }
+enum Sekil { KARE, DAIRE }
+
+// Bildirimden ONCE kullanim: acik tipli ve `var` global (P23 / K053).
+func erken(): Renk { Renk r = palet[1]; return r; }
+func erken_var(): Renk { Renk r = vpalet[0]; return r; }
+
+Renk[] palet = [Renk.A, Renk.B];
+var vpalet = [Renk.C];
+
+// Parametre, donus, dolayli dizi.
+func ilk(Renk[] ps): Renk { Renk t = ps[0]; return ps[0]; }
+func uret(): Renk[] { return [Renk.B, Renk.C]; }
+func boya(Renk r): int { return r; }
+func yerel() {
+    Renk[] rs = [Renk.A, Renk.B];
+    Renk t = rs[1];
+    t = rs[0];
+    var ys = [Renk.A];
+    Renk z = ys[0];
+    var e = ys[0];
+    Renk e2 = e;
+    print(t + z + e2 + boya(rs[1]) + boya(uret()[0]));
+}
+yerel();
+print(ilk(palet) + erken() + erken_var());
+print(boya([Renk.A, Renk.C][1]));
+
+// Dizi degiskeninin kopyasi, sabit boy, bos baslatilan dizi, ternary.
+var kopya = palet;
+Renk k = kopya[1];
+Renk[2] sabit = [Renk.A, Renk.C];
+Renk s = sabit[1];
+Renk[] bos = [];
+push(bos, Renk.B);
+Renk b = bos[0];
+Renk u = (k == Renk.B ? palet : uret())[0];
+print(k + s + b + u);
+
+// `e + 1` dizi elemaninda da ayni enum; enum -> int serbest.
+Renk sonraki = palet[0] + 1;
+int ham = palet[1];
+print(sonraki + ham);
+
+// Yontem yazimi ve jenerik: enum adi alici / argumandan gelir.
+func bas<T>(T[] xs): T { return xs[0]; }
+func ayni<T>(T[] xs): T[] { return xs; }
+Renk y = palet.ilk();
+Renk j = bas(palet);
+Renk j2 = ayni(palet)[1];
+print(y + j + j2);
+
+// Coklu donus: ad parcalanan degiskene tasinir.
+func ikili(): (Renk[], Renk) { return [Renk.C], Renk.B; }
+Renk[] d1, Renk d2 = ikili();
+var v1, v2 = ikili();
+Renk m1 = d1[0];
+Renk m2 = v1[0];
+Renk m3 = v2;
+print(m1 + m2 + m3 + d2);
+
+// Lambda parametresi.
+var f = (Renk[] ls) => { Renk q = ls[1]; return q; };
+print(f(palet));
+
+// await edilen dizi.
+async func gec(): Renk[] { return [Renk.B]; }
+async func ana() {
+    var w = await gec();
+    Renk g = w[0];
+    var p = gec();
+    var w2 = await p;
+    Renk g2 = w2[0];
+    print(g + g2);
+}
+await ana();
+
+// Adi bilinmeyen eleman (json karismis dizi, tuple alani): tani YOK.
+json dj = 1;
+var karisik = [Renk.A, dj];
+Renk x1 = karisik[1];
+var tup = ikili();
+Renk x2 = tup._0[0];
+print(x1 + x2);
+
+// Icteki blok ayni adla baska enum'un dizisini bildirse de disaridaki dizinin
+// eleman enum'u blok bitince geri gelir.
+func golge(Renk[] rs) {
+    if (true) {
+        Sekil[] rs = [Sekil.DAIRE];
+        Sekil ic = rs[0];
+        print(ic);
+    }
+    Renk dis = rs[0];
+    print(dis);
+}
+golge([Renk.C]);

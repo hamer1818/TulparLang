@@ -95,7 +95,8 @@ private:
     bool user_type_declared(const std::string& name) const;
     // Imlec `offset`teki token `ALIAS . AD` nitelikli tip adinin basi mi.
     bool qualified_type_at(int offset) const;
-    // K027: son parse_type bir ENUM adina cozulduyse (dizi soneki yoksa) adi.
+    // K027: son parse_type `Renk` (TYPE_INT) ya da `Renk[]` (TYPE_ARRAY_INT)
+    // ise enum adi. Ic ice dizi duz `array`e dustugu icin ad tasinmaz.
     std::optional<std::string> last_type_enum_name_;
     // JENERIK (2026-11-26). Tip SILINIR: `T` tipsiz (`var`), `T[]` `array`.
     // Aktif tip parametresi kapsamlari (fonksiyon/struct govdesi) ve son
@@ -194,6 +195,7 @@ private:
     struct TupleElem {
         DataType type = TYPE_UNKNOWN;
         std::optional<std::string> custom;
+        std::optional<std::string> enum_name;  // `Renk` / `Renk[]` (bkz. last_type_enum_name_)
     };
     std::unordered_map<std::string, std::vector<TupleElem>> tuple_sigs_;
 public:
@@ -234,6 +236,7 @@ private:
     std::unique_ptr<ASTNode> parse_tuple_var_decl(SourceLocation loc,
                                                   DataType first_type,
                                                   std::optional<std::string> first_custom,
+                                                  std::optional<std::string> first_enum,
                                                   const std::string& first_name,
                                                   bool is_const);
     std::unique_ptr<ASTNode> parse_tuple_assignment();
