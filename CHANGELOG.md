@@ -13,6 +13,13 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — `for-in` ve `try`/`catch`/`finally` gövdeleri tip denetiminde
+
+- Denetleyici bu gövdeleri hiç gezmiyordu: `for (x in a) { int n = "s"; }` uyarısız geçiyordu. Artık düz blok gibi
+  denetleniyor; `--strict` ile derlenen bir programda yeni hatalar görünebilir. Üretilen kod değişmedi.
+- Döngü değişkeni dizinin eleman tipini taşıyor (`["a"]` → `str`, `var` ile aynı kural: sonradan başka tipte değer
+  atamak uyarıdır); eleman tipi bilinmiyorsa ve `catch` değişkeninde tip yok, denetim de yok.
+
 ### Düzeltildi — tip denetleyicisi blok kapsamını izliyor
 
 - İçteki bildirim (`if (s > 0) { int gz = 1; }`, `for (int gz = 0; ...)`, fonksiyon parametresi) kapsam bitince dıştaki

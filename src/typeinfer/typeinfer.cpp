@@ -202,9 +202,15 @@ static const StructTypeInfo *tuple_field_of(TypeInferContext *ctx, const ASTNode
   return &st->second;
 }
 
+// "int, ama bir enum'dan gelmis OLABILIR": `Renk[]` ayristiricida `int[]`e
+// katlaniyor ve enum adi tasinmiyor, yani for-in degiskeninin adi bilinemiyor.
+// Bos ad ("duz int") yazmak `for (r in renkler) { Renk t = r; }`yi yanlis
+// reddederdi. Gecerli bir enum adi olamaz.
+static const char *const kEnumBelirsiz = "?";
+
 // true: `want` enum'lu bir yuvaya (tip `got`, enum adi `got_enum`) yazilamaz.
 static bool enum_mismatch(const std::string &want, DataType got, const std::string &got_enum) {
-  if (want.empty()) return false;
+  if (want.empty() || want == kEnumBelirsiz || got_enum == kEnumBelirsiz) return false;
   if (!got_enum.empty()) return got_enum != want;
   return got == TYPE_INT;
 }
@@ -340,8 +346,8 @@ static bool expr_is_function_ref(TypeInferContext *ctx, const ASTNode *expr) {
 // degiskene icerden yapilan etki (`move`, future atamasi) kapsamdan sonra da
 // gecerlidir.
 //
-// for-in ve try/catch govdeleri infer_stmt'te gezilmiyor, yani oradan sizacak
-// tip yok; gezilmeye baslanirsa dongu/catch degiskeni de bir ScopeGuard ister.
+// for-in dongu degiskeni ve catch degiskeni VariableDecl DEGIL: infer_stmt'teki
+// dallari onlari declare_implicit ile kendi ScopeGuard'larinda bildirir.
 template <typename Map>
 static auto find_entry(const Map &map, const std::string &name) {
   auto it = map.find(name);
@@ -380,6 +386,15 @@ public:
 private:
   TypeInferContext *ctx_;
 };
+
+// Bildirim dugumu olmayan degisken (for-in, catch): ayni adli dis degiskenin
+// future/enum izi de bu ada tasinmaz.
+static void declare_implicit(TypeInferContext *ctx, const std::string &name, DataType type) {
+  declare_in_scope(ctx, name);
+  typeinfer_add_symbol(ctx, name.c_str(), type);
+  ctx->future_symbols.erase(name);
+  set_symbol_enum(ctx, name, "");
+}
 
 static bool symbol_is_moved(TypeInferContext *ctx, const std::string &name) {
   auto it = ctx->symbols.find(name);
@@ -1704,6 +1719,29 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
     }
     infer_stmt(ctx, for_stmt->increment.get());
     infer_stmt(ctx, for_stmt->body.get());
+    return;
+  }
+
+  // Eskiden bu iki dugum en alttaki ifade yoluna dusuyordu ve govdeleri HIC
+  // denetlenmiyordu: `for (x in a) { int n = "s"; }` tanisiz geciyordu.
+  if (const auto *for_in = as_node<ForInLoop>(stmt)) {
+    // Dizi, dongu degiskeni bildirilmeden ONCE cikarilir (dis kapsamin adlari).
+    const DataType elem = generic_elem_of(infer_expr(ctx, for_in->iterable.get()));
+    ScopeGuard scope(ctx);
+    declare_implicit(ctx, for_in->variable, elem);   // tipsiz dizi -> UNKNOWN
+    if (elem == TYPE_INT) set_symbol_enum(ctx, for_in->variable, kEnumBelirsiz);
+    infer_stmt(ctx, for_in->body.get());
+    return;
+  }
+
+  if (const auto *tc = as_node<TryCatch>(stmt)) {
+    infer_stmt(ctx, tc->try_block.get());
+    {
+      ScopeGuard scope(ctx);   // catch degiskeni yalniz catch govdesinde
+      if (!tc->catch_var.empty()) declare_implicit(ctx, tc->catch_var, TYPE_UNKNOWN);
+      infer_stmt(ctx, tc->catch_block.get());
+    }
+    infer_stmt(ctx, tc->finally_block.get());
     return;
   }
 

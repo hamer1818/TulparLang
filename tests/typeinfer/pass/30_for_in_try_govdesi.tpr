@@ -1,0 +1,77 @@
+// for-in ve try/catch/finally govdeleri de denetlenir; dogru programda tani
+// cikmamali. Dongu degiskeni dizinin eleman tipini tasir, catch degiskeni
+// tipsizdir (her deger firlatilabilir).
+struct Nokta { int x; int y; }
+enum Renk { KIRMIZI, YESIL }
+async func uc(): int { return 3; }
+
+func eleman_tipleri(): str {
+    str iz = "";
+    for (n in [1, 2]) { int kat = n * 2; iz = iz + str(kat); }
+    for (s in ["a", "b"]) { str t = s + "!"; iz = iz + t; if (s == "a") { iz = iz + "="; } }
+    float[] oranlar = [1.5, 2.5];
+    for (o in oranlar) { float yari = o / 2; if (yari > 1) { iz = iz + "f"; } }
+    for (b in [true, false]) { if (b) { iz = iz + "d"; } }
+    for (i in range(2)) { int k = i + 1; iz = iz + str(k); }
+    return iz;
+}
+
+// Eleman tipi bilinmiyorsa dongu degiskeni de tipsizdir.
+func tipsiz(json j, liste): str {
+    str iz = "";
+    for (v in j) { if (v == 1) { iz = iz + "bir"; } if (v == "a") { iz = iz + "A"; } }
+    for (v in liste) { int n = v; iz = iz + str(n); }
+    json[] kayitlar = [{"ad": "x"}];
+    for (k in kayitlar) { str ad = k["ad"]; iz = iz + ad; }
+    Nokta[] ns = [];
+    push(ns, {x: 4, y: 5});
+    for (p in ns) { int x = p.x; iz = iz + str(x); }
+    return iz;
+}
+
+// `Renk[]` elemani `Renk`tir: enum adi dizide tasinmadigi icin denetlenmez,
+// ama "expected enum Renk, got int" diye de reddedilmez.
+func enum_dizisi(Renk[] renkler): int {
+    int toplam = 0;
+    for (r in renkler) { Renk t = r; if (t == Renk.YESIL) { toplam++; } r = Renk.KIRMIZI; }
+    return toplam;
+}
+
+// Dongu/catch degiskeni kapsam bitince unutulur: tip, enum ve future izi doner.
+async func golge(): str {
+    str ad = "ad";
+    for (ad in [1, 2]) { int n = ad; ad = n + 1; }
+    try { throw 7; } catch (ad) { int kod = ad; ad = kod + 1; }
+    Renk r = Renk.KIRMIZI;
+    for (r in ["x"]) { str t = r; r = t + "y"; }
+    r = Renk.YESIL;
+    var p = uc();
+    for (p in [1]) { int n = p + 1; n++; }
+    int sonuc = await p;
+    return "ad" + str(sonuc);
+}
+
+func deneme(int s): int {
+    try {
+        if (s > 0) { throw {"kod": 5}; }
+        return 1;
+    } catch (e) {
+        int kod = e["kod"];
+        return kod;
+    }
+    return 0;
+}
+func finally_dis_ad(): str {
+    str e = "dis";
+    try { int e = 1; e++; } catch (h) { print(h); } finally { e = e + "!"; }
+    return e;
+}
+
+if (eleman_tipleri() != "24a!=b!fd12") { exit(1); }
+if (tipsiz([1, "a"], [7]) != "birA7x4") { exit(1); }
+if (enum_dizisi([Renk.KIRMIZI, Renk.YESIL]) != 1) { exit(1); }
+if (await golge() != "ad3") { exit(1); }
+if (deneme(1) != 5) { exit(1); }
+if (deneme(0) != 1) { exit(1); }
+if (finally_dis_ad() != "dis!") { exit(1); }
+print("tamam");
