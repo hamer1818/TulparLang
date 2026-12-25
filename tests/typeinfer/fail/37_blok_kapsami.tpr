@@ -1,0 +1,16 @@
+// pass/29_blok_kapsami'nin negatif ikizi: kapsam bitince tip UNUTULMAZ,
+// distakine DONER — ve kapsam icinde icteki tip gecerlidir.
+str ad = "ad";
+int sayi = 1;
+
+func icerde() { if (sayi > 0) { int ad = 1; ad = "metin"; } }
+func bloktan_sonra(): int { if (sayi > 0) { int ad = 1; ad++; } return ad; }
+func for_dan_sonra() { for (str sayi = "a"; sayi != "b"; sayi = "b") { } sayi = "metin"; }
+// Blok acmayan govde kapsam da acmaz: bildirim fonksiyonun kapsamindadir.
+func bloksuz(int s): str { if (s > 0) int ad = 1; return ad; }
+
+icerde();
+// EXPECT: Type mismatch in assignment to 'ad': expected int, got str at line 6
+// EXPECT: Return type mismatch in function 'bloktan_sonra': expected int, got str at line 7
+// EXPECT: Type mismatch in assignment to 'sayi': expected int, got str at line 8
+// EXPECT: Return type mismatch in function 'bloksuz': expected str, got int at line 10
