@@ -2711,3 +2711,17 @@ Motorun C++ çekirdeğine ait tuzaklar (8a–8ap) 2026-09-20'de motorla birlikte
 Numaralandırma korundu, yani eski "Tuzaklar 8q" / "Tuzaklar 8ap" atıfları
 orada aynı adla duruyor. Bu dosya artık yalnız **dilin** tuzaklarını
 (1–7. bölümler) tutuyor.
+
+## 7ag. Ad bağlayan her düğüm kendi kapsamını açar — `catch (e)` açmıyordu (2026-12-25)
+[[Tuzaklar#6i]]'deki blok kapsamı hatasının (`if`/`while` gövdesi) kardeşi. `AST_TRY_CATCH` yakalama değişkenini
+`enter_scope`'suz `add_local` ediyordu; gövde bir `AST_BLOCK` olduğu için **gövdenin bildirimleri** doğru kapanıyor, yalnız
+değişkenin kendisi çevreleyen kapsamda kalıyordu. Ölçülen belirtiler: dıştaki aynı adlı yerel/global/parametre try/catch'ten
+sonra istisna değerini okuyor (`json gz` → `hata`), `finally` de öyle; `for (int i…)` içinde `catch (i)` toplamı bozuyor;
+`e` try/catch dışında tanımlı sayılıyor (yazım hatası derleniyor). En kötüsü: `try` **hiç fırlatmadığında** okunan yuva
+yazılmamıştı — `"ok" + e` çıktısı `ok140231407286152`. Düzeltme: değişken + gövde tek `enter_scope`/`exit_scope` içinde,
+`finally` dışarıda; `exit_scope` derleme zamanı durumu olduğu için gövde `return`/`break`/`throw` ile bitse de koşulsuz çağrılır.
+**Kural:** `add_local` çağıran bir deyim düğümü eklerken sor: bu adı kim kapatıyor? Çevreleyen blok kapatıyorsa ad sızar.
+Kapı: `tests/catch_kapsam.test.tpr`, `tests/silent_failure_probe.py` (dışarıda kullanım derlenmemeli), SPEC §4.2.
+**Açık kalan:** yakalama analizi (`collect_declared_locals`) `catch_var`'ı bilmiyor — `catch (e) { g = () => e; }` derleyiciyi
+çökertiyor (SIGSEGV); dıştaki `e` bir kapanışça yakalanıyorsa `catch` içinde dıştakinin değeri okunuyor. Bu düzeltmeden
+önce de böyleydi. [[Testing]]
