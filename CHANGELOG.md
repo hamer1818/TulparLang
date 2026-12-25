@@ -21,6 +21,14 @@ tag still works;
   tanımsız değişken. Değeri dışarıda isteyen, dışarıda bildirilmiş bir değişkene atamalı.
 - Kapı: `tests/catch_kapsam.test.tpr`, `tests/silent_failure_probe.py`, SPEC §4.2.
 
+### Düzeltildi — `catch` değişkenini yakalayan kapanış derleyiciyi çökertiyordu
+
+- `catch (e) { g = () => e; }` artık derlenir (SIGSEGV veriyordu; üst düzeyde `null` okuyordu). Döngüde her iterasyonun
+  kapanışı kendi istisnasını görür.
+- Dıştaki aynı adlı değişken bir kapanışça yakalanıyorsa `catch (e)` içinde dıştakinin değeri okunuyor, `e`'ye yazmak
+  dıştakini eziyordu. İkisi artık ayrı.
+- Kapı: `tests/catch_kapanis.test.tpr`, SPEC §5.
+
 ### Düzeltildi — Türkçe karakterli ya da boşluklu kullanıcı adı
 
 - **Windows:** `C:\Users\Çağrı` altında `tulpar` derleyemiyordu (`extension not found`, `Cannot convert character

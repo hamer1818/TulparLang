@@ -357,7 +357,14 @@ static void collect_free_variables(ASTNode_C *node,
     collect_free_variables(node->receiver, declared_inner, free_vars);
     collect_free_variables(node->callee, declared_inner, free_vars);
     collect_free_variables(node->try_block, declared_inner, free_vars);
-    collect_free_variables(node->catch_block, declared_inner, free_vars);
+    if (node->type == AST_TRY_CATCH && node->catch_var) {
+      // `catch (e)`: ad yalniz catch blogunda bagli (try/finally distakini gorur).
+      std::unordered_set<std::string> declared_catch = declared_inner;
+      declared_catch.insert(node->catch_var);
+      collect_free_variables(node->catch_block, declared_catch, free_vars);
+    } else {
+      collect_free_variables(node->catch_block, declared_inner, free_vars);
+    }
     collect_free_variables(node->finally_block, declared_inner, free_vars);
     collect_free_variables(node->throw_expr, declared_inner, free_vars);
     for (int i = 0; i < node->statement_count; i++) collect_free_variables(node->statements[i], declared_inner, free_vars);
@@ -433,6 +440,27 @@ static void assign_capture_decl_slots_t(ASTNode_C *curr,
                                         std::unordered_map<std::string, int> &table,
                                         int &slot_idx, CaptureData *cd);
 
+// CATCH DEGISKENININ YUVASI (Tuzaklar 7ag, 2026-12-25). Yuvalar cerceve basina
+// ADLA tutuluyor; `catch (e)` ise distaki ayni adli (belki kendisi de
+// yakalanan) `e`den AYRI bir degiskendir. Adla yuva almasi distakini ezerdi,
+// o yuzden anahtar dugume bagli: nokta bir tanimlayicida olamaz, hicbir
+// kullanici adiyla cakismaz. Anahtar catch'i iceren cercevenin tablosunda
+// durur (dongudeyse dongunun: her iterasyonun kapanisi kendi istisnasini
+// gorur) — ortam boyu ve for-in aciliminin tablo devri kendiliginden dogru.
+static std::string catch_slot_key(const ASTNode_C *try_node) {
+  char buf[40];
+  snprintf(buf, sizeof(buf), "catch.%p", static_cast<const void *>(try_node));
+  return buf;
+}
+
+// Catch blogundaki bir lambda yakalama degiskenini kullaniyor mu?
+static bool catch_var_captured(ASTNode_C *try_node) {
+  if (!try_node->catch_var || !try_node->catch_block) return false;
+  std::unordered_set<std::string> captured;
+  NestedVisitor::visit(try_node->catch_block, {try_node->catch_var}, captured);
+  return !captured.empty();
+}
+
 static void assign_loop_slots(ASTNode_C *loop,
                               const std::unordered_set<std::string> &captured_vars,
                               std::unordered_map<std::string, int> &outer,
@@ -468,6 +496,8 @@ static void assign_capture_decl_slots_t(ASTNode_C *curr,
       table[name] = slot_idx++;
     }
   }
+  if (curr->type == AST_TRY_CATCH && catch_var_captured(curr))
+    table[catch_slot_key(curr)] = slot_idx++;
   if (curr->type != AST_FUNCTION_DECL && curr->type != AST_LAMBDA) {
     assign_capture_decl_slots_t(curr->left, captured_vars, table, slot_idx, cd);
     assign_capture_decl_slots_t(curr->right, captured_vars, table, slot_idx, cd);
@@ -533,21 +563,21 @@ static void analyze_module_captures(LLVMBackend *backend, ASTNode_C *node, int d
       collect_declared_locals(st, top_declared);
     }
     for (const auto &g : top_globals) top_declared.erase(g);
+    std::unordered_set<std::string> top_captured;
     if (!top_declared.empty()) {
-      std::unordered_set<std::string> top_captured;
       for (int i = 0; i < node->statement_count; i++) {
         ASTNode_C *st = node->statements[i];
         if (!st || st->type == AST_FUNCTION_DECL) continue;
         NestedVisitor::visit(st, top_declared, top_captured);
       }
-      if (!top_captured.empty()) {
-        int pslot = 1;  // slot 0 is the parent-env pointer, as everywhere
-        for (int i = 0; i < node->statement_count; i++) {
-          ASTNode_C *st = node->statements[i];
-          if (!st || st->type == AST_FUNCTION_DECL) continue;
-          assign_capture_decl_slots(st, top_captured, pcd->slots[node], pslot, pcd);
-        }
-      }
+    }
+    // Yakalanan ad yoksa da yurunur: catch degiskeni yuvasini kendi blogundan
+    // alir ve ayni adli bir GLOBAL'in yukarida elenmesi onu etkilemez.
+    int pslot = 1;  // slot 0 is the parent-env pointer, as everywhere
+    for (int i = 0; i < node->statement_count; i++) {
+      ASTNode_C *st = node->statements[i];
+      if (!st || st->type == AST_FUNCTION_DECL) continue;
+      assign_capture_decl_slots(st, top_captured, pcd->slots[node], pslot, pcd);
     }
     for (int i = 0; i < node->statement_count; i++) {
       if (node->statements[i]->type == AST_FUNCTION_DECL) {
@@ -3125,6 +3155,26 @@ void add_local(LLVMBackend *backend, const char *name, LLVMValueRef val) {
   }
 }
 
+// `val` yuvasinda (alloca) yasayan yerel. add_local'dan farki: yakalama
+// tablosuna ADLA bakmaz — distaki ayni adli degisken yakalanmissa add_local bu
+// yereli de yakalanmis sayiyor ve okumalar DISTAKININ ortam yuvasina gidiyordu.
+static void add_local_stack(LLVMBackend *backend, const char *name, LLVMValueRef val) {
+  if (!backend->current_scope) return;
+  Scope *s = backend->current_scope;
+  int si = scope_decl_slot(s, name);
+  if (si < 0) return;
+  s->vars[si].name = my_strdup(name);
+  s->vars[si].value = val;
+  s->vars[si].known_type = INFERRED_UNKNOWN;
+  s->vars[si].native_value = nullptr;
+  s->vars[si].struct_type_name = nullptr;
+  s->vars[si].is_captured = 0;
+  s->vars[si].slot_index = 0;
+  s->vars[si].env_ptr = nullptr;
+  s->vars[si].declaring_function = backend->current_function_node;
+  yerel_derin_kaydet(backend, &s->vars[si]);
+}
+
 // Add local with known type for unboxed operations
 void add_local_typed(LLVMBackend *backend, const char *name, LLVMValueRef val,
                      InferredType type, LLVMValueRef native_val) {
@@ -5547,6 +5597,35 @@ void add_local_captured(LLVMBackend *backend, const char *name, LLVMValueRef env
     s->vars[si].env_ptr = env_ptr;
     s->vars[si].declaring_function = decl_func;
   }
+}
+
+// Catch blogundaki bir kapanisin yakaladigi `catch (e)` degiskeni: deger ortam
+// yuvasina yazilir (catch_slot_key), ad o yuvayla kaydedilir. Yakalanmiyorsa
+// false — cagiran sirada yigin yuvasi acar.
+static bool emit_captured_catch_var(LLVMBackend *backend, ASTNode_C *node,
+                                    LLVMValueRef exc) {
+  CaptureData *cd = (CaptureData *)backend->capture_data;
+  if (!cd) return false;
+  const std::string key = catch_slot_key(node);
+  auto slot_in = [&](ASTNode_C *owner) -> int {
+    auto t = cd->slots.find(owner);
+    if (t == cd->slots.end()) return 0;
+    auto sl = t->second.find(key);
+    return sl == t->second.end() ? 0 : sl->second;  // yuva 0 = kapsayan ortam
+  };
+  auto bind = [&](ASTNode_C *owner, LLVMValueRef env, int slot) {
+    llvm_emit_array_set(backend, env, LLVMConstInt(backend->int32_type, slot, 0), exc);
+    add_local_captured(backend, node->catch_var, env, slot, owner);
+    return true;
+  };
+  if (auto *lv = loop_env_vec(backend))
+    for (auto it = lv->rbegin(); it != lv->rend(); ++it)
+      if (int slot = slot_in(it->loop))
+        return bind(it->loop, loop_env_load(backend, &*it), slot);
+  if (backend->current_env_ptr)
+    if (int slot = slot_in(backend->current_function_node))
+      return bind(backend->current_function_node, backend->current_env_ptr, slot);
+  return false;
 }
 
 // True only while codegen is emitting a TOP-LEVEL statement.
@@ -17422,14 +17501,16 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       // Get exception: VMValue e = aot_get_exception()
       LLVMValueRef exc = llvm_call_vmvalue_func(
           backend, backend->func_aot_get_exception, nullptr, 0, "exception");
-      // Store to catch variable (at entry)
-      LLVMValueRef alloca = llvm_build_alloca_at_entry(
-          backend, backend->vm_value_type, node->catch_var);
-      LLVMBuildStore(backend->builder, exc, alloca);
-      add_local(backend, node->catch_var, alloca);
-      // PR 3f: surface the catch-bound exception value to the debugger.
-      llvm_backend_emit_local_vmvalue_declare(backend, node->catch_var, alloca,
-                                              node->line);
+      if (!emit_captured_catch_var(backend, node, exc)) {
+        // Store to catch variable (at entry)
+        LLVMValueRef alloca = llvm_build_alloca_at_entry(
+            backend, backend->vm_value_type, node->catch_var);
+        LLVMBuildStore(backend->builder, exc, alloca);
+        add_local_stack(backend, node->catch_var, alloca);
+        // PR 3f: surface the catch-bound exception value to the debugger.
+        llvm_backend_emit_local_vmvalue_declare(backend, node->catch_var, alloca,
+                                                node->line);
+      }
 
       codegen_statement(backend, node->catch_block);
       // Govde return/break/throw ile bitse de calisir: kapsam derleme

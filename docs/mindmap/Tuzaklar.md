@@ -2722,6 +2722,18 @@ yazılmamıştı — `"ok" + e` çıktısı `ok140231407286152`. Düzeltme: değ
 `finally` dışarıda; `exit_scope` derleme zamanı durumu olduğu için gövde `return`/`break`/`throw` ile bitse de koşulsuz çağrılır.
 **Kural:** `add_local` çağıran bir deyim düğümü eklerken sor: bu adı kim kapatıyor? Çevreleyen blok kapatıyorsa ad sızar.
 Kapı: `tests/catch_kapsam.test.tpr`, `tests/silent_failure_probe.py` (dışarıda kullanım derlenmemeli), SPEC §4.2.
-**Açık kalan:** yakalama analizi (`collect_declared_locals`) `catch_var`'ı bilmiyor — `catch (e) { g = () => e; }` derleyiciyi
-çökertiyor (SIGSEGV); dıştaki `e` bir kapanışça yakalanıyorsa `catch` içinde dıştakinin değeri okunuyor. Bu düzeltmeden
-önce de böyleydi. [[Testing]]
+**Yakalama analizi de `catch_var`'ı bilmiyordu (kapandı, 2026-12-25):** `catch (e) { g = () => e; }` derleyiciyi çökertiyordu
+(SIGSEGV: lambda dış fonksiyonun alloca'sına erişiyor); dıştaki `e` bir kapanışça yakalanıyorsa `catch` içinde dıştakinin
+değeri okunuyor, `catch`'te `e`'ye yazmak dıştakini eziyordu. Ortam yuvaları çerçeve başına **adla** tutulduğu için adı
+bildirilenlere eklemek yetmezdi. Çözüm: yuva anahtarı ad değil **düğüm** (`catch_slot_key`, nokta içerir — hiçbir kullanıcı
+adıyla çakışmaz), catch'i içeren döngünün/fonksiyonun/programın tablosunda; yalnız catch bloğundaki bir lambda adı
+kullanıyorsa ayrılır. Yakalanmayan catch değişkeni `add_local_stack` ile kaydedilir: `add_local` tabloya adla bakar ve
+yığındaki değeri yakalanmış sayar. Kapı: `tests/catch_kapanis.test.tpr`.
+**Açık kalan (aynı kök: yuva = ad; hepsi ölçüldü, 2026-12-25, LLVM 18):**
+- Blok gölgelemesi: `var e = "dis"; var g = () => e; if (true) { var e = "ic"; }` — `g()` ve dıştaki `e` `ic` okuyor. `int`,
+  parametre, döngü gövdesi ve üst düzey blokta da öyle; iki **kardeş** bloğun yakalanan `e`'si de tek yuvayı paylaşıyor
+  (`bir iki` yerine `iki iki`). Üst düzeyde blok bir global'i gölgeleyip yakalanırsa derleyici SIGSEGV.
+- `match` bağları: `[a, b] => { g = () => a; }` SIGSEGV; dışta yakalanan `a` varsa kolda dıştakinin değeri okunuyor.
+- İçe aktarılan modül: `analyze_module_captures` yalnız ana programda koşuyor; modül fonksiyonunda yerel yakalayan **her**
+  kapanış derleyiciyi çökertiyor (catch'ten bağımsız).
+- Yakalanan değişkende `e += 1` derlenmiyor ("bileşik atamada tanımsız"); `e = e + 1` ve `e++` çalışıyor. [[Testing]]

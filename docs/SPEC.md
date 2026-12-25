@@ -310,6 +310,22 @@ print(call(fns[0]) + call(fns[1]) + call(fns[2]));
 // 30
 ```
 
+`catch` değişkeni de yakalanır: dıştaki aynı adlı değişkenden ayrıdır, döngüde her iterasyonun
+kapanışı kendi istisnasını görür.
+
+```tpr
+var e = "dis";
+var fns = [];
+for (int i = 0; i < 2; i++) {
+    try { throw "h" + i; } catch (e) { push(fns, () => e); }
+}
+print(call(fns[0]) + call(fns[1]));
+print(e);
+// cikti:
+// h0h1
+// dis
+```
+
 ## 6. Hata değerleri: `Result` ve `?`
 
 `import "sonuc";` (ya da `"result"`) bir sonucu `{"tamam": bool, "deger": v, "hata": e}` olarak
