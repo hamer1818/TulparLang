@@ -1,0 +1,189 @@
+// for-in: dongu degiskeni yinelenen diziyle AYNI ADI tasiyor (2026-12-25).
+//
+// Acilim (`lower_for_in_in_place`) dongu degiskenini dizi ifadesini geciciye
+// almadan ONCE bildiriyordu: `for (a in a)` icindeki ikinci `a` yeni, bos
+// degiskene cozuluyor ve dongu tanisiz, HIC donmuyordu (struct dizisinde
+// "index target is not a struct array"). Kural: iterable dongu degiskeninin
+// kapsami DISINDA; dongu bitince ad yine dizidir.
+//
+// Her sinama hem turlari hem dongu SONRASI diziyi olcer: yalniz turlara
+// bakmak, degiskenin distaki diziyi ezdigi bir "duzeltmeyi" gecirirdi.
+// Pozitif kontrol: onceki derleyicide paket KIRMIZI.
+import "test";
+
+struct Nokta { int x; float y; }
+
+func nokta(int x, float y): Nokta {
+    Nokta n;
+    n.x = x;
+    n.y = y;
+    return n;
+}
+
+int[] g = [7, 8];
+json karma = ["p", "q"];
+Nokta[] gn = [];
+push(gn, nokta(3, 0.5));
+push(gn, nokta(4, 0.25));
+
+// Ust duzey dongu: global'in kendisi, main kapsaminda.
+int ust_toplam = 0;
+for (g in g) { ust_toplam = ust_toplam * 10 + g; }
+int ust_struct = 0;
+for (gn in gn) { ust_struct = ust_struct * 10 + gn.x; }
+
+func run_yerel() {
+    int[] a = [1, 2];
+    int s = 0;
+    for (a in a) { s = s * 10 + a; }
+    assert_eq_int(s, 12);
+    assert_eq_int(len(a), 2);
+    assert_eq_int(a[1], 2);
+
+    var k = ["x", "y", "z"];
+    str b = "";
+    for (k in k) { b = b + k; }
+    assert_eq_str(b, "xyz");
+    assert_eq_int(len(k), 3);
+}
+
+func topla(int[] p): int {
+    int s = 0;
+    for (p in p) { s = s + p; }
+    return s * 10 + len(p);
+}
+
+func run_parametre() {
+    assert_eq_int(topla([4, 5]), 92);
+}
+
+func run_global() {
+    int s = 0;
+    for (g in g) { s = s * 10 + g; }
+    assert_eq_int(s, 78);
+    assert_eq_int(len(g), 2);
+    str b = "";
+    for (karma in karma) { b = b + karma; }
+    assert_eq_str(b, "pq");
+    assert_eq_int(len(karma), 2);
+}
+
+func run_ust_duzey() {
+    assert_eq_int(ust_toplam, 78);
+    assert_eq_int(ust_struct, 34);
+}
+
+func run_struct_dizisi() {
+    Nokta[] d = [];
+    push(d, nokta(1, 1.5));
+    push(d, nokta(2, 2.5));
+    int s = 0;
+    float f = 0.0;
+    // Deger anlambilimi: eleman kopyadir, yazma diziyi degistirmez.
+    for (d in d) { s = s * 10 + d.x; f = f + d.y; d.x = 99; }
+    assert_eq_int(s, 12);
+    assert_close(f, 4.0, 0.000001);
+    assert_eq_int(len(d), 2);
+    assert_eq_int(d[0].x, 1);
+
+    int t = 0;
+    for (gn in gn) { t = t * 10 + gn.x; }
+    assert_eq_int(t, 34);
+    assert_eq_int(len(gn), 2);
+}
+
+func run_ic_ice() {
+    var m = [[1, 2], [3]];
+    int s = 0;
+    int dis = 0;
+    for (m in m) {
+        for (m in m) { s = s * 10 + m; }
+        dis = dis * 10 + len(m);       // ic dongu distaki m'yi ezmez
+    }
+    assert_eq_int(s, 123);
+    assert_eq_int(dis, 21);
+    assert_eq_int(len(m), 2);
+}
+
+func run_ifade() {
+    // Ad iterable'in ICINDE geciyor.
+    var a = [1, 2, 3];
+    int s = 0;
+    for (a in [a[2], a[0]]) { s = s * 10 + a; }
+    assert_eq_int(s, 31);
+    int n = 3;
+    int tur = 0;
+    for (n in range(n)) { tur = tur + 1; }
+    assert_eq_int(tur, 3);
+    assert_eq_int(n, 3);
+}
+
+func run_sayacli_dongu_icinde() {
+    // Dis dongu ayni adi DIZI olarak indeksliyor (sekil onbellegi / int golge
+    // surumu ada gore calisir), ic dongude ad bir int.
+    int[] a = array_fill(100, 3);
+    int s = 0;
+    for (int i = 0; i < len(a); i = i + 1) {
+        for (a in a) { if (a < 0) { continue; } s = s + a; }
+        s = s + a[i];
+    }
+    assert_eq_int(s, 30300);
+}
+
+func run_kapanis() {
+    // Dongu degiskeni yakalaniyor: her kapanis kendi elemanini gorur VE
+    // distaki ayni adli dizi (ayni ortamda yuvasi var) ezilmez.
+    var a = [5, 6];
+    var fs = [];
+    for (a in a) { push(fs, () => a); }
+    assert_eq_int(len(fs), 2);
+    var f0 = fs[0];
+    var f1 = fs[1];
+    assert_eq_int(f0(), 5);
+    assert_eq_int(f1(), 6);
+    assert_eq_int(len(a), 2);
+
+    // Baska bir dizi uzerinde de: `var a;` distaki a'nin yuvasina 0 yaziyordu.
+    var b = [1, 2, 3];
+    var gs = [];
+    for (b in [7, 8]) { push(gs, () => b); }
+    var g1 = gs[1];
+    assert_eq_int(g1(), 8);
+    assert_eq_int(len(b), 3);
+}
+
+func run_kapanis_icinde() {
+    // Dongu lambdanin ICINDE: iterable distaki a, yani yakalanmali.
+    var a = [5, 6];
+    var f = () => {
+        int s = 0;
+        for (a in a) { s = s * 10 + a; }
+        return s;
+    };
+    assert_eq_int(f(), 56);
+    assert_eq_int(len(a), 2);
+}
+
+func run_try_icinde() {
+    int[] a = [1, 2, 3];
+    int s = 0;
+    try {
+        for (a in a) { s = s * 10 + a; if (a == 2) { throw "dur"; } }
+    } catch (e) {
+        s = s * 100 + len(a);
+    }
+    assert_eq_int(s, 1203);
+}
+
+test("yerel dizi", "run_yerel");
+test("parametre", "run_parametre");
+test("global, fonksiyondan", "run_global");
+test("global, ust duzey dongu", "run_ust_duzey");
+test("struct dizisi", "run_struct_dizisi");
+test("ic ice", "run_ic_ice");
+test("ad iterable ifadesinin icinde", "run_ifade");
+test("sayacli dongu icinde", "run_sayacli_dongu_icinde");
+test("yakalanan dongu degiskeni", "run_kapanis");
+test("lambda icindeki dongu", "run_kapanis_icinde");
+test("try icinde", "run_try_icinde");
+test_summary();
