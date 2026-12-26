@@ -2454,3 +2454,76 @@ dışı hâlâ yakalanıyor (üst, `<=`, negatif başlangıç); IR'da `sv.ep` +
 `for` biçimi aynı çıktı; anlam paketi açık ve kapalı geçiyor,
 `TULPAR_SVER_WHILE_SINAMA=golge` (geri yazma atlanıyor) 5 testi kırmızıya
 çeviriyor). Eski derleyiciyle kapının 10 denetimi kırmızı.
+
+## Sayı yuvaları — yerel `int`/`float` ham makine sayısı (2026-12-25)
+
+Fonksiyon içindeki `int`/`float` yereli 16 baytlık kutuda duruyordu; döngü
+sürümleri (fv/iav/iv/sv) yalnız tanıdıkları kalıpta bunu aşıyordu. Artık yuva
+baştan `i64`/`double`.
+
+**Kanıt** (`llvm_num_types.cpp`, yalnız AST): bir ad ancak ona yazılan HER ŞEY
+sayıysa aday. `int x = o["k"]`, kapanışın yakaladığı ad, for-in değişkeni ve
+catch adı kutulu kalır (null/dizgi taşıyabilsin). `float` yereline int yazmak
+SIToFP; int yereline float yazmak aralık denetimli kırpma.
+
+**Yerel giriş `t_<ad>.n` genişledi:** `float` parametre de ham `double` geçiyor
+ve gövdede yeniden atanan (hep sayı kalan) parametre artık engel değil. Döngüde
+kullanılan sayı parametresi varsa düğüm eşiği 100 → 400.
+
+Ölçüldü (Xeon 2,3 GHz 4 çekirdek, LLVM 18, bir önceki `main` ile yan yana, ms):
+
+| Test | önce | sonra | C (gcc -O2) |
+|---|--:|--:|--:|
+| matmul | 195 | 17,5 | 27 |
+| mandelbrot | 169 | 54 | 53 |
+| collatz | 616 | 135 | 200 |
+| nbody | 82,5 | 53 | 46 |
+| Newton karekökü | 195 | 33 | — |
+| qsort | 105 | 101 | 81 |
+| sieve | 43 | 30 | — |
+| `s[i]` gezme (1M) | 26 | 12 | — |
+
+intloop, structs, fib, arrayiter, hmap, words: değişmedi (±%5).
+
+Döngü sürümleri duruyor: native yerelin gölgeye ihtiyacı yok, o yüzden
+`[iver] ... 0 golge` artık normal. Gölge kodunu ölçen kapılar
+`TULPAR_NO_SAYI_YUVASI=1` ile koşuyor. Sürüm kararı "gölgelenecek yerel yok"
+diye düşmesin diye fonksiyon yereli ayrı sınıf (`TIV_NATIVE_YEREL`).
+
+**Kapılar:** `tests/native_sayilar.test.tpr`, `tests/yerel_giris.sh`,
+`tests/int_golge.sh`, `tests/struct_dizi_surum.sh`, `tests/float_ic_ice.sh`.
+
+## Struct dizisi kalıpları — çağrı, `+=`, for-in (2026-12-25)
+
+`P[]` zaten kutusuzdu ve sayaçlı döngüsü C hızındaydı; ama dört günlük kalıp
+sessizce kutulu yola düşüyordu. Bulunuş biçimi: aynı işi yapan C programıyla
+yan yana 12 küçük kalıp, yalnız açık olanlara bakıldı.
+
+| Kalıp (200 bin eleman, 20 tur) | önce | sonra | C (gcc -O2) |
+|---|--:|--:|--:|
+| `f(ps[i], ps[i - 1])` | 2248 | 18 | 14 |
+| `ps[i].vx += 0.5; ps[i].k++` | 32 | 12 | 10 |
+| `for (p in ps)` | 26 | 11 | 9 |
+| `ps[ix[i]].x` | 28–46 | 20–28 | 15–26 |
+
+(Xeon 2,3 GHz 4 çekirdek, LLVM 18, ms. push, step, copy, sort, particles, sayaçlı
+`while`: ±gürültü.)
+
+- **Çağrı argümanı:** struct parametreye `ps[i]` / `pop(ps)` elemanı doğrudan
+  geçiciye kopyalar. Eskiden eleman string anahtarlı nesneye kutulanıp
+  (`aot_struct_obj_new` + alan başına yazma) hemen geri açılıyordu. Kopya şart:
+  çağrılan parametresini değiştirebilir ya da diziyi büyütüp depoyu taşıyabilir.
+- **Alan tipi sayı çözümlemesinde:** `p.x` ve `ps[i].x` artık `NUM_INT` /
+  `NUM_FLOAT` (`NumEnv::struct_of` + `field_type`), yani `float dx = a.x - b.x`
+  ham `double` yuvada. for-in değişkeni de (dizi struct dizisiyse) struct sayılır.
+- **`+=`, `-=`, `*=`, `/=`, `%=`, `++`, `--`:** alan ve sağ taraf statik sayıysa
+  ham işlem; eskiden her biri bir `vm_binary_op` çağrısıydı.
+- **for-in sayacı** ham `i64` (açılım sayacı çözümlemeden sonra üretiyor, bu
+  yüzden kutulu kalıyordu).
+
+**Açık kalan:** `var ps = []` / `json ps = []` içindeki struct'lar nesnedir ve
+aynı iş `P[]`'e göre ~30 kat yavaştır (384 ↔ 12,6 ms). Eleman orada referans,
+`P[]`'te değer; otomatik çevirmek anlam değiştirir. Çözüm tipi yazmak.
+
+**Kapılar:** `tests/struct_dizi_hiz_yolu.test.tpr` (anlam),
+`tests/struct_dizi_kutusuz.sh` (IR'da kutulama yok + pozitif kontrol).

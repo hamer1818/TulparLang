@@ -2704,6 +2704,40 @@ Wine junction desteklemiyor (hata 50), yani bunu yalnız gerçek Windows ölçer
 yolda olan kullanıcı hiçbir programı derleyemiyordu. **Kural:** kapının geçici dizini `Çağrı Işık` gibi olsun — ASCII, boşluksuz
 bir `mktemp` yolu iki hata sınıfını birden gizler. `tests/turkce_yol.sh`. [[Build System]]
 
+## 7ak. İki deyim üreticisi: yeni yuva tipi yalnız birine öğretilir (2026-12-25)
+
+`: int` dönen ve yalnız `int` alan fonksiyon ayrı bir üreticiden
+(`codegen_native_func_def`) çıkıyor; o üretici her yazmayı i64 sayıyor. Global
+`float` yuvası ham `double` olunca oradan yapılan `g = i` int bitlerini double
+yuvaya yazdı (`3` → `1.5e-323`); öncesinde ise değer sessizce kayboluyordu.
+Süitlerin hiçbiri görmedi — hepsi kutulu yoldan yazıyordu.
+
+**Kural:** yuva gösterimini değiştirirken aynı soruyu native üreticiye de sor.
+Onun yazamadığı gövde `native_abi_eligible`da reddedilir (`native_stores_ok`);
+karar saklanır çünkü imza ile gövde ayrı geçişlerde üretiliyor.
+Kapı: `tests/native_sayilar.test.tpr` "native abi".
+
+## 7aj. Ad ≠ değişken: ad tabanlı çözümleme blok kapsamını görmez (2026-12-25)
+
+`llvm_num_types.cpp` fonksiyon başına ad → tip tutuyor. `if (s) { int z = 1; }
+print(z);` içinde iki ayrı `z` var; çözümleme ikisini de iç blokun `int`i
+sayınca global dizgi int diye okunup çalışma hatası verdi. Süitler, 84 rastgele
+program ve 66 örnek yeşildi: hiçbirinde blok yereli, farklı tipte bir globalle
+aynı adı taşımıyordu.
+
+**Kural:** ad başına bilgi tutan her çözümleme "bu ad fonksiyonun HER YERİNDE
+aynı değişken mi?" sorusunu cevaplar (`local_everywhere`); değilse ve dışarıdaki
+tip farklıysa bilinmiyor sayar. Kapsamın kendisi yalnız codegen'de
+(`LocalVar::decl_type_p1`). Kapılar: `tests/native_sayilar.test.tpr` "ic blok",
+`tests/struct_dizi_hiz_yolu.test.tpr` "golgeleme".
+
+**Aynı sınıf, kapanışta (2026-12-26):** üst düzey bloktaki `float gi`'yi yakalayan lambda, aynı adlı global `int gi`'nin
+tipini alıp 5 yerine 4 veriyordu: program kökü `func_stack`'te yok, "dışarıda yakalanmış mı" sorusu orada bakmıyordu
+(`NumState::root`). Kod üretilirken ada göre soru **sorma**: kapsam zinciri adı gerçek bildirime çözmüş durumda, tip
+`decl_type_p1`'den (yakalanan yerelde de) okunur; orada bulunmayan ad global'dir. Eski rastgele taramalarda kapanış hiç
+yoktu, o yüzden yeşildi; beklenen değeri kendi hesaplayan üretici hatalı derleyicide 81 programın 6'sını yakaladı.
+Kapı: `tests/native_sayilar.test.tpr` "ic blok".
+
 ## 8. Motor tuzakları — **ayrı depoda**
 
 Motorun C++ çekirdeğine ait tuzaklar (8a–8ap) 2026-09-20'de motorla birlikte
