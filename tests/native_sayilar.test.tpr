@@ -254,7 +254,12 @@ func golge_yaz(): int { for (int gz = 0; gz < 2; gz++) { } gz = "yeni"; return g
 func golge_tip(int s): float { float r = 0.0; if (s > 0) { float gt = 3; r = gt / 2; gt = 5; r = r + gt / 2; } return r + gt / 2; }
 func golge_catch(): str { str r = ""; try { throw "h"; } catch (gh) { r = r + gh; gh = 3; r = r + toString(gh / 2); } return r + toString(gh + 1); }
 func golge_catch_yerel(): float { float e = 7; int k = 2; try { k = 5; throw "h"; } catch (e) { k++; } e = 9; return e / 2 + k; }
+func golge_param(float x, int[] d): float { for (x in d) { x = 3; } x = 7; return x / 2; }
+func golge_param_catch(float x): float { try { throw "h"; } catch (x) { x = 1; } x = 7; return x / 2; }
 func run_blok_golgesi() {
+    int[] d = [4, 5];
+    assert(golge_param(1.5, d) == 3.5, "for-in sonrasi float parametre");
+    assert(golge_param_catch(1.5) == 3.5, "catch sonrasi float parametre");
     assert_eq_str(golge_catch(), "h13.5");
     assert(golge_catch_yerel() == 10.5, "catch adi yerel float'i ezmez");
     assert_eq_str(golge_blok(1), "metin");

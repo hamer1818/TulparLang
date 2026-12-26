@@ -8088,6 +8088,14 @@ struct NumCodegenEnv : NumEnv {
       if (it != fi.decl.end()) {
         LocalVar *v = get_local_var(b, name);
         if (v && v->decl_type_p1) return (DataType)(v->decl_type_p1 - 1);
+        // Bildirim tipi kaydi olmayan yerel PARAMETREdir (VAR_DECL, for-in ve
+        // catch adlari kaydediliyor): `float x` ... `for (x in d)` ... `x = 7`.
+        ASTNode_C *fn = b->current_function_node;
+        if (v && fn->type != AST_PROGRAM)
+          for (int i = 0; i < fn->param_count; i++)
+            if (fn->parameters && fn->parameters[i] && fn->parameters[i]->name &&
+                strcmp(fn->parameters[i]->name, name) == 0)
+              return fn->parameters[i]->data_type;
         if (!fi.ambig.count(name)) return TYPE_UNKNOWN;
       }
     }

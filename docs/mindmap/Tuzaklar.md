@@ -2717,7 +2717,7 @@ Onun yazamadığı gövde `native_abi_eligible`da reddedilir (`native_stores_ok`
 karar saklanır çünkü imza ile gövde ayrı geçişlerde üretiliyor.
 Kapı: `tests/native_sayilar.test.tpr` "native abi".
 
-## 7ah. Ad ≠ değişken: ad tabanlı çözümleme blok kapsamını görmez (2026-12-25)
+## 7aj. Ad ≠ değişken: ad tabanlı çözümleme blok kapsamını görmez (2026-12-25)
 
 `llvm_num_types.cpp` fonksiyon başına ad → tip tutuyor. `if (s) { int z = 1; }
 print(z);` içinde iki ayrı `z` var; çözümleme ikisini de iç blokun `int`i
