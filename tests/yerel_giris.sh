@@ -9,7 +9,8 @@
 # Kapi:
 #   1. YAPI (optimizasyon oncesi IR): `t_qs.n` var ve main ONU dogrudan
 #      cagiriyor; `t_qs.f` girisinde `.n`ye dagitim var; parametresi yeniden
-#      baglanan `azalt`ta ve esikten buyuk govdede `.n` yok;
+#      baglanan ama hep `int` kalan `azalt`ta `.n` VAR; parametresini bir
+#      kapanisin yakaladigi `karisik`ta ve esikten buyuk govdede `.n` yok;
 #   2. KAPATMA ANAHTARI: TULPAR_NO_YEREL_GIRIS=1 ile hicbir `.n` yok (iki yon);
 #   3. ANLAM: tests/yerel_giris.test.tpr acik ve kapali derlemede geciyor,
 #      ciktilar birebir ayni;
@@ -38,6 +39,11 @@ func azalt(int[] d, int n) {
     return s;
 }
 print(azalt(a, 4));
+func karisik(int[] d, int n) {
+    var g = (x) => x + n;
+    return g(len(d) - len(d));
+}
+print(karisik(a, 7));
 EOF
 # Esikten (100 AST dugumu) buyuk govde: 60 deyim.
 {
@@ -63,9 +69,12 @@ fdisp=0
 [ -f "$LL" ] && fdisp=$(awk '/^define .*@t_qs\.f\(/,/^}/' "$LL" | grep -c 'call .*@t_qs\.n(')
 if [ "$fdisp" -ge 1 ]; then gecti "t_qs.f girisi etiketler INT ise t_qs.n'ye dagitiyor"
 else dustu "t_qs.f'de .n dagitimi yok"; fi
-if [ -f "$LL" ] && ! grep -q '@t_azalt\.n(' "$LL" && ! grep -q '@t_buyuk\.n(' "$LL" &&
-   grep -q '@t_azalt\.f(' "$LL" && grep -q '@t_buyuk\.f(' "$LL"; then
-    gecti "yeniden baglanan parametre (azalt) ve esikten buyuk govde (buyuk): .n yok"
+if [ -f "$LL" ] && grep -q '^define internal .*@t_azalt\.n(' "$LL"; then
+    gecti "yeniden baglanan ama hep int kalan parametre (azalt): .n var"
+else dustu "azalt.n yok — yeniden baglanan int parametre kutulu kaliyor"; fi
+if [ -f "$LL" ] && ! grep -q '@t_karisik\.n(' "$LL" && ! grep -q '@t_buyuk\.n(' "$LL" &&
+   grep -q '@t_karisik\.f(' "$LL" && grep -q '@t_buyuk\.f(' "$LL"; then
+    gecti "kapanisin yakaladigi parametre (karisik) ve esikten buyuk govde (buyuk): .n yok"
 else dustu "uygun olmayan fonksiyona .n uretildi (ya da .f yok)"; fi
 
 # 2. kapatma anahtari
@@ -77,8 +86,8 @@ else dustu "kapatma anahtari calismiyor"; fi
 # `tr -d '\r'`: Windows'ta ikili satirlari CRLF ile bitiriyor (CI'da olculdu).
 o_on=$(cd "$TMP" && BENCH_N=20000 ./on 2>&1 | tr -d '\r')
 o_off=$(cd "$TMP" && BENCH_N=20000 ./off 2>&1 | tr -d '\r')
-if [ -n "$o_on" ] && [ "$o_on" = "$o_off" ] && [[ "$o_on" == *" 0"$'\n'"10"$'\n'"3660" ]]; then
-    gecti "qsort (20 000) + azalt + buyuk: acik/kapali cikti ayni, bozuk sira 0"
+if [ -n "$o_on" ] && [ "$o_on" = "$o_off" ] && [[ "$o_on" == *" 0"$'\n'"10"$'\n'"7"$'\n'"3660" ]]; then
+    gecti "qsort (20 000) + azalt + karisik + buyuk: acik/kapali cikti ayni, bozuk sira 0"
 else dustu "cikti: acik '$o_on' / kapali '$o_off'"; fi
 
 # 3. anlam

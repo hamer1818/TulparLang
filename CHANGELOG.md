@@ -20,12 +20,49 @@ tag still works;
 - Döngü değişkeni dizinin eleman tipini taşıyor (`["a"]` → `str`, `var` ile aynı kural: sonradan başka tipte değer
   atamak uyarıdır); eleman tipi bilinmiyorsa ve `catch` değişkeninde tip yok, denetim de yok.
 
+### Hız — fonksiyon içindeki `int` ve `float` gerçek makine sayısı
+
+- Bir fonksiyonun `int`/`float` yereli, tipi kanıtlanabiliyorsa artık 16 baytlık etiketli kutuda değil ham
+  `i64`/`double` olarak duruyor; `float` parametreler de öyle geçiyor. Kod değişikliği gerekmez. Ölçüldü (Xeon 2,3 GHz,
+  LLVM 18, bir önceki `main` ile yan yana): matris çarpımı 195 → 17,5 ms, mandelbrot 169 → 54, collatz 616 → 135,
+  Newton karekökü 195 → 33, nbody 82 → 53.
+- `s[i]` ve `chr()` her çağrıda yeni dizgi ayırmıyor (1 milyon karakter gezme 26 → 12 ms).
+
+### Hız — struct dizileri
+
+- `f(ps[i], ps[j])` struct elemanını nesneye kutulamadan geçiriyor: 200 bin eleman × 20 tur 2248 → 18 ms (C: 14).
+- `ps[i].x += e`, `ps[i].k++` ham işlem (32 → 12 ms); `for (p in ps)` 26 → 11 ms; `float dx = a.x - b.x` gibi
+  yereller artık ham `double`.
+- `var ps = []` / `json ps = []` içindeki struct'lar hâlâ nesne; hız için dizinin tipini yazın: `P[] ps = [];`.
+
+### Değişti — davranış
+
+- **`float` bildirilen değişken gerçekten `float`:** `float x = 7; x / 2` artık `3.5` (eskiden `3`). Aynı kural
+  parametre, dönüş, global ve `float[]` elemanı için de geçerli.
+- **`float[]` elemanına başka bir ad üzerinden dizgi/nesne yazılıp** eleman sayı olarak okunursa artık yakalanabilir bir
+  hata. `int x = nesne["k"]` gibi tipi çalışırken belli olan atamalar eskisi gibi: değer olduğu gibi saklanır.
+- **Tanımsız ad ifade içinde de derleme hatası:** `int a = 5 + yok;` eskiden derlenip `0` basıyordu.
+
+### Düzeltildi
+
+- `contains(nesne, "anahtar")` her zaman `false` dönüyordu.
+- `: int` dönen fonksiyona eksik argüman verilince çöp sayı okunuyordu; eksikler artık `0`.
+- `: int` dönen fonksiyondan `float` bir globale yazılan değer kayboluyordu.
+
 ### Düzeltildi — iç kapsamdaki yerel "henüz başlatılmadı" uyarısı almıyor
 
 - Üst düzeyde `for (int i = 0; ...) { print(i); }` ardından `int i = 5;` doğru programdı ama "'i' HENUZ BASLATILMADI"
   uyarısı alıyor, `--strict` ile derlenmiyordu; `if`/`while` gövdesindeki yereller de öyle. Denetim yalnız ada bakıyordu.
   Bildiriminden önce okunan global (blok kapandıktan sonra ya da `{ int x = x + 1; }` içinde de) hâlâ raporlanır.
   Üretilen kod değişmedi.
+
+### Düzeltildi — import edilen modüldeki kapanışlar yakalama yapmıyordu
+
+- Modülde yazılan kapanış, yakaladığı değişkeni sessizce `null` okuyordu; ona yazan kapanış ya da üst düzey blokta
+  üretilen kapanış programı çökertebiliyordu. Artık fonksiyon içinde, üst düzey döngüde ve üst düzey blokta ana
+  dosyadakiyle aynı sonucu verir; iç içe ve takma adlı (`as`) import'larda da.
+- Modülün değişkenleri, ana dosyada yakalanan aynı adlı blok yereliyle karışmaz.
+- Kapı: `tests/modul_kapanis.test.tpr`.
 
 ### Düzeltildi — tip denetleyicisi blok kapsamını izliyor
 
@@ -50,6 +87,21 @@ tag still works;
 - Bir kapanışın yakaladığı for-in değişkeni, fonksiyondaki aynı adlı dış değişkeni 0'a çeviriyordu
   (`var a = [5, 6]; for (a in [7, 8]) { push(fs, () => a); }` sonrası `len(a)` 0). Düzeldi.
 - Kapı: `tests/forin_ayni_ad.test.tpr`; kural `docs/SPEC.md` §4.1'de.
+
+### Düzeltildi — aynı adı gölgeleyen değişkeni kapanış yanlış yakalıyordu
+
+- **Üst düzeyde global'le aynı adlı döngü değişkeni ya da blok yereli hiç yakalanmıyordu:**
+  `var a = 1; for (a in [7, 8]) { push(fs, () => a); }` kapanışları `null null` veriyordu (doğrusu `7 8`);
+  `for (int a = ...)` de öyleydi, gövdede/`try` içinde bildirilen ad süreci çökertebiliyordu. `if (true) { int a = 7; ... }`
+  7'yi yakalamadan, `main`'in yığın yuvasından okuyordu — şans eseri doğruydu.
+- **Fonksiyonda aynı adlı bildirimler tek yuvayı paylaşıyordu:** içteki gölge dıştaki değişkeni eziyor, kardeş
+  bloklardaki `int z = 4` / `int z = 5` kapanışlarının ikisi de `5` veriyordu. Artık her bildirim ayrı bir değişken.
+- `catch (e)` ve `match` deseninde bağlanan adlar kapanışlarca yakalanabiliyor (eskiden çöküyordu); `match` bağlaması
+  aynı adlı dıştaki değişkeni koldan sonra ezmiyor.
+- Bir değişkene yalnız **yazan** kapanış da onu yakalıyor (eskiden çöküyordu); yakalanan değişkende `+=` ailesi
+  derleniyor (eskiden "bileşik atamada tanımsız").
+- Global'i doğrudan okuyup yazan kapanışlar değişmedi: yakalama yapılmıyor.
+- Kapı: `tests/golge_yakalama.test.tpr` (15 test; eski derleyicide paket çöküyor).
 
 ### Düzeltildi — Türkçe karakterli ya da boşluklu kullanıcı adı
 

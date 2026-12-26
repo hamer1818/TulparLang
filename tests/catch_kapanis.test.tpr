@@ -1,0 +1,247 @@
+import "test";
+
+// CATCH DEGISKENI + KAPANIS YAKALAMA (Tuzaklar 7ag).
+//
+// Hata (2026-12-25): yakalama analizi `catch (e)`yi hic bilmiyordu.
+//   * `catch (e) { g = () => e; }` -> derleyici SIGSEGV (lambda, dis
+//     fonksiyonun alloca'sina erisiyordu); ust duzeyde `null`.
+//   * distaki ayni adli `e` yakalanmissa catch icindeki `e` DISTAKINI okuyor,
+//     catch icinde ona yazmak distakini eziyordu.
+// Catch degiskeninin yuvasi dugume bagli bir anahtarla ayrilir; distaki adin
+// yuvasiyla cakismaz. Kapsam tarafi: tests/catch_kapsam.test.tpr.
+
+// ----- Catch icinde lambda -------------------------------------------------
+
+func basit(): str { var g = null; try { throw "h"; } catch (e) { g = () => e; } return g(); }
+func iki_kat(): str {
+    var g = null;
+    try { throw "h"; } catch (e) { g = () => () => e; }
+    var k = g();
+    return k();
+}
+// Kapanis ve catch govdesi AYNI yuvayi paylasir (iki yonde yazma).
+func paylasim(): int {
+    var g = null;
+    var s = null;
+    try { throw 1; } catch (e) {
+        g = () => e;
+        s = () => { e = e + 1; };
+        s();
+        e = e + 10;
+        e++;
+    }
+    s();
+    return g();
+}
+func nesne(): str {
+    var g = null;
+    try { throw { "kod": 5, "ad": "z" }; } catch (e) { e.kod = 6; g = () => e.ad + e.kod; }
+    return g();
+}
+// Yakalanan ad dolayli cagriliyor.
+func cagri(): int { var g = null; try { throw (x) => x + 1; } catch (e) { g = () => e(4); } return g(); }
+// Lambda icindeki try/catch: her cagri kendi ortaminda.
+func lambda_ici(): str {
+    var yap = (p) => { var h = null; try { throw p; } catch (e) { h = () => e + p; } return h; };
+    var a = yap("x");
+    var b = yap("y");
+    return a() + b();
+}
+func native_int(int x): int {
+    int r = 0;
+    try { throw x + 1; } catch (e) { var g = () => e; r = g(); }
+    return r;
+}
+func tc_lambda() {
+    assert_eq_str(basit(), "h");
+    assert_eq_str(iki_kat(), "h");
+    assert_eq_int(paylasim(), 14);
+    assert_eq_str(nesne(), "z6");
+    assert_eq_int(cagri(), 5);
+    assert_eq_str(lambda_ici(), "xxyy");
+    assert_eq_int(native_int(4), 5);
+}
+
+// ----- Dista yakalanan ayni ad ---------------------------------------------
+
+// Yalniz distaki yakalaniyor: catch yigin yuvasinda, distaki ortamda.
+func dis_yakalanan(): str {
+    var e = "dis";
+    var g = null;
+    str s = "";
+    try { throw "h"; } catch (e) { s = s + e; e = "ezdi"; s = s + e; }
+    g = () => e;
+    return s + ":" + g() + ":" + e;
+}
+// Ikisi de yakalaniyor: iki ayri yuva, birine yazmak oburune dokunmaz.
+func ikisi_yakalanan(): str {
+    var e = "dis";
+    var g = () => e;
+    var h = null;
+    try { throw "h"; } catch (e) { h = () => e; e = "ic"; }
+    e = e + "2";
+    return h() + ":" + g() + ":" + e;
+}
+func param_yakalanan(e): str {
+    var g = () => e;
+    var h = null;
+    try { throw "h"; } catch (e) { h = () => e; }
+    return g() + ":" + h() + ":" + e;
+}
+// finally distakini yakalar.
+func finally_yakalama(): str {
+    var e = "dis";
+    var g = null;
+    var h = null;
+    try { throw "h"; } catch (e) { g = () => e; } finally { h = () => e; }
+    return g() + ":" + h();
+}
+var ge = "global";
+func global_yakalama(): str {
+    var g = null;
+    try { throw "h"; } catch (ge) { g = () => ge; }
+    var k = () => ge;
+    return g() + ":" + k();
+}
+// Ayni adli iki kardes catch: ayri dugum, ayri yuva.
+func kardes(): str {
+    var g = null;
+    var h = null;
+    try { throw "a"; } catch (e) { g = () => e; }
+    try { throw "b"; } catch (e) { h = () => e; }
+    return g() + h();
+}
+func tc_ayni_ad() {
+    assert_eq_str(dis_yakalanan(), "hezdi:dis:dis");
+    assert_eq_str(ikisi_yakalanan(), "ic:dis2:dis2");
+    assert_eq_str(param_yakalanan("p"), "p:h:p");
+    assert_eq_str(finally_yakalama(), "h:dis");
+    assert_eq_str(global_yakalama(), "h:global");
+    assert_eq_str(kardes(), "ab");
+}
+
+// ----- Dongu icinde catch: her iterasyon kendi yuvasi ----------------------
+
+func topla(a): str {
+    str s = "";
+    for (int k = 0; k < length(a); k++) { var q = a[k]; s = s + q() + ";"; }
+    return s;
+}
+func dongu_for(): str {
+    var a = [];
+    for (int i = 0; i < 3; i++) { try { throw "h" + i; } catch (e) { push(a, () => e); } }
+    return topla(a);
+}
+func dongu_forin(): str {
+    var a = [];
+    for (x in [1, 2, 3]) { try { throw "h" + x; } catch (e) { push(a, () => e); } }
+    return topla(a);
+}
+// Dongu degiskeni de yakalaniyor.
+func dongu_forin_ikisi(): str {
+    var a = [];
+    for (x in [1, 2, 3]) { try { throw "h" + x; } catch (e) { push(a, () => e + x); } }
+    return topla(a);
+}
+func dongu_while(): str {
+    var a = [];
+    int i = 0;
+    while (i < 3) {
+        i++;
+        try { throw "h" + i; } catch (e) { push(a, () => e); if (i == 2) { continue; } }
+    }
+    return topla(a);
+}
+// Dongu DISINDA yakalanan ayni ad: dongu ortami distakini gizlemez.
+func dongu_dis_ad(): str {
+    var e = "dis";
+    var a = [];
+    push(a, () => e);
+    for (int i = 0; i < 2; i++) { try { throw "h" + i; } catch (e) { push(a, () => e); } push(a, () => e); }
+    return topla(a);
+}
+// Dongu catch'in ICINDE: catch degiskeni paylasilir, dongu degiskeni degil.
+func catch_icinde_dongu(): str {
+    var a = [];
+    try { throw "q"; } catch (e) { for (int i = 0; i < 2; i++) { push(a, () => e + i); } }
+    return topla(a);
+}
+func tc_dongu() {
+    assert_eq_str(dongu_for(), "h0;h1;h2;");
+    assert_eq_str(dongu_forin(), "h1;h2;h3;");
+    assert_eq_str(dongu_forin_ikisi(), "h11;h22;h33;");
+    assert_eq_str(dongu_while(), "h1;h2;h3;");
+    assert_eq_str(dongu_dis_ad(), "dis;h0;dis;h1;dis;");
+    assert_eq_str(catch_icinde_dongu(), "q0;q1;");
+}
+
+// ----- Ic ice catch --------------------------------------------------------
+
+func ic_ice(): str {
+    var g = null;
+    var h = null;
+    str s = "";
+    try { throw "a"; } catch (e) {
+        g = () => e;
+        try { throw "b"; } catch (e) { h = () => e; s = s + e; }
+        s = s + e;
+    }
+    return s + ":" + g() + h();
+}
+// Yalniz ictekini yakalayan lambda distaki catch'i bozmaz (ve tersi).
+func ic_ice_farkli_ad(): str {
+    var g = null;
+    try { throw "a"; } catch (d) {
+        try { throw "b"; } catch (e) { g = () => d + e; }
+    }
+    return g();
+}
+func ic_ice_dongu(): str {
+    var a = [];
+    for (int i = 0; i < 2; i++) {
+        try { throw "a" + i; } catch (e) {
+            for (int j = 0; j < 2; j++) { try { throw "b" + i + j; } catch (e) { push(a, () => e); } }
+            push(a, () => e);
+        }
+    }
+    return topla(a);
+}
+func tc_ic_ice() {
+    assert_eq_str(ic_ice(), "ba:ab");
+    assert_eq_str(ic_ice_farkli_ad(), "ab");
+    assert_eq_str(ic_ice_dongu(), "b00;b01;a0;b10;b11;a1;");
+}
+
+// ----- Ust duzey -----------------------------------------------------------
+
+var ug = null;
+var uh = null;
+var uk = null;
+var ub = [];
+str ublok = "";
+str ust_ad = "ust";
+try { throw "h"; } catch (e) { ug = () => e; e = e + "2"; }
+// Ayni adli bir GLOBAL var: catch degiskeni yine kendi yuvasinda.
+try { throw "h"; } catch (ust_ad) { uh = () => ust_ad; }
+for (int i = 0; i < 3; i++) { try { throw "h" + i; } catch (e) { push(ub, () => e); } }
+if (true) {
+    var e = "dis";
+    var g = () => e;
+    try { throw "h"; } catch (e) { ublok = ublok + e; uk = () => e; }
+    ublok = ublok + ":" + g() + ":" + e;
+}
+func tc_ust_duzey() {
+    assert_eq_str(ug(), "h2");
+    assert_eq_str(uh(), "h");
+    assert_eq_str(ust_ad, "ust");
+    assert_eq_str(topla(ub), "h0;h1;h2;");
+    assert_eq_str(ublok, "h:dis:dis");
+    assert_eq_str(uk(), "h");
+}
+
+test("catch icinde lambda", "tc_lambda");
+test("dista yakalanan ayni ad", "tc_ayni_ad");
+test("dongu icinde catch", "tc_dongu");
+test("ic ice catch", "tc_ic_ice");
+test("ust duzey", "tc_ust_duzey");
+test_summary();

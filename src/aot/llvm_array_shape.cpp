@@ -1931,7 +1931,7 @@ static bool iv_int_closed(IvCtx *c, ASTNode_C *e) {
     int k = iv_find(c, e->name);
     if (k < 0) return false;
     if (c->in_p[k]) return true;
-    return c->ncls[k] == TIV_NATIVE && !c->declared[k];
+    return (c->ncls[k] == TIV_NATIVE || c->ncls[k] == TIV_NATIVE_YEREL) && !c->declared[k];
   }
   case AST_UNARY_OP:
     return e->op == TOKEN_MINUS && iv_int_closed(c, e->left);
@@ -1961,7 +1961,8 @@ static bool iv_check(ASTNode_C *n, void *pv) {
     ASTNode_C *t = n->left;
     if (t->index && t->index->type == AST_STRING_LITERAL) return true;   // dizide hata
     int k = (t->left && t->left->type != AST_IDENTIFIER) ? -1 : iv_find(c, iv_base(t));
-    if (k >= 0 && (c->ncls[k] == TIV_STRUCT || c->ncls[k] == TIV_NATIVE)) return true;
+    if (k >= 0 && (c->ncls[k] == TIV_STRUCT || c->ncls[k] == TIV_NATIVE ||
+                   c->ncls[k] == TIV_NATIVE_YEREL)) return true;
     bool ok = n->type == AST_INCREMENT || n->type == AST_DECREMENT ||
               (n->type == AST_ASSIGNMENT && iv_int_closed(c, n->right)) ||
               (n->type == AST_COMPOUND_ASSIGN && iv_compound_ok(n->op) &&
@@ -2076,7 +2077,11 @@ extern "C" int tulpar_int_local_plan(ASTNode_C *loop, ASTNode_C *fn_body,
     }
   }
   if (!c->bad) {
-    if (p->n_cand + p->n_decl == 0) {
+    // Zaten native duran yereller golge istemez ama dongu ayni dongudur:
+    // onlarin da dizi okumalarini kesin INT yapmak kazandirir.
+    int n_yerel = 0;
+    for (int k = 0; k < c->n; k++) n_yerel += c->ncls[k] == TIV_NATIVE_YEREL;
+    if (p->n_cand + p->n_decl + n_yerel == 0) {
       p->why = "golgelenecek int yerel yok";
     } else if (p->n_acc == 0) {
       // Kesin-INT dizi okumasi olmayan dongu (sayac + cagri, float dongusu):

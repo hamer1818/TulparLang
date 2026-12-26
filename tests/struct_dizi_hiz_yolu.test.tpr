@@ -1,0 +1,155 @@
+// Struct dizisi elemani argumanda / sayi ifadesinde (2026-12-25).
+// `f(ps[i])` elemani dogrudan geciciye KOPYALAR (eskiden nesneye kutulanip
+// geri aciliyordu), `p.x` / `ps[i].x` ham sayi, `ps[i].x += e` ham islem.
+// Buradaki her madde o hizli yollarin ANLAMI degistirmedigini sinar.
+import "test";
+
+struct P { float x; float y; int k; bool b; }
+struct Q { int a; int b; }
+struct Kucuk { f32 u; i32 v; }
+
+P[] gps = [];
+Q x = { a: 7, b: 8 };
+
+func ayni(a, b, str m) { assert(toString(a) == toString(b), m + ": " + toString(a) + " != " + toString(b)); }
+
+func mk(int i): P { P p = { x: toFloat(i), y: toFloat(i) * 0.5, k: i, b: i % 2 == 0 }; return p; }
+func doldur(int n): P[] { P[] r = []; for (int i = 0; i < n; i++) { push(r, mk(i)); } return r; }
+
+func fark(P a, P b): float { float dx = a.x - b.x; float dy = a.y - b.y; return dx * dx + dy * dy; }
+func boz(P a): float { a.x = 999.0; a.k += 5; return a.x + a.k; }
+func buyut(P a, P[] d): float { for (int i = 0; i < 200; i++) { push(d, mk(1000)); } return a.x; }
+func alan(P p): float { return p.x * p.y; }
+func topla(P a, int c, P b): int { return a.k * 100 + c * 10 + b.k; }
+func kucukTop(Kucuk k): float { return k.u + k.v; }
+func mantik(P p): bool { return p.b; }
+func yarim(P p): int { return p.k / 2; }
+func globalden(): float { return fark(gps[2], gps[0]); }
+
+func golge(): str {
+  json x = { "a": "metin" };
+  return x["a"];
+}
+func golgeBlok(int s): int {
+  int r = 0;
+  if (s > 0) { Q z = { a: 1, b: 2 }; r = z.a; }
+  else { json z = { "a": 40 }; r = z["a"]; }
+  return r + x.a;
+}
+func forTop(P[] d): float { float t = 0.0; for (p in d) { p.x += 1.0; t += p.x; } return t; }
+func forIki(P[] d, Q[] e): float {
+  float t = 0.0;
+  for (o in d) { t += o.y; }
+  for (o in e) { t += o.a; }
+  return t;
+}
+func forIc(P[] d): int {
+  int t = 0;
+  for (p in d) { for (q in d) { if (q.k == 2) { continue; } if (q.k > 3) { break; } t += p.k * q.k; } }
+  return t;
+}
+func disari(P[] d, int i): str {
+  try { float r = alan(d[i]); return "yok " + toString(r); } catch (e) { return "hata"; }
+}
+func kapanis(P[] d): float {
+  P a = d[3];
+  var f = () => a.x * 2;
+  a.x += 1.0;
+  return f();
+}
+
+json gj = { "x": "dunya", "k": 2.5 };
+func blokStruct(int s): str { if (s > 0) { P gj = mk(1); gj.x += 1.0; } var r = gj.k; return toString(r) + gj.x; }
+func forStruct(P[] d): str { float t = 0.0; for (gj in d) { t += gj.x; } var r = gj.x; return r + toString(t); }
+
+func t1() {
+  P[] d = doldur(5);
+  assert(fark(d[3], d[1]) == 5.0, "fark");
+  ayni(topla(d[1], 2, d[4]), 124, "karisik arguman");
+  ayni(topla(d[d[1].k], yarim(d[4]), d[4 - 1]), 123, "ic ice");
+  assert(d[2].alan() == 2.0, "metot bicimi");
+  assert(mantik(d[2]), "bool alan");
+  assert(!mantik(d[3]), "bool alan 2");
+  ayni(toString(yarim(d[3])), "1", "int bolme int kalir");
+}
+
+func t2() {
+  P[] d = doldur(4);
+  assert(boz(d[1]) == 1005.0, "donus");
+  assert(d[1].x == 1.0, "x");
+  ayni(d[1].k, 1, "k");
+}
+
+func t3() {
+  P[] d = doldur(1);
+  d[0].x = 42.0;
+  assert(buyut(d[0], d) == 42.0, "eski eleman");
+  ayni(len(d), 201, "boy");
+}
+
+func t4() {
+  for (int i = 0; i < 3; i++) { push(gps, mk(i)); }
+  assert(globalden() == 5.0, "global");
+  Kucuk[] ks = [];
+  Kucuk k = { u: 1.5, v: -3 };
+  push(ks, k);
+  assert(kucukTop(ks[0]) == -1.5, "f32 + i32");
+  ks[0].u += 0.25; ks[0].v -= 2; ks[0].v++;
+  assert(ks[0].u == 1.75, "f32 +=");
+  ayni(ks[0].v, -4, "i32 -= ++");
+}
+
+func t5() {
+  P[] d = doldur(4);
+  d[2].x += 0.5; d[2].x *= 2; d[2].x -= 1; d[2].x /= 2;
+  assert(d[2].x == 2.0, "float alan");
+  d[3].k += 4; d[3].k *= 3; d[3].k -= 1; d[3].k /= 6; d[3].k %= 2;
+  ayni(d[3].k, 1, "int alan");
+  d[3].k = 7; d[3].k += 1.9;
+  ayni(d[3].k, 8, "int alana float: kirpilir");
+  d[3].k <<= 2; d[3].k |= 1;
+  ayni(d[3].k, 33, "bit");
+  int once = d[3].k++;
+  ayni(once, 33, "eski deger");
+  d[3].k--; d[3].k--;
+  ayni(d[3].k, 32, "--");
+  d[1].x++;
+  assert(d[1].x == 2.0, "float ++");
+  P q = d[1]; q.x += q.y; q.k++;
+  assert(q.x == 2.5, "yerel");
+  assert(d[1].x == 2.0, "kopya");
+  str s = "yok";
+  try { d[0].k /= 0; } catch (e) { s = "hata"; }
+  ayni(s, "hata", "sifira bolme");
+}
+
+func t6() {
+  P[] d = doldur(5);
+  assert(forTop(d) == 15.0, "toplam");
+  assert(d[0].x == 0.0, "eleman degismez");
+  Q[] e = []; Q w = { a: 3, b: 4 }; push(e, w);
+  assert(forIki(d, e) == 8.0, "ayni ad iki tip");
+  ayni(forIc(d), 40, "ic ice continue/break");
+}
+
+func t7() {
+  ayni(golge(), "metin", "json yerel global struct'i golgeler");
+  ayni(golgeBlok(1), 8, "blok struct");
+  ayni(golgeBlok(0), 47, "blok json");
+  ayni(blokStruct(1), "2.5dunya", "blok struct sonrasi global json");
+  P[] d = doldur(4);
+  ayni(forStruct(d), "dunya6", "for-in sonrasi global json");
+  assert(kapanis(d) == 8.0, "yakalanan struct");
+  ayni(disari(d, 4), "hata", "ust sinir");
+  ayni(disari(d, 0 - 1), "hata", "negatif");
+  ayni(disari(d, 2), "yok " + toString(2.0), "icerde");
+}
+
+test("cagri argumani: deger", "t1");
+test("cagrilan parametreyi degistirirse eleman degismez", "t2");
+test("cagri icinde dizi buyurse kopya sarkmaz", "t3");
+test("global dizi ve dar alanlar", "t4");
+test("bilesik atama ve ++/--", "t5");
+test("for-in", "t6");
+test("golgeleme, kapanis, sinir disi", "t7");
+test_summary();

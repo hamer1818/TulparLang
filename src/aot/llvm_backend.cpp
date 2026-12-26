@@ -1,6 +1,8 @@
 // Tulpar LLVM Backend - Implementation
 // Phase 3 Fix: Printf types
 
+#include "llvm_array_shape.hpp"
+#include "llvm_num_types.hpp"
 #include "llvm_backend.hpp"
 #include "../embedded_libs.h" // Embedded libraries
 #include "../lexer/lexer.hpp"
@@ -34,10 +36,77 @@
 #include <string>
 #include <vector>
 
+// Yakalanan bildirimlerin ortam yuvalari: sahip -> bildirim dugumu -> yuva.
+// Sahip: fonksiyon, lambda, program koku ya da dongu (RFC C1). Yuva 0 her
+// ortamda kapsayan ortamin isaretcisi.
+//
+// Anahtar AD degil bildirim DUGUMU (2026-12-25): ada gore tutulurken ayni adli
+// iki bildirim (golgeleme, kardes bloklar) tek yuvayi paylasiyordu ve global'i
+// golgeleyen ust duzey bildirim hic yuva almiyordu. Bildirim dugumu:
+// AST_VARIABLE_DECL, parametre, AST_FOR_IN (dongu degiskeni), AST_TRY_CATCH
+// (catch degiskeni), desen icindeki AST_IDENTIFIER (match baglamasi).
 struct CaptureData {
-  std::unordered_map<ASTNode_C*, std::unordered_map<std::string, int>> slots;
-  std::unordered_map<ASTNode_C*, int> depths;
+  std::unordered_map<ASTNode_C*, std::unordered_map<ASTNode_C*, int>> slots;
+
+  // `owner` ortaminda `decl`in yuvasi; yakalanmiyorsa 0.
+  int slot_of(ASTNode_C *owner, ASTNode_C *decl) const {
+    auto t = slots.find(owner);
+    if (t == slots.end()) return 0;
+    auto d = t->second.find(decl);
+    return d == t->second.end() ? 0 : d->second;
+  }
+
+  // `owner` ortaminda bu ADLI bir bildirim var mi. Yalniz ada bakan sayi
+  // yuvasi kaniti icin: ayni adli bildirimlerden biri yakalaniyorsa hepsi
+  // kutulu kalir (tutucu).
+  bool has_name(ASTNode_C *owner, const char *name) const {
+    auto t = slots.find(owner);
+    if (t == slots.end()) return false;
+    for (const auto &d : t->second) {
+      const char *n = d.first->type == AST_TRY_CATCH ? d.first->catch_var
+                                                     : d.first->name;
+      if (n && std::strcmp(n, name) == 0) return true;
+    }
+    return false;
+  }
 };
+
+// Sayi yuvalari (native i64 / double yerel, parametre, ust duzey float).
+// Karar src/aot/llvm_num_types.cpp'de (saf AST kaniti); burasi onu gercek
+// yuvalara baglayan durum. Bkz. docs/mindmap/Performance.md "sayi yuvasi".
+struct NumState {
+  std::unordered_map<std::string, NumType> gtype;     // native global yuvasi
+  std::unordered_map<std::string, DataType> gdecl;    // bildirilen tip
+  std::unordered_map<std::string, FnNumInfo::StructDecl> gstruct; // `P g` / `P[] g`
+  std::unordered_map<std::string, ASTNode_C *> fns;   // cift tanim -> null
+  std::unordered_map<ASTNode_C *, FnNumInfo> info[2]; // [native_params]
+  std::unordered_map<std::string, NumType> ret;       // cagri sonucu
+  // `t_<ad>.n` govdesi uretiliyor ve parametreleri cozumlemeye gore native.
+  bool entry_body = false;
+  // `.n` imzasi cozumlemeye dayanan fonksiyonlar: sonuclari DONDURULUR (sonra
+  // kaydedilen modul cevabi degistirip imzayla govdeyi ayristirmasin).
+  std::unordered_set<ASTNode_C *> planned;
+  std::unordered_map<ASTNode_C *, bool> native_ok;    // bkz. native_stores_ok
+  // Ust duzey kodu uretilen program dugumu: func_stack'te yer almaz ama ust
+  // duzey BLOK yerelleri de yakalanabilir (bkz. num_captured_outer).
+  ASTNode_C *root = nullptr;
+};
+
+static NumState *num_state(LLVMBackend *backend) {
+  return static_cast<NumState *>(backend->num_state);
+}
+
+// Hata ayiklama derlemesinde kapali: gdb kutulu yerelleri taniyor.
+// TULPAR_NO_SAYI_YUVASI=1 kapatir (olcum / pozitif kontrol).
+static bool num_slots_enabled(LLVMBackend *backend) {
+  static int off = -1;
+  if (off < 0) {
+    const char *v = getenv("TULPAR_NO_SAYI_YUVASI");
+    off = (v && *v && *v != '0') ? 1 : 0;
+  }
+  return !off && backend->use_static_typing && !backend->di_builder;
+}
+static bool num_float_global(LLVMBackend *backend, const char *name);
 
 // Import edilen bir modulun cozulmus + ayristirilmis hali. `ast` hic
 // serbest birakilmaz (eskiden de birakilmiyordu: fonksiyon kayitlari ve
@@ -268,343 +337,262 @@ static LLVMValueRef build_checked_div(LLVMBackend *backend, LLVMValueRef l,
 
 
 
-static void collect_declared_locals(ASTNode_C *node, std::unordered_set<std::string> &declared) {
-  if (!node) return;
-  // `for (x in xs)`: x de bir bildirim (RFC C1, 2026-11-26). Eskiden
-  // sayilmiyordu: dongu govdesindeki lambda x'i yakalamiyor, kapsam zincirinde
-  // BASKA bir fonksiyonun yuvasini okuyordu — uc kapanis `null null null`.
-  if ((node->type == AST_VARIABLE_DECL || node->type == AST_FOR_IN) && node->name) {
-    declared.insert(node->name);
-  }
-  if (node->type != AST_FUNCTION_DECL && node->type != AST_LAMBDA) {
-    collect_declared_locals(node->left, declared);
-    collect_declared_locals(node->right, declared);
-    collect_declared_locals(node->body, declared);
-    collect_declared_locals(node->condition, declared);
-    collect_declared_locals(node->then_branch, declared);
-    collect_declared_locals(node->else_branch, declared);
-    collect_declared_locals(node->init, declared);
-    collect_declared_locals(node->increment, declared);
-    collect_declared_locals(node->iterable, declared);
-    collect_declared_locals(node->return_value, declared);
-    collect_declared_locals(node->index, declared);
-    collect_declared_locals(node->receiver, declared);
-    collect_declared_locals(node->callee, declared);
-    collect_declared_locals(node->try_block, declared);
-    collect_declared_locals(node->catch_block, declared);
-    collect_declared_locals(node->finally_block, declared);
-    collect_declared_locals(node->throw_expr, declared);
-    for (int i = 0; i < node->statement_count; i++) collect_declared_locals(node->statements[i], declared);
-    for (int i = 0; i < node->argument_count; i++) collect_declared_locals(node->arguments[i], declared);
-    for (int i = 0; i < node->element_count; i++) collect_declared_locals(node->elements[i], declared);
-    for (int i = 0; i < node->object_count; i++) collect_declared_locals(node->object_values[i], declared);
-  }
-}
-
-static void collect_function_declared_vars(ASTNode_C *func, std::unordered_set<std::string> &declared) {
-  for (int i = 0; i < func->param_count; i++) {
-    if (func->parameters[i] && func->parameters[i]->name) {
-      declared.insert(func->parameters[i]->name);
-    }
-  }
-  collect_declared_locals(func->body, declared);
-}
-
-static void collect_free_variables(ASTNode_C *node, 
-                                   std::unordered_set<std::string> declared_inner, 
-                                   std::unordered_set<std::string> &free_vars) {
-  if (!node) return;
-  // Iterable dongu degiskeninin kapsami DISINDA: lambdadaki `for (a in a)`
-  // distaki a'yi okur, yani a yakalanmali. Bildirimden once gez.
-  if (node->type == AST_FOR_IN)
-    collect_free_variables(node->iterable, declared_inner, free_vars);
-  if ((node->type == AST_VARIABLE_DECL || node->type == AST_FOR_IN) && node->name) {
-    declared_inner.insert(node->name);
-  }
-  if (node->type == AST_IDENTIFIER) {
-    if (node->name && declared_inner.find(node->name) == declared_inner.end()) {
-      free_vars.insert(node->name);
-    }
-  }
-  // `f(y)` — ad bir CAGRI, tanimlayici degil; ama `f` dis fonksiyonun bir
-  // yereliyse (kapanis tutan `var f = ...`) codegen cagriyi o yerel uzerinden
-  // dolayli yapar (AST_FUNCTION_CALL: get_local_var). Ad burada serbest
-  // sayilmazsa yakalanmiyordu: ic lambdanin kapsam zinciri dis fonksiyonun
-  // kapsamina uzandigi icin get_local_var BASKA bir fonksiyonun alloca'sini
-  // buluyor, okunan cop "kapanis" ya SIGSEGV ya "Hatali parametre sayisi.
-  // Beklenen: <cop>" veriyordu (2026-10-02). Ad yalniz dis fonksiyonda
-  // bildirilmisse yakalanir (NestedVisitor kesisimi), yani ust duzey
-  // fonksiyon / yerlesik adlari etkilenmez.
-  if (node->type == AST_FUNCTION_CALL && node->name && !node->callee && !node->receiver &&
-      declared_inner.find(node->name) == declared_inner.end()) {
-    free_vars.insert(node->name);
-  }
-  if (node->type == AST_FUNCTION_DECL || node->type == AST_LAMBDA) {
-    for (int i = 0; i < node->param_count; i++) {
-      if (node->parameters[i] && node->parameters[i]->name) {
-        declared_inner.insert(node->parameters[i]->name);
-      }
-    }
-    collect_free_variables(node->body, declared_inner, free_vars);
-  } else {
-    collect_free_variables(node->left, declared_inner, free_vars);
-    collect_free_variables(node->right, declared_inner, free_vars);
-    collect_free_variables(node->body, declared_inner, free_vars);
-    collect_free_variables(node->condition, declared_inner, free_vars);
-    collect_free_variables(node->then_branch, declared_inner, free_vars);
-    collect_free_variables(node->else_branch, declared_inner, free_vars);
-    collect_free_variables(node->init, declared_inner, free_vars);
-    collect_free_variables(node->increment, declared_inner, free_vars);
-    if (node->type != AST_FOR_IN)  // for-in'inki yukarida gezildi
-      collect_free_variables(node->iterable, declared_inner, free_vars);
-    collect_free_variables(node->return_value, declared_inner, free_vars);
-    collect_free_variables(node->index, declared_inner, free_vars);
-    collect_free_variables(node->receiver, declared_inner, free_vars);
-    collect_free_variables(node->callee, declared_inner, free_vars);
-    collect_free_variables(node->try_block, declared_inner, free_vars);
-    collect_free_variables(node->catch_block, declared_inner, free_vars);
-    collect_free_variables(node->finally_block, declared_inner, free_vars);
-    collect_free_variables(node->throw_expr, declared_inner, free_vars);
-    for (int i = 0; i < node->statement_count; i++) collect_free_variables(node->statements[i], declared_inner, free_vars);
-    for (int i = 0; i < node->argument_count; i++) collect_free_variables(node->arguments[i], declared_inner, free_vars);
-    for (int i = 0; i < node->element_count; i++) collect_free_variables(node->elements[i], declared_inner, free_vars);
-    for (int i = 0; i < node->object_count; i++) collect_free_variables(node->object_values[i], declared_inner, free_vars);
-  }
-}
-
-// Finds every lambda/function nested under `curr` and records which of
-// `outer_declared`'s names appear free in it — i.e. which outer locals the
-// nested function captures. Used per enclosing function AND (since the
-// 2026-07-21 top-level fix) per program root.
-struct NestedVisitor {
-      static void visit(ASTNode_C *curr, const std::unordered_set<std::string> &outer_declared, std::unordered_set<std::string> &captured_vars) {
-        if (!curr) return;
-        if (curr->type == AST_FUNCTION_DECL || curr->type == AST_LAMBDA) {
-          std::unordered_set<std::string> inner_declared;
-          for (int i = 0; i < curr->param_count; i++) {
-            if (curr->parameters[i] && curr->parameters[i]->name) {
-              inner_declared.insert(curr->parameters[i]->name);
-            }
-          }
-          std::unordered_set<std::string> free_vars;
-          collect_free_variables(curr->body, inner_declared, free_vars);
-          for (const auto &v : free_vars) {
-            if (outer_declared.find(v) != outer_declared.end()) {
-              captured_vars.insert(v);
-            }
-          }
-        }
-        visit(curr->left, outer_declared, captured_vars);
-        visit(curr->right, outer_declared, captured_vars);
-        visit(curr->body, outer_declared, captured_vars);
-        visit(curr->condition, outer_declared, captured_vars);
-        visit(curr->then_branch, outer_declared, captured_vars);
-        visit(curr->else_branch, outer_declared, captured_vars);
-        visit(curr->init, outer_declared, captured_vars);
-        visit(curr->increment, outer_declared, captured_vars);
-        visit(curr->iterable, outer_declared, captured_vars);
-        visit(curr->return_value, outer_declared, captured_vars);
-        visit(curr->index, outer_declared, captured_vars);
-        visit(curr->receiver, outer_declared, captured_vars);
-        visit(curr->callee, outer_declared, captured_vars);
-        visit(curr->try_block, outer_declared, captured_vars);
-        visit(curr->catch_block, outer_declared, captured_vars);
-        visit(curr->finally_block, outer_declared, captured_vars);
-        visit(curr->throw_expr, outer_declared, captured_vars);
-        for (int i = 0; i < curr->statement_count; i++) visit(curr->statements[i], outer_declared, captured_vars);
-        for (int i = 0; i < curr->argument_count; i++) visit(curr->arguments[i], outer_declared, captured_vars);
-        for (int i = 0; i < curr->element_count; i++) visit(curr->elements[i], outer_declared, captured_vars);
-        for (int i = 0; i < curr->object_count; i++) visit(curr->object_values[i], outer_declared, captured_vars);
-      }
-};
-
-// Walks `curr` in declaration order and assigns an env slot to every
-// VARIABLE_DECL whose name is in `captured_vars` (skipping nested
-// function/lambda subtrees — their decls belong to their own frame).
-// Formerly the function-branch-local DeclVisitor; hoisted so the program
-// root can assign slots to captured top-level scope-locals too.
+// ---- YAKALAMA ANALIZI --------------------------------------------------------
+// Hangi bildirimleri ic ice bir lambda/fonksiyon kullaniyor ve o bildirim hangi
+// ortamda yuva aliyor? Agac, kodgenin kapsam zinciriyle (enter_scope /
+// add_local) AYNI sirada ve ayni kapsamlarla yurunur; her ad kullanimi o anda
+// gorunen EN IC bildirime cozulur. Cozulen bildirim baska bir cercevenin
+// (fonksiyon / lambda / program) yereliyse yakalanir. Kodgende yeni bir
+// kapsam ya da baglama bicimi acan degisiklik burada da yapilmali.
+//
+// Global'ler yakalanmaz: lambda onlari dogrudan yuvalarindan okur. Eskiden
+// analiz ADLA calisiyordu ve ust duzeyde butun global adlari yakalanabilir
+// kumeden siliniyordu: `var a; for (a in xs) push(fs, () => a);` icindeki
+// dongu degiskeni de siliniyor, lambda main'in alloca'sini okuyordu
+// (`null null`, kimi bicimde cokme; blokta sansla dogru).
+//
 // DONGU BASINA ORTAM (RFC C1, 2026-11-26): bir dongunun KENDI bildirdigi ve
-// dongudeki bir lambdanin yakaladigi adlar — `for` init'i, `for-in`
-// degiskeni, govde bildirimleri — fonksiyonun ortaminda DEGIL, dongu
-// dugumunun tablosunda (cd->slots[dongu]) yuva alir. Codegen her iterasyona
-// kendi ortam dizisini verir (yuva 0 = kapsayan ortam), `for` artimdan once
-// degerleri yeni ortama kopyalar: JS `let` anlami — dongude uretilen her
-// kapanis kendi iterasyonunun degerini gorur. Donguden ONCE bildirilmis
-// yakalanan adlar fonksiyonun ortaminda kalir ve PAYLASILIR (eskisi gibi).
-// Eskiden butun dongu degiskenleri tek yuvayi paylasiyordu: uc kapanis
-// `30 30 30` (for), `20 20 20` (govde) basiyordu.
-static void assign_capture_decl_slots_t(ASTNode_C *curr,
-                                        const std::unordered_set<std::string> &captured_vars,
-                                        std::unordered_map<std::string, int> &table,
-                                        int &slot_idx, CaptureData *cd);
+// yakalanan adlar — `for` init'i, `for-in` degiskeni, govde bildirimleri —
+// fonksiyonun ortaminda DEGIL, dongu dugumunun tablosunda (cd->slots[dongu])
+// yuva alir. Codegen her iterasyona kendi ortam dizisini verir (yuva 0 =
+// kapsayan ortam), `for` artimdan once degerleri yeni ortama kopyalar: JS
+// `let` anlami — dongude uretilen her kapanis kendi iterasyonunun degerini
+// gorur. Donguden ONCE bildirilmis yakalanan adlar fonksiyonun ortaminda kalir
+// ve PAYLASILIR.
+class CaptureResolver {
+public:
+  explicit CaptureResolver(CaptureData *cd) : cd_(cd) {}
 
-static void assign_loop_slots(ASTNode_C *loop,
-                              const std::unordered_set<std::string> &captured_vars,
-                              std::unordered_map<std::string, int> &outer,
-                              int &outer_idx, CaptureData *cd) {
-  std::unordered_map<std::string, int> lt;
-  int li = 1;  // yuva 0 kapsayan ortam
-  if (loop->type == AST_FOR_IN && loop->name &&
-      captured_vars.count(loop->name))
-    lt[loop->name] = li++;
-  if (loop->type == AST_FOR) assign_capture_decl_slots_t(loop->init, captured_vars, lt, li, cd);
-  assign_capture_decl_slots_t(loop->body, captured_vars, lt, li, cd);
-  // Kosul / artim / yinelenen ifade bildirim tasimaz; icindeki lambdalarin
-  // bildirimleri de kendi cercevelerinin.
-  assign_capture_decl_slots_t(loop->condition, captured_vars, outer, outer_idx, cd);
-  assign_capture_decl_slots_t(loop->increment, captured_vars, outer, outer_idx, cd);
-  assign_capture_decl_slots_t(loop->iterable, captured_vars, outer, outer_idx, cd);
-  if (!lt.empty()) cd->slots[loop] = lt;
-}
+  void run(ASTNode_C *program) {
+    frame_ = owner_ = program;
+    push_scope();
+    for (int i = 0; i < program->statement_count; i++) {
+      ASTNode_C *st = program->statements[i];
+      if (st && st->type == AST_VARIABLE_DECL && st->name)
+        scopes_.back()[st->name] = new_binding(true);
+    }
+    // Fonksiyon govdeleri main'in deyimlerinden once uretilir: yalniz
+    // global'leri gorurler.
+    for (int i = 0; i < program->statement_count; i++)
+      if (is_function(program->statements[i])) walk(program->statements[i]);
+    for (int i = 0; i < program->statement_count; i++)
+      if (!is_function(program->statements[i])) walk(program->statements[i]);
+    scopes_.pop_back();
+  }
 
-static void assign_capture_decl_slots_t(ASTNode_C *curr,
-                                        const std::unordered_set<std::string> &captured_vars,
-                                        std::unordered_map<std::string, int> &table,
-                                        int &slot_idx, CaptureData *cd) {
-  if (!curr) return;
-  if (cd && (curr->type == AST_FOR || curr->type == AST_WHILE ||
-             curr->type == AST_FOR_IN)) {
-    assign_loop_slots(curr, captured_vars, table, slot_idx, cd);
-    return;
-  }
-  if (curr->type == AST_VARIABLE_DECL && curr->name) {
-    std::string name = curr->name;
-    if (captured_vars.find(name) != captured_vars.end() && table.find(name) == table.end()) {
-      table[name] = slot_idx++;
-    }
-  }
-  if (curr->type != AST_FUNCTION_DECL && curr->type != AST_LAMBDA) {
-    assign_capture_decl_slots_t(curr->left, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->right, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->body, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->condition, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->then_branch, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->else_branch, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->init, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->increment, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->iterable, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->return_value, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->index, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->receiver, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->callee, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->try_block, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->catch_block, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->finally_block, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->throw_expr, captured_vars, table, slot_idx, cd);
-    for (int i = 0; i < curr->statement_count; i++) assign_capture_decl_slots_t(curr->statements[i], captured_vars, table, slot_idx, cd);
-    for (int i = 0; i < curr->argument_count; i++) assign_capture_decl_slots_t(curr->arguments[i], captured_vars, table, slot_idx, cd);
-    for (int i = 0; i < curr->element_count; i++) assign_capture_decl_slots_t(curr->elements[i], captured_vars, table, slot_idx, cd);
-    for (int i = 0; i < curr->object_count; i++) assign_capture_decl_slots_t(curr->object_values[i], captured_vars, table, slot_idx, cd);
-  }
-}
+private:
+  struct Binding {
+    bool global = false;
+    ASTNode_C *frame = nullptr;  // bildirildigi fonksiyon / lambda / program
+    ASTNode_C *owner = nullptr;  // yuvasinin ortami: frame ya da bir dongu
+    std::vector<ASTNode_C *> decls;
+    int slot = 0;                // 0 = yakalanmiyor
+  };
 
-// Assigns env slot indices (after the existing ones) to every nested
-// VARIABLE_DECL whose name is in `captured_vars` (skipping nested
-// function/lambda subtrees — their decls belong to their own frame).
-// Formerly the function-branch-local DeclVisitor; hoisted so the program
-// root can assign slots to captured top-level scope-locals too. Dongunun
-// kendi bildirimleri dongunun tablosuna gider (yukarida).
-static void assign_capture_decl_slots(ASTNode_C *curr,
-                                      const std::unordered_set<std::string> &captured_vars,
-                                      std::unordered_map<std::string, int> &func_slots,
-                                      int &slot_idx, CaptureData *cd) {
-  assign_capture_decl_slots_t(curr, captured_vars, func_slots, slot_idx, cd);
-}
+  CaptureData *cd_;
+  ASTNode_C *frame_ = nullptr;
+  ASTNode_C *owner_ = nullptr;
+  std::vector<std::unordered_map<std::string, Binding *>> scopes_;
+  std::vector<std::unique_ptr<Binding>> pool_;
+  std::unordered_map<ASTNode_C *, int> last_slot_;
 
-static void analyze_module_captures(LLVMBackend *backend, ASTNode_C *node, int depth, ASTNode_C *current_func) {
-  if (!node) return;
-  if (node->type == AST_PROGRAM) {
-    // Top-level capture analysis (2026-07-21). Direct-child var decls become
-    // real globals (Pass 0.1) that lambdas read without capture machinery,
-    // but a var declared in a NESTED top-level scope — a for-init
-    // (`for (int k = ...)`), an if/while-block local — lives on main's
-    // stack. Before this, no cd->slots entry was ever computed for the
-    // program node, so a top-level lambda referencing such a var found
-    // nothing and its body read nullptr/garbage. Mirror the per-function
-    // analysis with the program root as "the function" and its nested
-    // (non-global, non-function) decls as the capturable set.
-    CaptureData *pcd = (CaptureData*)backend->capture_data;
-    pcd->depths[node] = 0;
-    std::unordered_set<std::string> top_declared;
-    std::unordered_set<std::string> top_globals;
-    for (int i = 0; i < node->statement_count; i++) {
-      ASTNode_C *st = node->statements[i];
-      if (!st) continue;
-      if (st->type == AST_VARIABLE_DECL) {
-        if (st->name) top_globals.insert(st->name);
-        continue;  // globals need no capture; initializer lambdas are fine
-      }
-      if (st->type == AST_FUNCTION_DECL) continue;
-      collect_declared_locals(st, top_declared);
-    }
-    for (const auto &g : top_globals) top_declared.erase(g);
-    if (!top_declared.empty()) {
-      std::unordered_set<std::string> top_captured;
-      for (int i = 0; i < node->statement_count; i++) {
-        ASTNode_C *st = node->statements[i];
-        if (!st || st->type == AST_FUNCTION_DECL) continue;
-        NestedVisitor::visit(st, top_declared, top_captured);
-      }
-      if (!top_captured.empty()) {
-        int pslot = 1;  // slot 0 is the parent-env pointer, as everywhere
-        for (int i = 0; i < node->statement_count; i++) {
-          ASTNode_C *st = node->statements[i];
-          if (!st || st->type == AST_FUNCTION_DECL) continue;
-          assign_capture_decl_slots(st, top_captured, pcd->slots[node], pslot, pcd);
-        }
-      }
-    }
-    for (int i = 0; i < node->statement_count; i++) {
-      if (node->statements[i]->type == AST_FUNCTION_DECL) {
-        analyze_module_captures(backend, node->statements[i], 0, node->statements[i]);
-      } else {
-        analyze_module_captures(backend, node->statements[i], 0, node);
-      }
-    }
-    return;
+  static bool is_function(ASTNode_C *n) {
+    return n && (n->type == AST_FUNCTION_DECL || n->type == AST_LAMBDA);
   }
-  CaptureData *cd = (CaptureData*)backend->capture_data;
-  if (node->type == AST_FUNCTION_DECL || node->type == AST_LAMBDA) {
-    cd->depths[node] = depth;
-    std::unordered_set<std::string> declared;
-    collect_function_declared_vars(node, declared);
-    std::unordered_set<std::string> captured;
-    NestedVisitor::visit(node->body, declared, captured);
-    int slot = 1;
-    for (int i = 0; i < node->param_count; i++) {
-      if (node->parameters[i] && node->parameters[i]->name) {
-        std::string name = node->parameters[i]->name;
-        if (captured.find(name) != captured.end()) {
-          cd->slots[node][name] = slot++;
-        }
+
+  void push_scope() { scopes_.emplace_back(); }
+
+  Binding *new_binding(bool global) {
+    pool_.emplace_back(new Binding());
+    Binding *b = pool_.back().get();
+    b->global = global;
+    b->frame = frame_;
+    b->owner = owner_;
+    return b;
+  }
+
+  Binding *lookup(const char *name) {
+    for (auto s = scopes_.rbegin(); s != scopes_.rend(); ++s) {
+      auto it = s->find(name);
+      if (it != s->end()) return it->second;
+    }
+    return nullptr;
+  }
+
+  void use(const char *name) {
+    Binding *b = name ? lookup(name) : nullptr;
+    if (!b || b->global || b->frame == frame_ || b->slot) return;
+    b->slot = ++last_slot_[b->owner];
+    for (ASTNode_C *d : b->decls) cd_->slots[b->owner][d] = b->slot;
+  }
+
+  // `var x = ..` AYNI kapsamda ikinci kez: ayni degisken (scope_decl_slot),
+  // yani ayni yuva.
+  void declare_var(ASTNode_C *decl) {
+    if (!decl->name) return;
+    auto it = scopes_.back().find(decl->name);
+    if (it != scopes_.back().end()) {
+      Binding *b = it->second;
+      if (b->global) return;  // kok kapsamda global'in yeniden yazimi
+      if (b->owner == owner_) {
+        b->decls.push_back(decl);
+        if (b->slot) cd_->slots[b->owner][decl] = b->slot;
+        return;
       }
     }
-    assign_capture_decl_slots(node->body, captured, cd->slots[node], slot, cd);
-    analyze_module_captures(backend, node->body, depth + 1, node);
-    return;
+    declare(decl, decl->name);
   }
-  analyze_module_captures(backend, node->left, depth, current_func);
-  analyze_module_captures(backend, node->right, depth, current_func);
-  analyze_module_captures(backend, node->body, depth, current_func);
-  analyze_module_captures(backend, node->condition, depth, current_func);
-  analyze_module_captures(backend, node->then_branch, depth, current_func);
-  analyze_module_captures(backend, node->else_branch, depth, current_func);
-  analyze_module_captures(backend, node->init, depth, current_func);
-  analyze_module_captures(backend, node->increment, depth, current_func);
-  analyze_module_captures(backend, node->iterable, depth, current_func);
-  analyze_module_captures(backend, node->return_value, depth, current_func);
-  analyze_module_captures(backend, node->index, depth, current_func);
-  analyze_module_captures(backend, node->receiver, depth, current_func);
-  analyze_module_captures(backend, node->callee, depth, current_func);
-  analyze_module_captures(backend, node->try_block, depth, current_func);
-  analyze_module_captures(backend, node->catch_block, depth, current_func);
-  analyze_module_captures(backend, node->finally_block, depth, current_func);
-  analyze_module_captures(backend, node->throw_expr, depth, current_func);
-  for (int i = 0; i < node->statement_count; i++) analyze_module_captures(backend, node->statements[i], depth, current_func);
-  for (int i = 0; i < node->argument_count; i++) analyze_module_captures(backend, node->arguments[i], depth, current_func);
-  for (int i = 0; i < node->element_count; i++) analyze_module_captures(backend, node->elements[i], depth, current_func);
-  for (int i = 0; i < node->object_count; i++) analyze_module_captures(backend, node->object_values[i], depth, current_func);
-}
+
+  // Yeni bir baglama (parametre, for-in, catch, match): ayni adliyi golgeler.
+  void declare(ASTNode_C *decl, const char *name) {
+    if (!name) return;
+    Binding *b = new_binding(false);
+    b->decls.push_back(decl);
+    scopes_.back()[name] = b;
+  }
+
+  void declare_pattern(ASTNode_C *pat) {
+    if (!pat) return;
+    if (pat->type == AST_IDENTIFIER) {
+      if (pat->name && strcmp(pat->name, "_") != 0) declare(pat, pat->name);
+    } else if (pat->type == AST_UNARY_OP && pat->op == TOKEN_DOTDOT) {
+      declare_pattern(pat->left);
+    } else if (pat->type == AST_ARRAY_LITERAL) {
+      for (int i = 0; i < pat->element_count; i++) declare_pattern(pat->elements[i]);
+    } else if (pat->type == AST_OBJECT_LITERAL) {
+      for (int i = 0; i < pat->object_count; i++) declare_pattern(pat->object_values[i]);
+    }
+  }
+
+  void walk_function(ASTNode_C *fn) {
+    ASTNode_C *saved_frame = frame_, *saved_owner = owner_;
+    frame_ = owner_ = fn;
+    push_scope();
+    for (int i = 0; i < fn->param_count; i++)
+      if (fn->parameters[i]) declare(fn->parameters[i], fn->parameters[i]->name);
+    walk(fn->body);
+    scopes_.pop_back();
+    frame_ = saved_frame;
+    owner_ = saved_owner;
+  }
+
+  void walk(ASTNode_C *n) {
+    if (!n) return;
+    switch (n->type) {
+    case AST_FUNCTION_DECL:
+    case AST_LAMBDA:
+      walk_function(n);
+      return;
+    case AST_BLOCK:
+      push_scope();
+      walk_children(n);
+      scopes_.pop_back();
+      return;
+    case AST_VARIABLE_DECL:
+      walk_children(n);  // ilk deger bildirimden ONCE: `int a = a + 1`
+      declare_var(n);
+      return;
+    case AST_FOR: {
+      ASTNode_C *saved = owner_;
+      owner_ = n;
+      push_scope();
+      walk(n->init);
+      walk(n->condition);
+      push_scope();
+      walk(n->body);
+      scopes_.pop_back();
+      walk(n->increment);
+      scopes_.pop_back();
+      owner_ = saved;
+      return;
+    }
+    case AST_FOR_IN: {
+      walk(n->iterable);
+      ASTNode_C *saved = owner_;
+      owner_ = n;
+      push_scope();
+      declare(n, n->name);
+      walk(n->body);
+      scopes_.pop_back();
+      owner_ = saved;
+      return;
+    }
+    case AST_WHILE: {
+      walk(n->condition);
+      ASTNode_C *saved = owner_;
+      // Bloksuz govde kapsam acmaz: bildirimi donguden sonra da gorunur, yani
+      // dongunun iterasyon ortaminda yasayamaz.
+      if (n->body && n->body->type == AST_BLOCK) owner_ = n;
+      walk(n->body);
+      owner_ = saved;
+      return;
+    }
+    case AST_TRY_CATCH: {
+      walk(n->try_block);
+      if (n->catch_block) {
+        push_scope();  // degisken + govde kendi kapsaminda (Tuzaklar 7ag)
+        declare(n, n->catch_var);
+        walk(n->catch_block);
+        scopes_.pop_back();
+      }
+      walk(n->finally_block);
+      return;
+    }
+    case AST_MATCH:
+      walk(n->condition);
+      for (int i = 0; i < n->element_count; i++) {
+        ASTNode_C *pat = n->elements[i];
+        push_scope();
+        if (pat && (pat->type == AST_ARRAY_LITERAL || pat->type == AST_OBJECT_LITERAL))
+          declare_pattern(pat);
+        else
+          walk(pat);
+        walk(n->arguments[i]);
+        scopes_.pop_back();
+      }
+      walk(n->else_branch);
+      return;
+    case AST_FUNCTION_CALL:
+      // `f(y)` — ad bir CAGRI, tanimlayici degil; ama `f` bir yerelse (kapanis
+      // tutan `var f = ...`) codegen cagriyi o yerel uzerinden dolayli yapar
+      // (2026-10-02). Fonksiyon / yerlesik adlari hicbir baglamaya cozulmez.
+      if (!n->callee && !n->receiver) use(n->name);
+      break;
+    case AST_IDENTIFIER:
+    case AST_ARRAY_ACCESS:
+    case AST_ASSIGNMENT:  // yalniz YAZAN lambda da yakalar
+    case AST_COMPOUND_ASSIGN:
+    case AST_INCREMENT:
+    case AST_DECREMENT:
+      use(n->name);
+      break;
+    default:
+      break;
+    }
+    walk_children(n);
+  }
+
+  void walk_children(ASTNode_C *n) {
+    walk(n->left);
+    walk(n->right);
+    walk(n->body);
+    walk(n->condition);
+    walk(n->then_branch);
+    walk(n->else_branch);
+    walk(n->init);
+    walk(n->increment);
+    walk(n->iterable);
+    walk(n->return_value);
+    walk(n->index);
+    walk(n->receiver);
+    walk(n->callee);
+    walk(n->throw_expr);
+    for (int i = 0; i < n->statement_count; i++) walk(n->statements[i]);
+    for (int i = 0; i < n->argument_count; i++) walk(n->arguments[i]);
+    for (int i = 0; i < n->element_count; i++) walk(n->elements[i]);
+    for (int i = 0; i < n->object_count; i++) walk(n->object_values[i]);
+  }
+};
 
 // Globals that the runtime needs a per-thread view of. Wings' `_request`
 // is set + read once per HTTP request; with shared storage, parallel
@@ -833,8 +821,7 @@ static void lower_for_in_in_place(LLVMBackend *backend, ASTNode_C *node) {
   CaptureData *fi_cd = (CaptureData *)backend->capture_data;
   auto fi_tab = fi_cd ? fi_cd->slots.find(node) : decltype(fi_cd->slots.find(node))();
   const bool fi_has_tab = fi_cd && fi_tab != fi_cd->slots.end();
-  const bool fi_var_captured =
-      fi_has_tab && fi_tab->second.find(loop_var) != fi_tab->second.end();
+  const bool fi_var_captured = fi_cd && fi_cd->slot_of(node, node) != 0;
   ASTNode_C *name_assign = ast_node_create(fi_var_captured ? AST_VARIABLE_DECL : AST_ASSIGNMENT);
   name_assign->name = strdup(loop_var);
   name_assign->right = access;
@@ -859,8 +846,12 @@ static void lower_for_in_in_place(LLVMBackend *backend, ASTNode_C *node) {
   // Dongunun ortam tablosu yeni `for` dugumune gecer (orijinal dugum BLOCK
   // oluyor; tablo onda kalsaydi dongu ortami hic kurulmazdi).
   if (fi_has_tab) {
-    std::unordered_map<std::string, int> moved = fi_tab->second;
+    std::unordered_map<ASTNode_C *, int> moved = fi_tab->second;
     fi_cd->slots.erase(fi_tab);
+    if (fi_var_captured) {  // degiskenin bildirimi artik name_assign
+      moved[name_assign] = moved[node];
+      moved.erase(node);
+    }
     fi_cd->slots[for_node] = moved;
   }
 
@@ -2826,6 +2817,7 @@ LLVMBackend *llvm_backend_create(const char *module_name) {
   backend->lambda_count = 0;
   backend->function_count = 0;
   backend->capture_data = new CaptureData();
+  backend->num_state = new NumState();
 
   // Enable static typing by default for performance
   backend->use_static_typing = 1;
@@ -2877,6 +2869,8 @@ void llvm_backend_destroy(LLVMBackend *backend) {
   if (backend->capture_data) {
     delete static_cast<CaptureData*>(backend->capture_data);
     backend->capture_data = nullptr;
+    delete num_state(backend);
+    backend->num_state = nullptr;
   }
   if (backend->import_state) {
     delete static_cast<ImportState *>(backend->import_state);
@@ -3009,6 +3003,22 @@ void exit_scope(LLVMBackend *backend) {
 // most recent declaration wins.
 //
 // Returns -1 when the scope is full (caller drops the registration, as before).
+// Kodu uretilen VAR_DECL'in adi ve tipi: yerel kaydi (hangi add_local_* yoluyla
+// acilirsa acilsin) bildirim tipini buradan alir.
+struct DeclPend { const char *name; DataType type; };
+static DeclPend g_decl_pend = {nullptr, TYPE_UNKNOWN};
+struct DeclPendScope {
+  DeclPend old;
+  explicit DeclPendScope(ASTNode_C *n) : old(g_decl_pend) {
+    g_decl_pend = {n->name, n->data_type};
+  }
+  ~DeclPendScope() { g_decl_pend = old; }
+};
+static int scope_decl_type(const char *name) {
+  return g_decl_pend.name && strcmp(g_decl_pend.name, name) == 0
+             ? (int)g_decl_pend.type + 1 : 0;
+}
+
 static int scope_decl_slot(Scope *s, const char *name) {
   for (int i = 0; i < s->count; i++) {
     if (strcmp(s->vars[i].name, name) == 0) {
@@ -3018,6 +3028,7 @@ static int scope_decl_slot(Scope *s, const char *name) {
       if (s->vars[i].struct_array_elem) free(s->vars[i].struct_array_elem);
       s->vars[i].struct_array_elem = nullptr;
       s->vars[i].derin_yuva = nullptr;
+      s->vars[i].decl_type_p1 = scope_decl_type(name);
       return i;
     }
   }
@@ -3032,6 +3043,7 @@ static int scope_decl_slot(Scope *s, const char *name) {
             kMaxScopeVars);
     exit(1);
   }
+  s->vars[s->count].decl_type_p1 = scope_decl_type(name);
   return s->count++;
 }
 
@@ -3125,19 +3137,11 @@ void add_local(LLVMBackend *backend, const char *name, LLVMValueRef val) {
     s->vars[si].native_value = nullptr;
     s->vars[si].struct_type_name = nullptr;
 
-    CaptureData *cd = (CaptureData*)backend->capture_data;
-    ASTNode_C *curr_func = backend->current_function_node;
-    if (cd && curr_func && cd->slots.find(curr_func) != cd->slots.end() &&
-        cd->slots[curr_func].find(name) != cd->slots[curr_func].end()) {
-      s->vars[si].is_captured = 1;
-      s->vars[si].slot_index = cd->slots[curr_func][name];
-      s->vars[si].env_ptr = backend->current_env_ptr;
-    } else {
-      s->vars[si].is_captured = 0;
-      s->vars[si].slot_index = 0;
-      s->vars[si].env_ptr = nullptr;
-    }
-    s->vars[si].declaring_function = curr_func;
+    // Yakalanan bildirimler buraya gelmez: declare_captured.
+    s->vars[si].is_captured = 0;
+    s->vars[si].slot_index = 0;
+    s->vars[si].env_ptr = nullptr;
+    s->vars[si].declaring_function = backend->current_function_node;
     yerel_derin_kaydet(backend, &s->vars[si]);
   }
 }
@@ -3156,19 +3160,11 @@ void add_local_typed(LLVMBackend *backend, const char *name, LLVMValueRef val,
     s->vars[si].native_value = native_val;
     s->vars[si].struct_type_name = nullptr;
 
-    CaptureData *cd = (CaptureData*)backend->capture_data;
-    ASTNode_C *curr_func = backend->current_function_node;
-    if (cd && curr_func && cd->slots.find(curr_func) != cd->slots.end() &&
-        cd->slots[curr_func].find(name) != cd->slots[curr_func].end()) {
-      s->vars[si].is_captured = 1;
-      s->vars[si].slot_index = cd->slots[curr_func][name];
-      s->vars[si].env_ptr = backend->current_env_ptr;
-    } else {
-      s->vars[si].is_captured = 0;
-      s->vars[si].slot_index = 0;
-      s->vars[si].env_ptr = nullptr;
-    }
-    s->vars[si].declaring_function = curr_func;
+    // Yakalanan bildirimler buraya gelmez: declare_captured.
+    s->vars[si].is_captured = 0;
+    s->vars[si].slot_index = 0;
+    s->vars[si].env_ptr = nullptr;
+    s->vars[si].declaring_function = backend->current_function_node;
     yerel_derin_kaydet(backend, &s->vars[si]);
   }
 }
@@ -3188,19 +3184,11 @@ void add_local_struct(LLVMBackend *backend, const char *name,
     s->vars[si].native_value = nullptr;
     s->vars[si].struct_type_name = my_strdup(struct_name);
 
-    CaptureData *cd = (CaptureData*)backend->capture_data;
-    ASTNode_C *curr_func = backend->current_function_node;
-    if (cd && curr_func && cd->slots.find(curr_func) != cd->slots.end() &&
-        cd->slots[curr_func].find(name) != cd->slots[curr_func].end()) {
-      s->vars[si].is_captured = 1;
-      s->vars[si].slot_index = cd->slots[curr_func][name];
-      s->vars[si].env_ptr = backend->current_env_ptr;
-    } else {
-      s->vars[si].is_captured = 0;
-      s->vars[si].slot_index = 0;
-      s->vars[si].env_ptr = nullptr;
-    }
-    s->vars[si].declaring_function = curr_func;
+    // Yakalanan bildirimler buraya gelmez: declare_captured.
+    s->vars[si].is_captured = 0;
+    s->vars[si].slot_index = 0;
+    s->vars[si].env_ptr = nullptr;
+    s->vars[si].declaring_function = backend->current_function_node;
   }
 }
 
@@ -3372,23 +3360,28 @@ static void struct_field_store_value(LLVMBackend *backend, StructTypeEntry *st,
 
 // GEP + alan tipinde yuk + kutula (int -> VM_INT, bool -> VM_BOOL,
 // float -> VM_FLOAT).
-static LLVMValueRef struct_field_load_boxed(LLVMBackend *backend,
-                                            StructTypeEntry *st,
-                                            LLVMValueRef alloca, int idx,
-                                            const char *tag) {
-  LLVMValueRef fv = struct_field_load_value(backend, st, alloca, idx, tag);
+static LLVMValueRef struct_field_box_value(LLVMBackend *backend,
+                                           StructTypeEntry *st, int idx,
+                                           LLVMValueRef fv) {
   switch (st->field_types[idx]) {
   case TYPE_FLOAT:
     return llvm_build_vm_val_float(backend, fv);
   case TYPE_BOOL: {
     LLVMValueRef as_bool =
         LLVMBuildICmp(backend->builder, LLVMIntNE, fv,
-                      LLVMConstInt(backend->int_type, 0, 0), tag);
+                      LLVMConstInt(backend->int_type, 0, 0), "sf.b");
     return llvm_vm_val_bool_val(backend, as_bool);
   }
   default:
     return llvm_vm_val_int_val(backend, fv);
   }
+}
+static LLVMValueRef struct_field_load_boxed(LLVMBackend *backend,
+                                            StructTypeEntry *st,
+                                            LLVMValueRef alloca, int idx,
+                                            const char *tag) {
+  return struct_field_box_value(
+      backend, st, idx, struct_field_load_value(backend, st, alloca, idx, tag));
 }
 
 // Kutulu VMValue -> alanin ham yuku. float alan: etiket FLOAT ise bit deseni
@@ -5015,6 +5008,17 @@ static void predeclare_top_level_global(LLVMBackend *backend, ASTNode_C *decl,
                                      /*is_vmvalue=*/0);
     return;
   }
+  // Kanitli `float` global'i: ham double (bkz. num_register_program).
+  if (decl->data_type == TYPE_FLOAT && num_float_global(backend, decl->name)) {
+    LLVMValueRef fg = LLVMAddGlobal(backend->module, backend->float_type,
+                                    gsym(decl->name).c_str());
+    LLVMSetInitializer(fg, LLVMConstReal(backend->float_type, 0.0));
+    if (is_import) LLVMSetLinkage(fg, LLVMInternalLinkage);
+    if (global_needs_tls(decl->name) || decl->is_thread_local)
+      LLVMSetThreadLocalMode(fg, LLVMInitialExecTLSModel);
+    add_local_typed(backend, decl->name, nullptr, INFERRED_FLOAT, fg);
+    return;
+  }
   // TIPLI STRUCT GLOBAL (P0.3, 2026-09-21). Eskiden `Vec3 g = ...;` ust
   // duzeyde kutulu bir VMValue global'i aliyordu ama ust duzey VAR_DECL onu
   // HIC doldurmuyordu (main icinde ayri bir tipli alloca kuruyordu):
@@ -5099,7 +5103,7 @@ static void predeclare_top_level_global(LLVMBackend *backend, ASTNode_C *decl,
 // AYNEN uygulanir: checkpoint/arena geri sarmasi anlambilimi degismez.
 // TULPAR_NO_MAIN_LOCALS=1 terfiyi kapatir (olcum / pozitif kontrol).
 namespace {
-enum MainLocalKind { ML_BOXED, ML_INT, ML_STRUCT, ML_SARR };
+enum MainLocalKind { ML_BOXED, ML_INT, ML_FLOAT, ML_STRUCT, ML_SARR };
 struct MainLocal {
   LLVMValueRef slot = nullptr;
   MainLocalKind kind = ML_BOXED;
@@ -5261,6 +5265,9 @@ static bool main_local_declare(LLVMBackend *backend, ASTNode_C *decl) {
   if (backend->use_static_typing && decl->data_type == TYPE_INT) {
     e.kind = ML_INT;
     ty = backend->int_type;
+  } else if (decl->data_type == TYPE_FLOAT && num_float_global(backend, decl->name)) {
+    e.kind = ML_FLOAT;   // ham double: etiket yok
+    ty = backend->float_type;
   } else if (decl->data_type == TYPE_CUSTOM) {
     const char *sname = decl->return_custom_type;
     if (!sname && decl->field_custom_types && decl->field_count > 0)
@@ -5295,6 +5302,9 @@ static void main_locals_register(LLVMBackend *backend) {
     switch (e.kind) {
     case ML_INT:
       add_local_typed(backend, name.c_str(), nullptr, INFERRED_INT, e.slot);
+      break;
+    case ML_FLOAT:
+      add_local_typed(backend, name.c_str(), nullptr, INFERRED_FLOAT, e.slot);
       break;
     case ML_STRUCT:
       add_local_struct(backend, name.c_str(), e.slot, e.struct_name);
@@ -5344,7 +5354,7 @@ static bool main_local_foreign_use(LLVMBackend *backend, LLVMValueRef slot,
 static void llvm_emit_array_set(LLVMBackend *backend, LLVMValueRef array,
                                 LLVMValueRef idx_val, LLVMValueRef value);
 // ---- Dongu basina ortam (RFC C1, 2026-11-26) ---------------------------------
-// Yakalanan dongu bildirimleri (assign_loop_slots) her iterasyonda kendi ortam
+// Yakalanan dongu bildirimleri (CaptureResolver) her iterasyonda kendi ortam
 // dizisinde yasar: yuva 0 = kapsayan ortam (bir dis dongununki ya da
 // cercevenin), 1.. = dongunun yuvalari. Gecerli ortam bir alloca'da (her
 // iterasyon degisiyor); dongu func_stack'e de itilir ki dongude uretilen
@@ -5564,6 +5574,41 @@ void add_local_captured(LLVMBackend *backend, const char *name, LLVMValueRef env
     s->vars[si].env_ptr = env_ptr;
     s->vars[si].declaring_function = decl_func;
   }
+}
+
+// `decl` yakalaniyorsa yuvasinin sahibi (acik bir dongu ya da gecerli
+// cerceve), yakalanmiyorsa nullptr.
+static ASTNode_C *captured_decl_owner(LLVMBackend *backend, ASTNode_C *decl) {
+  CaptureData *cd = (CaptureData *)backend->capture_data;
+  if (!cd || !decl) return nullptr;
+  // Acik bir dongunun bildirimi (RFC C1): o ITERASYONUN ortami.
+  if (auto *lv = loop_env_vec(backend)) {
+    for (auto it = lv->rbegin(); it != lv->rend(); ++it)
+      if (cd->slot_of(it->loop, decl)) return it->loop;
+  }
+  ASTNode_C *fn = backend->current_function_node;
+  return fn && backend->current_env_ptr && cd->slot_of(fn, decl) ? fn : nullptr;
+}
+
+// Yakalanan bildirim: deger yigin yuvasina degil sahibinin ortam dizisine
+// yazilir, ad oraya baglanir. `decl` yakalanmiyorsa false (cagiran olagan
+// yerel yolunu izler).
+static bool declare_captured(LLVMBackend *backend, ASTNode_C *decl, const char *name,
+                             LLVMValueRef value) {
+  ASTNode_C *owner = captured_decl_owner(backend, decl);
+  if (!owner) return false;
+  const int slot = ((CaptureData *)backend->capture_data)->slot_of(owner, decl);
+  LoopEnvEntry *le = loop_env_find(backend, owner);
+  LLVMValueRef env = le ? loop_env_load(backend, le) : backend->current_env_ptr;
+  llvm_emit_array_set(backend, env, LLVMConstInt(backend->int32_type, slot, 0), value);
+  add_local_captured(backend, name, env, slot, owner);
+  // Yakalayan kapanis da yazarken bildirimin tipine cevirsin (for-in, catch ve
+  // match adlari tipsiz).
+  if (LocalVar *v = get_local_var(backend, name))
+    v->decl_type_p1 = decl->type == AST_FOR_IN || decl->type == AST_TRY_CATCH ||
+                              decl->type == AST_IDENTIFIER
+                          ? (int)TYPE_UNKNOWN + 1 : (int)decl->data_type + 1;
+  return true;
 }
 
 // True only while codegen is emitting a TOP-LEVEL statement.
@@ -6015,11 +6060,27 @@ static LLVMValueRef emit_atomic_builtin(LLVMBackend *backend, ASTNode_C *node,
   return llvm_vm_val_int_val(backend, old);
 }
 
+
+// double -> i64, sifira dogru kirparak. Aralik disi / NaN icin `fptosi`
+// POISON uretir (LLVM "ne cikarsa" degil "her sey olabilir" sayar);
+// runtime'in C cevrimi x86'da INT64_MIN veriyor, ayni cevap secildi.
+static LLVMValueRef emit_double_to_i64(LLVMBackend *backend, LLVMValueRef d) {
+  LLVMBuilderRef b = backend->builder;
+  LLVMValueRef lo = LLVMConstReal(backend->float_type, -9223372036854775808.0);
+  LLVMValueRef hi = LLVMConstReal(backend->float_type, 9223372036854775808.0);
+  LLVMValueRef ok = LLVMBuildAnd(
+      b, LLVMBuildFCmp(b, LLVMRealOGE, d, lo, "f2i.lo"),
+      LLVMBuildFCmp(b, LLVMRealOLT, d, hi, "f2i.hi"), "f2i.ok");
+  LLVMValueRef v = LLVMBuildFPToSI(b, d, backend->int_type, "f2i.static");
+  return LLVMBuildSelect(
+      b, ok, v,
+      LLVMConstInt(backend->int_type, (unsigned long long)INT64_MIN, 1),
+      "f2i.res");
+}
 static LLVMValueRef typed_to_int_payload(LLVMBackend *backend, TypedValue tv) {
   if (tv.type == INFERRED_INT || tv.type == INFERRED_BOOL) return tv.value;
   if (tv.type == INFERRED_FLOAT && tv.value)
-    return LLVMBuildFPToSI(backend->builder, tv.value, backend->int_type,
-                           "f2i.static");
+    return emit_double_to_i64(backend, tv.value);
   if (tv.boxed) return llvm_vm_val_to_int_payload(backend, tv.boxed);
   if (tv.value) return tv.value;
   return LLVMConstInt(backend->int_type, 0, 0);
@@ -6988,7 +7049,6 @@ static LLVMBackend::ArrShapeEntry *shape_lookup(LLVMBackend *backend,
 // sinandi; o yuzden burada hicbir denetim YOK — kanit gevsetilecekse plan
 // ve sinav gevsetilir, burasi degil (shape_access_proven ile ayni kural).
 // ---------------------------------------------------------------------------
-#include "llvm_array_shape.hpp"
 struct FvRun {
   const TulparFloatLoopPlan *plan;
   LLVMValueRef data[TULPAR_FV_MAX_ARR];   // double* (dongu basinda okundu)
@@ -7799,7 +7859,738 @@ static LLVMValueRef emit_arena_mark(LLVMBackend *backend, LLVMValueRef *used_slo
                         "tk.blk");
 }
 
+// ---------------------------------------------------------------------------
+// Sayi yuvasi yardimcilari
+// ---------------------------------------------------------------------------
+static void set_branch_weights(LLVMBackend *backend, LLVMValueRef br,
+                               unsigned wt, unsigned wf);
+static bool num_is_captured(ASTNode_C *fn, const char *name, void *ctx) {
+  CaptureData *cd =
+      (CaptureData *)static_cast<LLVMBackend *>(ctx)->capture_data;
+  if (!cd) return false;
+  if (cd->has_name(fn, name)) return true;
+  // Dongu basina ortam: dongu govdesindeki bildirim, dugumu DONGU olan bir
+  // tabloda duruyor. Hangi donguye ait oldugu burada bilinmiyor; ad herhangi
+  // birinde geciyorsa kutulu kalir (tutucu).
+  struct C { CaptureData *cd; const char *name; bool hit; } c{cd, name, false};
+  auto visit = [](ASTNode_C *n, void *p) -> int {
+    C *c = static_cast<C *>(p);
+    if (n->type == AST_FOR || n->type == AST_WHILE || n->type == AST_FOR_IN) {
+      if (c->cd->has_name(n, c->name)) c->hit = true;
+    }
+    return !c->hit;
+  };
+  if (cd->slots.empty()) return false;
+  if (fn->type == AST_PROGRAM) {
+    for (int i = 0; i < fn->statement_count && !c.hit; i++)
+      if (fn->statements[i]->type != AST_FUNCTION_DECL)
+        tulpar_ast_walk(fn->statements[i], visit, &c);
+  } else {
+    tulpar_ast_walk(fn->body, visit, &c);
+  }
+  return c.hit;
+}
+
+static bool num_is_user_fn(LLVMBackend *backend, const char *name) {
+  if (num_state(backend)->fns.count(name)) return true;
+  for (int i = 0; i < backend->function_count; i++)
+    if (backend->functions[i].name &&
+        strcmp(backend->functions[i].name, name) == 0)
+      return true;
+  return false;
+}
+
+static const FnNumInfo &num_info(LLVMBackend *backend, ASTNode_C *fn,
+                                 bool native_params);
+static bool num_user_call(LLVMBackend *backend, const char *name,
+                          NumType *out);
+
+// Kapanisin yakaladigi bir ad mi (cevreleyen fonksiyonun yereli)? Oyleyse
+// kutulu ortam dizisinde duruyor; global'le ayni adi tasiyabilir.
+static bool num_captured_outer(LLVMBackend *backend, const char *name,
+                               ASTNode_C **owner) {
+  bool lambda = false, func = false;
+  for (FuncStackNode *f = backend->func_stack; f; f = f->parent) {
+    if (num_is_captured(f->node, name, backend)) {
+      *owner = f->node;
+      return true;
+    }
+    lambda |= f->node->type == AST_LAMBDA;
+    func |= f->node->type == AST_FUNCTION_DECL;
+  }
+  // Ust duzeyde yazilan lambda, ust duzey blogun yakalanan yerelini gorur;
+  // fonksiyon (ve icindeki lambda) ayni adda GLOBAL'i gorur.
+  ASTNode_C *root = num_state(backend)->root;
+  if (lambda && !func && root && num_is_captured(root, name, backend)) {
+    *owner = root;
+    return true;
+  }
+  return false;
+}
+
+// Cozumleme sirasindaki dis dunya: yalniz globaller ve fonksiyonlar.
+static DataType num_field_type(LLVMBackend *backend, const char *sname,
+                               const char *field) {
+  StructTypeEntry *st = find_struct_type(backend, sname);
+  if (!st || !struct_is_trivially_unboxable(st)) return TYPE_UNKNOWN;
+  int fi = struct_type_field_index(st, field);
+  return fi >= 0 ? st->field_types[fi] : TYPE_UNKNOWN;
+}
+
+static bool num_outer_known(LLVMBackend *backend, const char *name) {
+  ASTNode_C *own = nullptr;
+  return num_captured_outer(backend, name, &own) ||
+         num_state(backend)->gdecl.count(name) != 0;
+}
+
+struct NumOuterEnv : NumEnv {
+  bool known(const char *name) const override { return num_outer_known(b, name); }
+  LLVMBackend *b;
+  explicit NumOuterEnv(LLVMBackend *be) : b(be) {}
+  NumType ident(const char *name) const override {
+    ASTNode_C *own = nullptr;
+    if (num_captured_outer(b, name, &own)) return NUM_NONE;
+    auto it = num_state(b)->gtype.find(name);
+    return it != num_state(b)->gtype.end() ? it->second : NUM_NONE;
+  }
+  DataType declared(const char *name) const override {
+    ASTNode_C *own = nullptr;
+    if (num_captured_outer(b, name, &own)) return TYPE_UNKNOWN;
+    auto it = num_state(b)->gdecl.find(name);
+    return it != num_state(b)->gdecl.end() ? it->second : TYPE_UNKNOWN;
+  }
+  bool user_call(const char *name, NumType *out) const override {
+    return num_user_call(b, name, out);
+  }
+  const char *struct_of(const char *name, bool arr) const override {
+    ASTNode_C *own = nullptr;
+    if (num_captured_outer(b, name, &own)) return nullptr;
+    auto it = num_state(b)->gstruct.find(name);
+    return it != num_state(b)->gstruct.end() && it->second.arr == arr &&
+                   !it->second.sname.empty()
+               ? it->second.sname.c_str() : nullptr;
+  }
+  DataType field_type(const char *sname, const char *field) const override {
+    return num_field_type(b, sname, field);
+  }
+};
+
+// `.n` govdeyi ikinci kez uretiyor. BUYUK govdede bu yalniz sayi parametresi
+// dongude is goruyorsa odenir: `float` parametre ya da dongude kullanilan `int`.
+static bool num_params_worth_it(ASTNode_C *fn) {
+  if (fn->type != AST_FUNCTION_DECL) return false;
+  for (int i = 0; i < fn->param_count; i++) {
+    ASTNode_C *p = fn->parameters[i];
+    if (!p->name) continue;
+    if (p->data_type == TYPE_FLOAT) return true;
+    if (p->data_type == TYPE_INT && num_used_in_loop(fn->body, p->name))
+      return true;
+  }
+  return false;
+}
+
+static const FnNumInfo &num_info(LLVMBackend *backend, ASTNode_C *fn,
+                                 bool native_params) {
+  auto &cache = num_state(backend)->info[native_params ? 1 : 0];
+  auto it = cache.find(fn);
+  if (it != cache.end()) return it->second;
+  FnNumInfo fi;
+  NumOuterEnv outer(backend);
+  num_analyze_function(fn, native_params, outer, num_is_captured, backend,
+                       &fi);
+  return cache.emplace(fn, std::move(fi)).first->second;
+}
+
+// Kullanici fonksiyonunun dondurdugu sayi tipi. `: float` bildirilmisse donus
+// yerinde float'a cevriliyor, yani FLOAT; digerleri DYN (etiketine bakilir).
+static bool num_user_call(LLVMBackend *backend, const char *name,
+                          NumType *out) {
+  NumState *st = num_state(backend);
+  auto fit = st->fns.find(name);
+  if (fit == st->fns.end()) {
+    *out = NUM_NONE;
+    return num_is_user_fn(backend, name);
+  }
+  ASTNode_C *fn = fit->second;
+  *out = NUM_NONE;
+  if (!fn || fn->is_async || !fn->body || fn->return_type == TYPE_CUSTOM)
+    return true;
+  auto memo = st->ret.find(name);
+  if (memo != st->ret.end()) {
+    *out = memo->second;
+    return true;
+  }
+  // Ozyineleme: sonucu BOTTOM varsayip sabit noktaya kadar yeniden bak.
+  NumOuterEnv outer(backend);
+  auto as_result = [&](NumType t) {
+    if (t == NUM_INT || t == NUM_FLOAT || t == NUM_DYN)
+      return fn->return_type == TYPE_FLOAT ? NUM_FLOAT : NUM_DYN;
+    return t;
+  };
+  NumType cur = NUM_BOTTOM;
+  for (int round = 0; round < 6; round++) {
+    st->ret[name] = cur;
+    FnNumInfo fi;
+    num_analyze_function(fn, true, outer, num_is_captured, backend, &fi);
+    NumType t = as_result(num_return_type(fn, fi, outer));
+    if (t == cur) break;
+    cur = t;
+  }
+  if (cur == NUM_BOTTOM) cur = NUM_NONE;
+  st->ret[name] = cur;
+  *out = cur;
+  return true;
+}
+
+// Kod uretilirken: adin GERCEK yuvasina bakilir.
+struct NumCodegenEnv : NumEnv {
+  LLVMBackend *b;
+  explicit NumCodegenEnv(LLVMBackend *be) : b(be) {}
+  bool known(const char *name) const override { return num_outer_known(b, name); }
+  NumType ident(const char *name) const override {
+    LocalVar *v = get_local_var(b, name);
+    if (!v || v->is_captured == 1 || !v->native_value) return NUM_NONE;
+    if (v->known_type == INFERRED_INT) return NUM_INT;
+    if (v->known_type == INFERRED_FLOAT) return NUM_FLOAT;
+    return NUM_NONE;
+  }
+  DataType declared(const char *name) const override {
+    // Yakalanan ad gercek bildirimine cozulmus durumda: tipi de onunki.
+    if (LocalVar *cv = get_local_var(b, name))
+      if (cv->is_captured == 1 && cv->decl_type_p1)
+        return (DataType)(cv->decl_type_p1 - 1);
+    if (b->current_function_node) {
+      const FnNumInfo &fi = num_info(b, b->current_function_node,
+                                     num_state(b)->entry_body);
+      auto it = fi.decl.find(name);
+      if (it != fi.decl.end() && it->second != TYPE_UNKNOWN) return it->second;
+      if (it != fi.decl.end()) {
+        LocalVar *v = get_local_var(b, name);
+        if (v && v->decl_type_p1) return (DataType)(v->decl_type_p1 - 1);
+        // Bildirim tipi kaydi olmayan yerel PARAMETREdir (VAR_DECL, for-in ve
+        // catch adlari kaydediliyor): `float x` ... `for (x in d)` ... `x = 7`.
+        ASTNode_C *fn = b->current_function_node;
+        if (v && fn->type != AST_PROGRAM)
+          for (int i = 0; i < fn->param_count; i++)
+            if (fn->parameters && fn->parameters[i] && fn->parameters[i]->name &&
+                strcmp(fn->parameters[i]->name, name) == 0)
+              return fn->parameters[i]->data_type;
+        // Ust duzeyde bildirim kaydi olmayan ad GLOBAL'in kendisidir (`float a`
+        // yaninda `for (a in d)`): tipi asagida gdecl'den.
+        if (!fi.ambig.count(name) && b->current_function_node->type != AST_PROGRAM)
+          return TYPE_UNKNOWN;
+      }
+    }
+    // Yakalanmis degil, bu govdenin yereli de degil: GLOBAL. Ada bakan
+    // num_captured_outer burada sorulmaz; baska bloktaki ayni adli yakalanan
+    // yerel, global'e yazmanin tip cevrimini susturuyordu.
+    auto it = num_state(b)->gdecl.find(name);
+    return it != num_state(b)->gdecl.end() ? it->second : TYPE_UNKNOWN;
+  }
+  bool user_call(const char *name, NumType *out) const override {
+    return num_user_call(b, name, out);
+  }
+  const char *struct_of(const char *name, bool arr) const override {
+    LocalVar *v = get_local_var(b, name);
+    if (!v || v->is_captured == 1 || !get_local(b, name)) return nullptr;
+    return arr ? v->struct_array_elem : v->struct_type_name;
+  }
+  DataType field_type(const char *sname, const char *field) const override {
+    return num_field_type(b, sname, field);
+  }
+};
+
+static NumType num_static_type(LLVMBackend *backend, ASTNode_C *n) {
+  NumCodegenEnv env(backend);
+  return num_expr_type(n, env);
+}
+
+// Program / modul acilirken: fonksiyon ve global tiplerini kaydet.
+static void num_register_program(LLVMBackend *backend, ASTNode_C *prog) {
+  NumState *st = num_state(backend);
+  for (int i = 0; i < prog->statement_count; i++) {
+    ASTNode_C *n = prog->statements[i];
+    if (!n || !n->name) continue;
+    if (n->type == AST_FUNCTION_DECL) {
+      auto ins = st->fns.emplace(n->name, n);
+      if (!ins.second && ins.first->second != n) ins.first->second = nullptr;
+    } else if (n->type == AST_VARIABLE_DECL) {
+      auto ins = st->gdecl.emplace(n->name, n->data_type);
+      if (!ins.second && ins.first->second != n->data_type)
+        ins.first->second = TYPE_UNKNOWN;
+      FnNumInfo::StructDecl sd = num_struct_decl(n);
+      auto si = st->gstruct.emplace(n->name, sd);
+      if (!si.second && (si.first->second.sname != sd.sname ||
+                         si.first->second.arr != sd.arr))
+        si.first->second.sname.clear();
+      // Baska modulun ayni adli global'i zaten yuva actiysa ona dokunma.
+      if (LLVMGetNamedGlobal(backend->module, gsym(n->name).c_str())) continue;
+      if (backend->use_static_typing && ins.second) {
+        if (n->data_type == TYPE_INT) st->gtype[n->name] = NUM_INT;
+        if (n->data_type == TYPE_FLOAT && num_slots_enabled(backend))
+          st->gtype[n->name] = NUM_FLOAT;
+      } else if (!ins.second && n->data_type != TYPE_INT) {
+        st->gtype.erase(n->name);
+      }
+    }
+  }
+  // Float adaylari: sayi olmayan bir yazma gorulen dusuyor, o dusunce ona
+  // bagimli olanlar yeniden sinaniyor.
+  NumOuterEnv outer(backend);
+  for (bool changed = true; changed;) {
+    changed = false;
+    st->ret.clear();
+    for (int i = 0; i < prog->statement_count; i++) {
+      ASTNode_C *n = prog->statements[i];
+      if (!n || n->type != AST_VARIABLE_DECL || !n->name ||
+          n->data_type != TYPE_FLOAT)
+        continue;
+      auto it = st->gtype.find(n->name);
+      if (it == st->gtype.end() || it->second != NUM_FLOAT) continue;
+      if (LLVMGetNamedGlobal(backend->module, gsym(n->name).c_str())) continue;
+      if (!num_global_stores_numeric(prog, n->name, outer)) {
+        st->gtype.erase(it);
+        changed = true;
+      }
+    }
+  }
+  // Yeni adlar eski cevaplari degistirebilir.
+  st->ret.clear();
+  st->info[0].clear();
+  for (auto it = st->info[1].begin(); it != st->info[1].end();)
+    it = st->planned.count(it->first) ? std::next(it) : st->info[1].erase(it);
+}
+
+static bool num_float_global(LLVMBackend *backend, const char *name) {
+  auto &g = num_state(backend)->gtype;
+  auto it = g.find(name);
+  return it != g.end() && it->second == NUM_FLOAT;
+}
+
+static InferredType num_slot_in(const FnNumInfo &fi, const char *name) {
+  auto it = fi.slot.find(name);
+  if (it == fi.slot.end()) return INFERRED_UNKNOWN;
+  if (it->second == NUM_INT) return INFERRED_INT;
+  if (it->second == NUM_FLOAT) return INFERRED_FLOAT;
+  return INFERRED_UNKNOWN;
+}
+
+static InferredType num_slot_for_decl(LLVMBackend *backend, ASTNode_C *decl) {
+  if (!num_slots_enabled(backend) || !decl->name ||
+      !backend->current_function_node)
+    return INFERRED_UNKNOWN;
+  const FnNumInfo &fi = num_info(backend, backend->current_function_node,
+                                 num_state(backend)->entry_body);
+  if (!fi.seen.count(decl)) {
+    // for-in aciliminin sayaci cozumlemeden SONRA uretiliyor; adi programda
+    // yazilamaz, tek yazicisi `idx = idx + 1`: her zaman int.
+    if (decl->data_type == TYPE_INT &&
+        strncmp(decl->name, "__forin_idx_", 12) == 0)
+      return INFERRED_INT;
+    return INFERRED_UNKNOWN;
+  }
+  return num_slot_in(fi, decl->name);
+}
+
+// Kutuda `float` diye BILDIRILMIS (native yuvasi olmayan) degisken mi?
+static bool declared_float_var(LLVMBackend *backend, const char *name) {
+  LocalVar *v = get_local_var(backend, name);
+  if (v && v->native_value) return false;
+  return NumCodegenEnv(backend).declared(name) == TYPE_FLOAT;
+}
+
+// Etiket INT ise {FLOAT, (double)n} yap; digerleri oldugu gibi. Dallanmasiz.
+static LLVMValueRef coerce_int_tag_to_float(LLVMBackend *backend,
+                                            LLVMValueRef v) {
+  if (!v) return v;
+  LLVMBuilderRef b = backend->builder;
+  LLVMValueRef tag = LLVMBuildExtractValue(b, v, 0, "i2f.tag");
+  LLVMValueRef pay = LLVMBuildExtractValue(b, v, 2, "i2f.pay");
+  LLVMValueRef isi = LLVMBuildICmp(
+      b, LLVMIntEQ, tag, LLVMConstInt(backend->int32_type, 0, 0), "i2f.isint");
+  LLVMValueRef bits = LLVMBuildBitCast(
+      b, LLVMBuildSIToFP(b, pay, backend->float_type, "i2f.d"),
+      backend->int_type, "i2f.bits");
+  v = LLVMBuildInsertValue(
+      b, v,
+      LLVMBuildSelect(b, isi, LLVMConstInt(backend->int32_type, 1, 0), tag,
+                      "i2f.newtag"),
+      0, "");
+  return LLVMBuildInsertValue(
+      b, v, LLVMBuildSelect(b, isi, bits, pay, "i2f.newpay"), 2, "");
+}
+
+// Bildirilen tipe zorlama (kutulu yuva): `int` bool/float'i, `float` int'i.
+static LLVMValueRef coerce_to_declared_num(LLVMBackend *backend, LLVMValueRef v,
+                                           DataType dt) {
+  if (dt == TYPE_INT) return llvm_coerce_bool_tag_to_int(backend, v);
+  if (dt == TYPE_FLOAT) return coerce_int_tag_to_float(backend, v);
+  return v;
+}
+
+// `x++` / `x--` kutulu deger uzerinde. FLOAT ise 1.0 eklenir: eskiden yuk
+// kosulsuz tamsayi sayiliyor ve double'in BIT DESENINE 1 ekleniyordu
+// (`float x = 1.5; x++;` 4609434218613702657 veriyordu).
+static LLVMValueRef emit_boxed_step(LLVMBackend *backend, LLVMValueRef v,
+                                    int delta) {
+  LLVMBuilderRef b = backend->builder;
+  LLVMValueRef tag = LLVMBuildExtractValue(b, v, 0, "step.tag");
+  LLVMValueRef pay = LLVMBuildExtractValue(b, v, 2, "step.pay");
+  LLVMValueRef isf = LLVMBuildICmp(
+      b, LLVMIntEQ, tag, LLVMConstInt(backend->int32_type, 1, 0), "step.isf");
+  LLVMValueRef i = LLVMBuildAdd(
+      b, pay,
+      LLVMConstInt(backend->int_type, (unsigned long long)(long long)delta, 1),
+      "step.i");
+  LLVMValueRef f = LLVMBuildBitCast(
+      b,
+      LLVMBuildFAdd(b, LLVMBuildBitCast(b, pay, backend->float_type, "step.d"),
+                    LLVMConstReal(backend->float_type, delta), "step.f"),
+      backend->int_type, "step.fbits");
+  LLVMValueRef r = llvm_vm_val_int_val(
+      backend, LLVMBuildSelect(b, isf, f, i, "step.pay.new"));
+  return LLVMBuildInsertValue(
+      b, r,
+      LLVMBuildZExt(b, isf, backend->int32_type, "step.newtag"), 0, "");
+}
+
+// Sayi bekleyen yuvaya dizgi/dizi/nesne geldi: yakalanabilir istisna. Modul
+// basina TEK soguk fonksiyon — cagri yeri basina dizgi sabiti acilmasin.
+static LLVMValueRef num_type_error_fn(LLVMBackend *backend) {
+  const char *nm = "tulpar.sayi_bekleniyordu";
+  if (LLVMValueRef f = LLVMGetNamedFunction(backend->module, nm)) return f;
+  LLVMValueRef f = LLVMAddFunction(
+      backend->module, nm, LLVMFunctionType(backend->void_type, nullptr, 0, 0));
+  LLVMSetLinkage(f, LLVMInternalLinkage);
+  for (const char *a : {"noreturn", "cold", "noinline", "nounwind"})
+    LLVMAddAttributeAtIndex(
+        f, LLVMAttributeFunctionIndex,
+        LLVMCreateEnumAttribute(backend->context,
+                                LLVMGetEnumAttributeKindForName(a, strlen(a)), 0));
+  LLVMAddAttributeAtIndex(
+      f, LLVMAttributeFunctionIndex,
+      LLVMCreateEnumAttribute(backend->context,
+                              LLVMGetEnumAttributeKindForName("uwtable", 7), 2));
+  LLVMAddTargetDependentFunctionAttr(f, "frame-pointer", "all");
+  LLVMBasicBlockRef prev = LLVMGetInsertBlock(backend->builder);
+  LLVMValueRef prev_fn = backend->current_function;
+  backend->current_function = f;
+  LLVMPositionBuilderAtEnd(backend->builder, append_bb(backend, f, "entry"));
+  ASTNode_C lit;
+  memset(&lit, 0, sizeof(lit));
+  lit.type = AST_STRING_LITERAL;
+  lit.value.string_value = const_cast<char *>(
+      "Calisma Zamani Hatasi: sayi bekleniyordu, dizgi/dizi/nesne geldi / "
+      "Runtime Error: expected a number, got a string/array/object");
+  LLVMValueRef s = codegen_expression(backend, &lit);
+  LLVMValueRef p =
+      llvm_build_alloca_at_entry(backend, backend->vm_value_type, "exc");
+  LLVMBuildStore(backend->builder, s, p);
+  LLVMBuildCall2(backend->builder,
+                 LLVMGlobalGetValueType(backend->func_aot_throw),
+                 backend->func_aot_throw, &p, 1, "");
+  LLVMBuildUnreachable(backend->builder);
+  backend->current_function = prev_fn;
+  if (prev) LLVMPositionBuilderAtEnd(backend->builder, prev);
+  return f;
+}
+
+// Kutulu degeri DENETLEYEREK sayiya cevir. OBJ (dizgi/dizi/nesne) ise hata
+// firlatir; bool/null, `toInt`/`toFloat` ile ayni: 1/0.
+static LLVMValueRef num_unbox_checked(LLVMBackend *backend, LLVMValueRef v,
+                                      bool to_float) {
+  LLVMBuilderRef b = backend->builder;
+  LLVMTypeRef i32t = backend->int32_type;
+  LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(b));
+  LLVMValueRef tag = LLVMBuildExtractValue(b, v, 0, "nu.tag");
+  LLVMValueRef pay = LLVMBuildExtractValue(b, v, 2, "nu.pay");
+  LLVMBasicBlockRef bb_hot = append_bb(backend, fn, "nu.hot");
+  LLVMBasicBlockRef bb_chk = append_bb(backend, fn, "nu.chk");
+  LLVMBasicBlockRef bb_oth = append_bb(backend, fn, "nu.conv");
+  LLVMBasicBlockRef bb_bad = append_bb(backend, fn, "nu.bad");
+  LLVMBasicBlockRef bb_done = append_bb(backend, fn, "nu.done");
+  LLVMValueRef hot =
+      LLVMBuildICmp(b, LLVMIntEQ, tag,
+                    LLVMConstInt(i32t, to_float ? 1 : 0, 0), "nu.ishot");
+  set_branch_weights(backend, LLVMBuildCondBr(b, hot, bb_hot, bb_chk), 2000, 1);
+
+  LLVMPositionBuilderAtEnd(b, bb_hot);
+  LLVMValueRef as_d = LLVMBuildBitCast(b, pay, backend->float_type, "nu.d");
+  LLVMValueRef hot_v = to_float ? as_d : pay;
+  LLVMBuildBr(b, bb_done);
+
+  LLVMPositionBuilderAtEnd(b, bb_chk);
+  LLVMValueRef isobj = LLVMBuildICmp(
+      b, LLVMIntEQ, tag, LLVMConstInt(i32t, 4 /* VM_VAL_OBJ */, 0), "nu.isobj");
+  LLVMBuildCondBr(b, isobj, bb_bad, bb_oth);
+
+  LLVMPositionBuilderAtEnd(b, bb_oth);
+  LLVMValueRef oth_v;
+  if (to_float) {
+    oth_v = LLVMBuildSIToFP(b, pay, backend->float_type, "nu.i2f");
+  } else {
+    LLVMValueRef isf = LLVMBuildICmp(b, LLVMIntEQ, tag,
+                                     LLVMConstInt(i32t, 1, 0), "nu.isf");
+    LLVMValueRef d2 = LLVMBuildBitCast(b, pay, backend->float_type, "nu.d2");
+    oth_v = LLVMBuildSelect(b, isf, emit_double_to_i64(backend, d2), pay,
+                            "nu.i");
+  }
+  LLVMBuildBr(b, bb_done);
+
+  LLVMPositionBuilderAtEnd(b, bb_bad);
+  LLVMValueRef errf = num_type_error_fn(backend);
+  LLVMBuildCall2(b, LLVMGlobalGetValueType(errf), errf, nullptr, 0, "");
+  LLVMBuildUnreachable(b);
+
+  LLVMPositionBuilderAtEnd(b, bb_done);
+  LLVMTypeRef rt = to_float ? backend->float_type : backend->int_type;
+  LLVMValueRef phi = LLVMBuildPhi(b, rt, "nu.res");
+  LLVMValueRef in[] = {hot_v, oth_v};
+  LLVMBasicBlockRef bbs[] = {bb_hot, bb_oth};
+  LLVMAddIncoming(phi, in, bbs, 2);
+  return phi;
+}
+
+static LLVMValueRef num_to_double(LLVMBackend *backend, TypedValue tv) {
+  if (tv.type == INFERRED_FLOAT) return tv.value;
+  if (tv.type == INFERRED_INT || tv.type == INFERRED_BOOL)
+    return LLVMBuildSIToFP(backend->builder, tv.value, backend->float_type,
+                           "i2f");
+  return num_unbox_checked(backend, tv.boxed ? tv.boxed : tv.value, true);
+}
+
+// Sayi yuvasina yazilacak deger.
+static LLVMValueRef num_convert_for_slot(LLVMBackend *backend, TypedValue tv,
+                                         InferredType slot) {
+  if (slot == INFERRED_FLOAT) return num_to_double(backend, tv);
+  if (tv.type != INFERRED_UNKNOWN) return typed_to_int_payload(backend, tv);
+  return num_unbox_checked(backend, tv.boxed ? tv.boxed : tv.value, false);
+}
+
+static LLVMValueRef typed_truthy(LLVMBackend *backend, TypedValue tv) {
+  if (tv.type == INFERRED_FLOAT)
+    return LLVMBuildFCmp(backend->builder, LLVMRealUNE, tv.value,
+                         LLVMConstReal(backend->float_type, 0.0), "f.truthy");
+  LLVMValueRef p =
+      tv.type == INFERRED_INT || tv.type == INFERRED_BOOL
+          ? tv.value
+          : LLVMBuildExtractValue(backend->builder,
+                                  tv.boxed ? tv.boxed : tv.value, 2, "t.pay");
+  return LLVMBuildICmp(backend->builder, LLVMIntNE, p,
+                       LLVMConstInt(backend->int_type, 0, 0), "t.truthy");
+}
+
+// `f++` / `f--`, native double yuva. Eski deger doner.
+static LLVMValueRef emit_float_slot_step(LLVMBackend *backend, LLVMValueRef slot,
+                                         int delta, const char *name) {
+  LLVMValueRef old = LLVMBuildLoad2(backend->builder, backend->float_type, slot, name);
+  llvm_tbaa_tag(backend, old, 0);
+  LLVMValueRef nv = LLVMBuildFAdd(backend->builder, old,
+                                  LLVMConstReal(backend->float_type, delta), "fstep");
+  llvm_tbaa_tag(backend, LLVMBuildStore(backend->builder, nv, slot), 0);
+  return llvm_build_vm_val_float(backend, old);
+}
+
+// Dizi indeksi. Statik olarak FLOAT ise kirpilir: `float i = 2; a[i]`
+// eskiden kutuda int 2 tasidigi icin calisiyordu; double yuvada runtime
+// "int olmayan indeks" deyip SESSIZCE 0 donerdi.
+static LLVMValueRef codegen_index(LLVMBackend *backend, ASTNode_C *idx) {
+  if (idx && num_static_type(backend, idx) == NUM_FLOAT)
+    return llvm_vm_val_int_val(
+        backend, emit_double_to_i64(
+                     backend, num_to_double(backend,
+                                            codegen_typed_expr(backend, idx))));
+  return codegen_expression(backend, idx);
+}
+
+static LLVMValueRef call_f64_intrinsic(LLVMBackend *backend, const char *name,
+                                       LLVMValueRef *args, unsigned n) {
+  unsigned id = LLVMLookupIntrinsicID(name, strlen(name));
+  LLVMTypeRef ty = backend->float_type;
+  LLVMValueRef f = LLVMGetIntrinsicDeclaration(backend->module, id, &ty, 1);
+  return LLVMBuildCall2(backend->builder, LLVMGlobalGetValueType(f), f, args, n,
+                        "math");
+}
+
+// Saf matematik yerlesikleri, argumanlari statik olarak sayiysa kutusuz.
+// Anlam runtime'daki aot_math_* ile ayni (min/max her zaman float doner).
+// false = hicbir kod uretilmedi, kutulu yola dus.
+static bool codegen_typed_math(LLVMBackend *backend, ASTNode_C *node,
+                               TypedValue *out) {
+  if (!node->name || node->receiver || node->callee ||
+      node->argument_count < 1 || num_is_user_fn(backend, node->name) ||
+      get_local_var(backend, node->name))
+    return false;
+  const char *nm = node->name;
+  LLVMBuilderRef b = backend->builder;
+  auto numeric = [](NumType t) {
+    return t == NUM_INT || t == NUM_FLOAT || t == NUM_DYN;
+  };
+  static const struct { const char *tpr, *ir; } k_unary[] = {
+      {"floor", "llvm.floor"}, {"ceil", "llvm.ceil"},
+      {"trunc", "llvm.trunc"}, {"round", "llvm.round"}, {"sin", "llvm.sin"},
+      {"cos", "llvm.cos"},     {"exp", "llvm.exp"},     {"log", "llvm.log"},
+      {"log10", "llvm.log10"}, {"log2", "llvm.log2"}};
+  const char *ir1 = nullptr;
+  for (auto &k : k_unary)
+    if (strcmp(nm, k.tpr) == 0) ir1 = k.ir;
+  bool is_tof = strcmp(nm, "toFloat") == 0, is_toi = strcmp(nm, "toInt") == 0;
+  bool is_abs = strcmp(nm, "abs") == 0;
+  if (ir1 || is_tof || is_toi || is_abs) {
+    NumType t = num_static_type(backend, node->arguments[0]);
+    if (!numeric(t)) return false;
+    if ((is_toi || is_abs) && t == NUM_DYN) return false;
+    TypedValue a = codegen_typed_expr(backend, node->arguments[0]);
+    if (t == NUM_INT && (is_toi || is_abs)) {
+      LLVMValueRef v = typed_to_int_payload(backend, a);
+      if (is_abs)
+        v = LLVMBuildSelect(
+            b,
+            LLVMBuildICmp(b, LLVMIntSLT, v,
+                          LLVMConstInt(backend->int_type, 0, 0), "abs.neg"),
+            LLVMBuildNeg(b, v, "abs.n"), v, "abs");
+      *out = {v, INFERRED_INT, nullptr};
+      return true;
+    }
+    LLVMValueRef d = is_tof && t == NUM_INT
+        ? LLVMBuildSIToFP(b, typed_to_int_payload(backend, a), backend->float_type, "tof.i2f")
+        : num_to_double(backend, a);
+    if (is_toi) {
+      *out = {emit_double_to_i64(backend, d), INFERRED_INT, nullptr};
+      return true;
+    }
+    if (is_abs) ir1 = "llvm.fabs";
+    if (ir1) d = call_f64_intrinsic(backend, ir1, &d, 1);
+    *out = {d, INFERRED_FLOAT, nullptr};
+    return true;
+  }
+  if (node->argument_count < 2) return false;
+  bool is_pow = strcmp(nm, "pow") == 0, is_fmod = strcmp(nm, "fmod") == 0;
+  bool is_min = strcmp(nm, "min") == 0, is_max = strcmp(nm, "max") == 0;
+  bool is_mod = strcmp(nm, "mod") == 0;
+  if (!is_pow && !is_fmod && !is_min && !is_max && !is_mod) return false;
+  NumType t0 = num_static_type(backend, node->arguments[0]);
+  NumType t1 = num_static_type(backend, node->arguments[1]);
+  if (!numeric(t0) || !numeric(t1)) return false;
+  // `mod`: iki int -> int; float'li hali runtime'da.
+  if (is_mod && (t0 != NUM_INT || t1 != NUM_INT)) return false;
+  TypedValue x = codegen_typed_expr(backend, node->arguments[0]);
+  TypedValue y = codegen_typed_expr(backend, node->arguments[1]);
+  if (is_mod) {
+    // Sifira bolme / tasma: `%` ve aot_math_mod ile ayni istisna.
+    *out = {build_checked_div(backend, typed_to_int_payload(backend, x),
+                              typed_to_int_payload(backend, y), 1),
+            INFERRED_INT, nullptr};
+    return true;
+  }
+  LLVMValueRef xd = num_to_double(backend, x);
+  LLVMValueRef yd = num_to_double(backend, y);
+  LLVMValueRef r;
+  if (is_pow) {
+    LLVMValueRef pa[] = {xd, yd};
+    r = call_f64_intrinsic(backend, "llvm.pow", pa, 2);
+  } else if (is_fmod) {
+    r = LLVMBuildFRem(b, xd, yd, "fmod");
+  } else {
+    r = LLVMBuildSelect(b,
+                        LLVMBuildFCmp(b, is_min ? LLVMRealOLT : LLVMRealOGT, xd,
+                                      yd, "mm.c"),
+                        xd, yd, "mm");
+  }
+  *out = {r, INFERRED_FLOAT, nullptr};
+  return true;
+}
+
+// Tekli eksi, operand statik int/float ise. false = kod uretilmedi.
+static bool codegen_typed_neg(LLVMBackend *backend, ASTNode_C *node,
+                              TypedValue *out) {
+  if (node->op != TOKEN_MINUS) return false;
+  NumType t = num_static_type(backend, node->left);
+  if (t != NUM_INT && t != NUM_FLOAT) return false;
+  TypedValue a = codegen_typed_expr(backend, node->left);
+  if (t == NUM_INT)
+    *out = {LLVMBuildNeg(backend->builder, typed_to_int_payload(backend, a),
+                         "neg"),
+            INFERRED_INT, nullptr};
+  else
+    *out = {LLVMBuildFNeg(backend->builder, num_to_double(backend, a), "fneg"),
+            INFERRED_FLOAT, nullptr};
+  return true;
+}
+
+// En az bir tarafi statik FLOAT, digeri de sayi olan ikili islem: etiketsiz.
+// Anlam vm_binary_op'un FLOAT kollariyla ayni (NaN != NaN dogru).
+static bool emit_float_binary_op(LLVMBackend *backend, ASTNode_C *node,
+                                 TypedValue L, TypedValue R, TypedValue *out) {
+  auto type_of = [&](TypedValue tv, ASTNode_C *n) {
+    if (tv.type == INFERRED_INT) return NUM_INT;
+    if (tv.type == INFERRED_FLOAT) return NUM_FLOAT;
+    if (tv.type == INFERRED_BOOL) return NUM_BOOL;
+    return num_static_type(backend, n);
+  };
+  NumType lt = type_of(L, node->left), rt = type_of(R, node->right);
+  auto numeric = [](NumType t) {
+    return t == NUM_INT || t == NUM_FLOAT || t == NUM_DYN;
+  };
+  if (!numeric(lt) || !numeric(rt) || (lt != NUM_FLOAT && rt != NUM_FLOAT))
+    return false;
+  LLVMRealPredicate pred = LLVMRealPredicateFalse;
+  switch (node->op) {
+  case TOKEN_PLUS: case TOKEN_MINUS: case TOKEN_MULTIPLY:
+  case TOKEN_DIVIDE: case TOKEN_MODULO:
+    break;
+  case TOKEN_LESS:          pred = LLVMRealOLT; break;
+  case TOKEN_GREATER:       pred = LLVMRealOGT; break;
+  case TOKEN_LESS_EQUAL:    pred = LLVMRealOLE; break;
+  case TOKEN_GREATER_EQUAL: pred = LLVMRealOGE; break;
+  case TOKEN_EQUAL:         pred = LLVMRealOEQ; break;
+  case TOKEN_NOT_EQUAL:     pred = LLVMRealUNE; break;
+  default:
+    return false;
+  }
+  LLVMBuilderRef b = backend->builder;
+  LLVMValueRef l = num_to_double(backend, L);
+  LLVMValueRef r = num_to_double(backend, R);
+  if (pred != LLVMRealPredicateFalse) {
+    *out = {LLVMBuildZExt(b, LLVMBuildFCmp(b, pred, l, r, "fcmp"),
+                          backend->int_type, "zext"),
+            INFERRED_BOOL, nullptr};
+    return true;
+  }
+  LLVMValueRef v;
+  switch (node->op) {
+  case TOKEN_PLUS:     v = LLVMBuildFAdd(b, l, r, "fadd"); break;
+  case TOKEN_MINUS:    v = LLVMBuildFSub(b, l, r, "fsub"); break;
+  case TOKEN_MULTIPLY: v = LLVMBuildFMul(b, l, r, "fmul"); break;
+  case TOKEN_DIVIDE:   v = LLVMBuildFDiv(b, l, r, "fdiv"); break;
+  default:             v = LLVMBuildFRem(b, l, r, "frem"); break;
+  }
+  *out = {v, INFERRED_FLOAT, nullptr};
+  return true;
+}
+
 // Typed expression codegen - returns native values when possible
+// `p.x` / `d[i].x`in ham degeri (codegen_expression'daki iki dalin tipli
+// ikizi). Struct kutusuz degilse ya da alan yoksa nullptr — IR uretilmemistir.
+static LLVMValueRef codegen_struct_field_raw(LLVMBackend *backend, ASTNode_C *node,
+                                             InferredType *ty) {
+  NumCodegenEnv env(backend);
+  NumType t = NUM_NONE;
+  if (node->index && node->index->type == AST_STRING_LITERAL && node->left)
+    t = num_expr_type(node, env);
+  if (t != NUM_INT && t != NUM_FLOAT && t != NUM_BOOL) return nullptr;
+  ASTNode_C *l = node->left;
+  const bool arr = l->type == AST_ARRAY_ACCESS;
+  const char *base = arr ? l->left->name : l->name;
+  StructTypeEntry *st = find_struct_type(backend, env.struct_of(base, arr));
+  const int fi = struct_type_field_index(st, node->index->value.string_value);
+  LLVMValueRef p = arr ? sarr_elem_ptr(backend, base, l->index, "sarr.get")
+                       : get_local(backend, base);
+  if (!p) return nullptr;
+  *ty = t == NUM_FLOAT ? INFERRED_FLOAT : t == NUM_INT ? INFERRED_INT : INFERRED_BOOL;
+  return struct_field_load_value(backend, st, p, fi, arr ? "sarr.field" : "struct.field");
+}
+
 TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
   TypedValue result = {nullptr, INFERRED_UNKNOWN, nullptr};
 
@@ -7875,6 +8666,12 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
         result.boxed = LLVMBuildLoad2(backend->builder, backend->vm_value_type,
                                       val_ptr, node->name);
         result.value = result.boxed;
+      } else {
+        // Ne yerel ne global: ya fonksiyon adi (deger olarak) ya da TANIMSIZ.
+        // Kutulu yol karar verir ve hatayi raporlar; burada bos donmek
+        // `5 + yok` ifadesini sessizce 0 yapiyordu.
+        result.boxed = codegen_expression(backend, node);
+        result.value = result.boxed;
       }
     }
     return result;
@@ -7918,7 +8715,7 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
     LLVMBackend::ArrShapeEntry *tshp =
         shape_lookup(backend, array_base_name(node));
     if (tshp && shape_access_proven(tshp, node->index)) {
-      LLVMValueRef tidx = codegen_expression(backend, node->index);
+      LLVMValueRef tidx = codegen_index(backend, node->index);
       if (tidx) {
         LLVMValueRef tid = LLVMBuildLoad2(backend->builder, backend->ptr_type,
                                           tshp->idata_slot, "tarr.pid");
@@ -7930,6 +8727,11 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
         result.type = INFERRED_INT;
         return result;
       }
+    }
+    // Kutusuz struct alani (`p.x`, `d[i].x`): HAM i64/double, kutulama yok.
+    if (LLVMValueRef fv = codegen_struct_field_raw(backend, node, &result.type)) {
+      result.value = fv;
+      return result;
     }
     // Kanitli degil: kutulu yola dus.
     result.boxed = codegen_expression(backend, node);
@@ -7978,11 +8780,18 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
       // Check if it's a native function (returns i64 directly)
       if (ret_type == backend->int_type) {
         // Build arguments - convert to i64
-        int arg_count = node->argument_count;
+        // Eksik arguman 0 ile doldurulur (kutulu ABI ile AYNI sozlesme).
+        // Doldurmadan cagri imzadan az arguman tasiyordu ve cagrilan yazmactaki
+        // COPU okuyordu (`eks(5)` -> 2301221).
+        const int given = node->argument_count;
+        const int declared = (int)LLVMCountParams(func);
+        int arg_count = given > declared ? given : declared;
         LLVMValueRef *args = nullptr;
         if (arg_count > 0) {
           args = static_cast<LLVMValueRef*>(malloc(sizeof(LLVMValueRef) * arg_count));
-          for (int i = 0; i < arg_count; i++) {
+          for (int i = given; i < arg_count; i++)
+            args[i] = LLVMConstInt(backend->int_type, 0, 0);
+          for (int i = 0; i < given; i++) {
             TypedValue arg = codegen_typed_expr(backend, node->arguments[i]);
             // Native ABI parametreleri i64; float arguman DONUSTURULEREK
             // geciyor (eskiden double'in bit deseni gidiyordu).
@@ -7999,7 +8808,31 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
       }
     }
 
+    if (codegen_typed_math(backend, node, &result)) return result;
+
     // Fall back to boxed codegen
+    result.boxed = codegen_expression(backend, node);
+    result.value = result.boxed;
+    return result;
+  }
+
+  case AST_UNARY_OP: {
+    if (codegen_typed_neg(backend, node, &result)) return result;
+    if (node->op == TOKEN_BANG || node->op == TOKEN_BIT_NOT) {
+      TypedValue a = codegen_typed_expr(backend, node->left);
+      if (!a.value) return result;
+      if (node->op == TOKEN_BANG)
+        result = {LLVMBuildZExt(backend->builder,
+                                LLVMBuildNot(backend->builder,
+                                             typed_truthy(backend, a), "not"),
+                                backend->int_type, "not.i"),
+                  INFERRED_BOOL, nullptr};
+      else
+        result = {LLVMBuildNot(backend->builder,
+                               typed_to_int_payload(backend, a), "bit.not"),
+                  INFERRED_INT, nullptr};
+      return result;
+    }
     result.boxed = codegen_expression(backend, node);
     result.value = result.boxed;
     return result;
@@ -8179,26 +9012,10 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
       }
     }
 
-    // Iki operand da STATIK float (float sabiti, float dongu surumunun ham
-    // double okumasi, sqrt...): + - * / dogrudan double islemi. Kutulu
-    // yolun op_float blogu ile AYNI komutlar (fadd/fsub/fmul/fdiv, sifira
-    // bolme denetimi yok) — yalniz etiket kutusu ve tur dallanmasi gitti.
-    if (L.type == INFERRED_FLOAT && R.type == INFERRED_FLOAT && L.value && R.value &&
-        !L.boxed && !R.boxed) {
-      LLVMValueRef fr = nullptr;
-      switch (node->op) {
-      case TOKEN_PLUS: fr = LLVMBuildFAdd(backend->builder, L.value, R.value, "fadd"); break;
-      case TOKEN_MINUS: fr = LLVMBuildFSub(backend->builder, L.value, R.value, "fsub"); break;
-      case TOKEN_MULTIPLY: fr = LLVMBuildFMul(backend->builder, L.value, R.value, "fmul"); break;
-      case TOKEN_DIVIDE: fr = LLVMBuildFDiv(backend->builder, L.value, R.value, "fdiv"); break;
-      default: break;
-      }
-      if (fr) {
-        result.value = fr;
-        result.type = INFERRED_FLOAT;
-        return result;
-      }
-    }
+    // En az biri STATIK float (float yuvasi/sabiti, dongu surumunun ham double
+    // okumasi, sqrt...), digeri sayi: etiketsiz double islemi. Kutulu yolun
+    // op_float blogu ile ayni komutlar (sifira bolme denetimi yok).
+    if (emit_float_binary_op(backend, node, L, R, &result)) return result;
 
     // Geri dusus: operandlar YUKARIDA URETILDI, yeniden uretme. Eskiden burada
     // `codegen_expression(node)` cagriliyordu ve o iki operandi BIR DAHA
@@ -8223,7 +9040,6 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
 // ---------------------------------------------------------------------------
 // Dongu-degismezi dizi sekli onbellegi (bkz. src/aot/llvm_array_shape.cpp)
 // ---------------------------------------------------------------------------
-#include "llvm_array_shape.hpp"
 
 // ObjArray::elem_bits'in KUTUSUZ DOUBLE degeri — runtime'daki ARR_ELEM_F64
 // (vm.hpp) ile AYNI olmak zorunda; runtime_bindings.cpp static_assert ile
@@ -9831,7 +10647,10 @@ static int iv_classify(const char *name, void *ctx) {
   if (v->is_captured == 1) return TIV_BOXED;
   if (v->struct_type_name || v->struct_array_elem) return TIV_STRUCT;
   if (v->native_value)
-    return v->known_type == INFERRED_INT ? TIV_NATIVE : TIV_STRUCT;
+    return v->known_type != INFERRED_INT ? TIV_STRUCT
+           : LLVMIsAAllocaInst(v->native_value) && !is_main_local_slot(v->native_value)
+               ? TIV_NATIVE_YEREL
+               : TIV_NATIVE;
   if (!v->value || slot_value_type(v->value) != b->vm_value_type) return TIV_BOXED;
   bool local = LLVMIsAAllocaInst(v->value) &&
                LLVMGetBasicBlockParent(LLVMGetInstructionParent(v->value)) ==
@@ -10363,7 +11182,7 @@ static bool sf_target_resolve(LLVMBackend *backend, ASTNode_C *acc, int line, Sf
     if (!est || !get_local(backend, base->left->name)) return false;
     t->st = est;
     t->arr = base->left->name;
-    t->iv = codegen_expression(backend, base->index);
+    t->iv = codegen_index(backend, base->index);
     t->idx_node = base->index;
   } else {
     // s.x — alici ya sol dugumde ya da dugumun adinda (AST_ASSIGNMENT ile ayni)
@@ -10426,12 +11245,50 @@ static LLVMValueRef codegen_captured_step(LLVMBackend *backend, LocalVar *var, i
   LLVMValueRef get_args[] = {env, idx};
   LLVMValueRef old_val = llvm_call_vmvalue_func(backend, backend->func_vm_array_get,
                                                 get_args, 2, name);
-  LLVMValueRef int_val = llvm_extract_vm_val_int(backend, old_val);
-  LLVMValueRef new_int = LLVMBuildAdd(backend->builder, int_val,
-                                      LLVMConstInt(backend->int_type, (unsigned long long)(long long)delta, 1),
-                                      delta > 0 ? "cap.inc" : "cap.dec");
-  llvm_emit_array_set(backend, env, idx, llvm_vm_val_int_val(backend, new_int));
+  llvm_emit_array_set(backend, env, idx, emit_boxed_step(backend, old_val, delta));
   return old_val;
+}
+
+// `ps[i].x += e`, `p.k++`: alanin tipi (int/float) derlemede belli, oteki taraf
+// da statik sayiysa islem ham deger uzerinde. Eskiden her islem iki kutuyu
+// yigina yazip vm_binary_op cagiriyordu. Anlam ayni: int+int -> int (sifira
+// bolme korumali), biri float ise float. `old` alanin okunmus HAM degeri.
+// false = IR uretilmedi (bool alan, dinamik sag taraf, bit islemi).
+static bool emit_field_arith(LLVMBackend *backend, StructTypeEntry *st, int fi,
+                             LLVMValueRef old, int op, TypedValue r,
+                             LLVMValueRef *out_boxed) {
+  const DataType ft = st->field_types[fi];
+  if ((ft != TYPE_INT && ft != TYPE_FLOAT) || !r.value || r.boxed ||
+      (r.type != INFERRED_INT && r.type != INFERRED_FLOAT))
+    return false;
+  if (op != TOKEN_PLUS && op != TOKEN_MINUS && op != TOKEN_MULTIPLY &&
+      op != TOKEN_DIVIDE && op != TOKEN_MODULO)
+    return false;
+  LLVMBuilderRef b = backend->builder;
+  if (ft == TYPE_INT && r.type == INFERRED_INT) {
+    LLVMValueRef v;
+    switch (op) {
+    case TOKEN_PLUS:     v = LLVMBuildAdd(b, old, r.value, "fa.add"); break;
+    case TOKEN_MINUS:    v = LLVMBuildSub(b, old, r.value, "fa.sub"); break;
+    case TOKEN_MULTIPLY: v = LLVMBuildMul(b, old, r.value, "fa.mul"); break;
+    default: v = build_checked_div(backend, old, r.value, op == TOKEN_MODULO); break;
+    }
+    *out_boxed = llvm_vm_val_int_val(backend, v);
+    return true;
+  }
+  LLVMValueRef l = ft == TYPE_FLOAT ? old
+      : LLVMBuildSIToFP(b, old, backend->float_type, "fa.l");
+  LLVMValueRef rd = num_to_double(backend, r);
+  LLVMValueRef v;
+  switch (op) {
+  case TOKEN_PLUS:     v = LLVMBuildFAdd(b, l, rd, "fa.fadd"); break;
+  case TOKEN_MINUS:    v = LLVMBuildFSub(b, l, rd, "fa.fsub"); break;
+  case TOKEN_MULTIPLY: v = LLVMBuildFMul(b, l, rd, "fa.fmul"); break;
+  case TOKEN_DIVIDE:   v = LLVMBuildFDiv(b, l, rd, "fa.fdiv"); break;
+  default:             v = LLVMBuildFRem(b, l, rd, "fa.frem"); break;
+  }
+  *out_boxed = llvm_build_vm_val_float(backend, v);
+  return true;
 }
 
 static LLVMValueRef codegen_elem_step(LLVMBackend *backend, ASTNode_C *node,
@@ -10450,9 +11307,13 @@ static LLVMValueRef codegen_elem_step(LLVMBackend *backend, ASTNode_C *node,
       if (sf.fi < 0) return llvm_vm_val_int(backend, 0);
       LLVMValueRef p = sf_target_ptr(backend, sf, "step.sf.p");
       if (!p) return llvm_vm_val_int(backend, 0);
-      LLVMValueRef old = struct_field_load_boxed(backend, sf.st, p, sf.fi, "step.sf.old");
-      // Float alanda da dogru: vm_binary_op float + int -> float.
-      LLVMValueRef nv = emit_boxed_binop(backend, old, llvm_vm_val_int(backend, delta), TOKEN_PLUS, "step.sf.new");
+      LLVMValueRef raw = struct_field_load_value(backend, sf.st, p, sf.fi, "step.sf.old");
+      LLVMValueRef old = struct_field_box_value(backend, sf.st, sf.fi, raw);
+      TypedValue d = {LLVMConstInt(backend->int_type, (unsigned long long)(long long)delta, 1),
+                      INFERRED_INT, nullptr};
+      LLVMValueRef nv = nullptr;
+      if (!emit_field_arith(backend, sf.st, sf.fi, raw, TOKEN_PLUS, d, &nv))
+        nv = emit_boxed_binop(backend, old, llvm_vm_val_int(backend, delta), TOKEN_PLUS, "step.sf.new");
       struct_field_store_from_boxed(backend, sf.st, p, sf.fi, nv, "step.sf.set");
       return old; // post-increment: ESKI deger
     }
@@ -10468,7 +11329,7 @@ static LLVMValueRef codegen_elem_step(LLVMBackend *backend, ASTNode_C *node,
     cont = codegen_expression(backend, acc->left);
   }
   if (!cont || !acc->index) return llvm_vm_val_int(backend, 0);
-  LLVMValueRef idx = codegen_expression(backend, acc->index);
+  LLVMValueRef idx = codegen_index(backend, acc->index);
 
   LLVMValueRef cont_p = llvm_build_alloca_at_entry(
       backend, backend->vm_value_type, "step.cont");
@@ -10531,11 +11392,15 @@ static LLVMValueRef codegen_elem_compound(LLVMBackend *backend,
       if (sf.fi < 0) return llvm_vm_val_int(backend, 0);
       LLVMValueRef p = sf_target_ptr(backend, sf, "ca.sf.p");
       if (!p) return llvm_vm_val_int(backend, 0);
-      LLVMValueRef old = struct_field_load_boxed(backend, sf.st, p, sf.fi, "ca.sf.old");
-      LLVMValueRef rhs = codegen_expression(backend, node->right);
+      LLVMValueRef raw = struct_field_load_value(backend, sf.st, p, sf.fi, "ca.sf.old");
+      LLVMValueRef old = struct_field_box_value(backend, sf.st, sf.fi, raw);
+      TypedValue rt = codegen_typed_expr(backend, node->right);
       const int bop = compound_op_to_binary(node->op);
       LLVMValueRef nv = nullptr;
-      if (is_bitwise_binary_op(bop)) {
+      LLVMValueRef rhs = nullptr;
+      if (!emit_field_arith(backend, sf.st, sf.fi, raw, bop, rt, &nv))
+        rhs = box_typed_value(backend, rt);
+      if (!nv && is_bitwise_binary_op(bop)) {
         LLVMValueRef bit_i = emit_bitwise_i64(backend, bop, llvm_vm_val_to_int_payload(backend, old),
                                               llvm_vm_val_to_int_payload(backend, rhs));
         if (bit_i) nv = llvm_vm_val_int_val(backend, bit_i);
@@ -10587,7 +11452,7 @@ static LLVMValueRef codegen_elem_compound(LLVMBackend *backend,
     cont = codegen_expression(backend, acc->left);
   }
   if (!cont || !acc->index) return llvm_vm_val_int(backend, 0);
-  LLVMValueRef idx = codegen_expression(backend, acc->index);
+  LLVMValueRef idx = codegen_index(backend, acc->index);
 
   LLVMValueRef cont_p = llvm_build_alloca_at_entry(
       backend, backend->vm_value_type, "ca.cont");
@@ -10952,7 +11817,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
           "tk.get");
     }
 
-    LLVMValueRef idx_val = codegen_expression(backend, node->index);
+    LLVMValueRef idx_val = codegen_index(backend, node->index);
 
     // Fallback to avoid crash
     if (!left_val)
@@ -11282,16 +12147,14 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       llvm_tbaa_tag(backend, LLVMBuildStore(backend->builder, new_int, nat_inc), 0);
       return llvm_vm_val_int_val(backend, old_int); // post-increment
     }
+    if (vt_inc == INFERRED_FLOAT && nat_inc)
+      return emit_float_slot_step(backend, nat_inc, 1, node->name);
 
     LLVMValueRef val_ptr = get_local(backend, node->name);
     if (val_ptr) {
       LLVMValueRef old_val = LLVMBuildLoad2(
           backend->builder, backend->vm_value_type, val_ptr, node->name);
-      LLVMValueRef int_val = llvm_extract_vm_val_int(backend, old_val);
-      LLVMValueRef new_int =
-          LLVMBuildAdd(backend->builder, int_val,
-                       LLVMConstInt(backend->int_type, 1, 0), "inc");
-      LLVMValueRef new_val = llvm_vm_val_int_val(backend, new_int);
+      LLVMValueRef new_val = emit_boxed_step(backend, old_val, 1);
       LLVMBuildStore(backend->builder, new_val, val_ptr);
       return old_val; // Post-increment returns old value
     }
@@ -11321,16 +12184,14 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       llvm_tbaa_tag(backend, LLVMBuildStore(backend->builder, new_int, nat_dec), 0);
       return llvm_vm_val_int_val(backend, old_int);
     }
+    if (vt_dec == INFERRED_FLOAT && nat_dec)
+      return emit_float_slot_step(backend, nat_dec, -1, node->name);
 
     LLVMValueRef val_ptr = get_local(backend, node->name);
     if (val_ptr) {
       LLVMValueRef old_val = LLVMBuildLoad2(
           backend->builder, backend->vm_value_type, val_ptr, node->name);
-      LLVMValueRef int_val = llvm_extract_vm_val_int(backend, old_val);
-      LLVMValueRef new_int =
-          LLVMBuildSub(backend->builder, int_val,
-                       LLVMConstInt(backend->int_type, 1, 0), "dec");
-      LLVMValueRef new_val = llvm_vm_val_int_val(backend, new_int);
+      LLVMValueRef new_val = emit_boxed_step(backend, old_val, -1);
       LLVMBuildStore(backend->builder, new_val, val_ptr);
       return old_val;
     }
@@ -11346,6 +12207,19 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
 
   case AST_COMPOUND_ASSIGN: {
     if (node->left) return codegen_elem_compound(backend, node);
+    // Yakalanan degisken: deger ortam dizisinde, alloca'si yok (`x++` ile ayni).
+    if (LocalVar *cv = get_local_var(backend, node->name); cv && cv->is_captured == 1) {
+      LLVMValueRef env = find_env_for_decl(backend, cv->declaring_function);
+      LLVMValueRef idx = LLVMConstInt(backend->int32_type, cv->slot_index, 0);
+      LLVMValueRef get_args[] = {env, idx};
+      LLVMValueRef old = llvm_call_vmvalue_func(backend, backend->func_vm_array_get,
+                                                get_args, 2, node->name);
+      LLVMValueRef rhs = codegen_expression(backend, node->right);
+      LLVMValueRef res = emit_boxed_binop(backend, old, rhs,
+                                          compound_op_to_binary(node->op), "cap.ceq");
+      llvm_emit_array_set(backend, env, idx, res);
+      return res;
+    }
     // Typed-int fast path: do unboxed +=/-=/*=//= directly on the native i64.
     InferredType vt_ca = get_local_type(backend, node->name);
     LLVMValueRef nat_ca = get_local_native(backend, node->name);
@@ -11417,6 +12291,22 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       llvm_tbaa_tag(backend, LLVMBuildStore(backend->builder, new_int, nat_ca), 0);
       return llvm_vm_val_int_val(backend, new_int);
     }
+    if (vt_ca == INFERRED_FLOAT && nat_ca) {
+      // `f op= x` == `f = f op x`: ayni ikili islem ureticisi.
+      ASTNode_C lhs, bin;
+      memset(&lhs, 0, sizeof(lhs));
+      memset(&bin, 0, sizeof(bin));
+      lhs.type = AST_IDENTIFIER;
+      lhs.name = node->name;
+      lhs.line = bin.line = node->line;
+      bin.type = AST_BINARY_OP;
+      bin.op = (TulparTokenType)compound_op_to_binary(node->op);
+      bin.left = &lhs;
+      bin.right = node->right;
+      LLVMValueRef d = num_to_double(backend, codegen_typed_expr(backend, &bin));
+      llvm_tbaa_tag(backend, LLVMBuildStore(backend->builder, d, nat_ca), 0);
+      return llvm_build_vm_val_float(backend, d);
+    }
 
     LLVMValueRef val_ptr = get_local(backend, node->name);
     if (!val_ptr) {
@@ -11478,6 +12368,8 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     // y -= 2.5;` 7 veriyor, native yuvali ikiziyle ayni.
     if (get_local_type(backend, node->name) == INFERRED_INT)
       new_val = llvm_coerce_bool_tag_to_int(backend, new_val);
+    else if (declared_float_var(backend, node->name))
+      new_val = coerce_int_tag_to_float(backend, new_val);
     // GLOBAL HEDEFTE DUZ ATAMAYLA AYNI BARIYER (Tuzaklar 7f). Eskiden yoktu:
     // `g += "COP"` birlestirmenin ARENA sonucunu dogrudan global'e yaziyordu,
     // kare sonundaki geri sarmadan sonra global serbest bellege bakiyordu
@@ -11514,6 +12406,12 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
                                          native, node->name);
       llvm_tbaa_tag(backend, ival, 0);
       return llvm_vm_val_int_val(backend, ival);
+    }
+    if (vt == INFERRED_FLOAT && native) {
+      LLVMValueRef fval = LLVMBuildLoad2(backend->builder, backend->float_type,
+                                         native, node->name);
+      llvm_tbaa_tag(backend, fval, 0);
+      return llvm_build_vm_val_float(backend, fval);
     }
 
     // TIPLI STRUCT YERELI genel deger baglaminda (tipsiz parametre, `var`,
@@ -11669,6 +12567,10 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
   }
 
   case AST_UNARY_OP: {
+    {
+      TypedValue tn = {nullptr, INFERRED_UNKNOWN, nullptr};
+      if (codegen_typed_neg(backend, node, &tn)) return box_typed_value(backend, tn);
+    }
     LLVMValueRef operand = codegen_expression(backend, node->left);
     if (!operand)
       return llvm_vm_val_int(backend, 0);
@@ -14275,11 +15177,16 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
         LLVMTypeRef ret_type = LLVMGetReturnType(user_func_type);
         if (ret_type == backend->int_type) {
           // --- NATIVE ABI: i64 func(i64, i64, ...) ---
-          int arg_count = node->argument_count;
+          // Eksik arguman 0 (codegen_typed_expr'deki ikizle ayni sozlesme).
+          const int given = node->argument_count;
+          const int declared = (int)LLVMCountParams(func);
+          int arg_count = given > declared ? given : declared;
           LLVMValueRef *args = nullptr;
           if (arg_count > 0) {
             args = static_cast<LLVMValueRef*>(malloc(sizeof(LLVMValueRef) * arg_count));
-            for (int i = 0; i < arg_count; i++) {
+            for (int i = given; i < arg_count; i++)
+              args[i] = LLVMConstInt(backend->int_type, 0, 0);
+            for (int i = 0; i < given; i++) {
               LLVMValueRef val =
                   codegen_expression(backend, node->arguments[i]);
               // VMValue -> i64. Duz ExtractValue FLOAT argumanda double'in
@@ -14512,6 +15419,27 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
                   backend->pending_struct_result_ptr = nullptr;
                   backend->pending_struct_result_name = nullptr;
                   args[i + 1] = tmp;
+                  continue;
+                }
+              }
+            }
+            // Struct dizisi elemani / `pop(d)` (`uz(ps[i], ps[i - 1])`):
+            // eleman DOGRUDAN geciciye kopyalanir. Eskiden asagidaki genel yol
+            // elemani string anahtarli nesneye kutulayip hemen geri aciyordu:
+            // cagri basina bir nesne + alan basina bir sozluk yazmasi (olculdu
+            // 2026-12-25: 200 bin eleman x 20 tur 2100 ms, C 14 ms). Kopya
+            // sart: cagrilan parametresini degistirebilir ya da diziyi
+            // buyutup depoyu tasiyabilir.
+            {
+              StructTypeEntry *st = struct_expr_type(backend, arg);
+              if (st && strcmp(st->name, expected_struct) == 0) {
+                if (LLVMValueRef sp = codegen_struct_expr_ptr(backend, arg, st)) {
+                  LLVMValueRef dst = llvm_build_alloca_at_entry(
+                      backend, st->llvm_type, "arg.struct.elem");
+                  LLVMValueRef ev = LLVMBuildLoad2(backend->builder, st->llvm_type,
+                                                   sp, "arg.struct.ev");
+                  LLVMBuildStore(backend->builder, ev, dst);
+                  args[i + 1] = dst;
                   continue;
                 }
               }
@@ -14751,14 +15679,9 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
         const char *pname = node->parameters[i]->name;
         LLVMValueRef arg_ptr = LLVMGetParam(func, i + 2);
         
-        if (has_captures && cd->slots[node].find(pname) != cd->slots[node].end()) {
-          int slot_idx = cd->slots[node][pname];
-          LLVMValueRef val = LLVMBuildLoad2(backend->builder, backend->vm_value_type, arg_ptr, pname);
-          LLVMValueRef idx_val = LLVMConstInt(backend->int32_type, slot_idx, 0);
-          llvm_emit_array_set(backend, backend->current_env_ptr, idx_val, val);
-          add_local_captured(backend, pname, backend->current_env_ptr, slot_idx, node);
-        } else {
-          LLVMValueRef val = LLVMBuildLoad2(backend->builder, backend->vm_value_type, arg_ptr, pname);
+        LLVMValueRef val = LLVMBuildLoad2(backend->builder, backend->vm_value_type, arg_ptr, pname);
+        val = coerce_to_declared_num(backend, val, node->parameters[i]->data_type);
+        if (!declare_captured(backend, node->parameters[i], pname, val)) {
           LLVMValueRef alloca = llvm_build_alloca_at_entry(backend, backend->vm_value_type, pname);
           LLVMBuildStore(backend->builder, val, alloca);
           add_local(backend, pname, alloca);
@@ -14936,7 +15859,10 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
                    n->type == AST_STRING_LITERAL || n->type == AST_BOOL_LITERAL ||
                    n->type == AST_NULL_LITERAL);
     };
-    auto bind_value = [&](const char *nm, LLVMValueRef v) {
+    // `decl`: baglamanin desen dugumu (yakalama anahtari); gizli geciciler icin
+    // nullptr.
+    auto bind_value = [&](const char *nm, LLVMValueRef v, ASTNode_C *decl) {
+      if (declare_captured(backend, decl, nm, v)) return;
       LLVMValueRef slot =
           llvm_build_alloca_at_entry(backend, backend->vm_value_type, nm);
       LLVMBuildStore(backend->builder, v, slot);
@@ -15023,14 +15949,14 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
           // Leaf: binding identifier (not `_`).
           if (pat && pat->type == AST_IDENTIFIER && pat->name &&
               strcmp(pat->name, "_") != 0) {
-            bind_value(pat->name, val);
+            bind_value(pat->name, val, pat);
             return;
           }
           // Leaf: literal constraint.
           if (is_literal_node(pat)) {
             char tn[40];
             snprintf(tn, sizeof(tn), "__mt%d", destr_temp++);
-            bind_value(tn, val);
+            bind_value(tn, val, nullptr);
             guard(eq_truthy(tn, pat), fail_bb, "destr_c");
             return;
           }
@@ -15071,7 +15997,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
                   bind_value(idn->name, llvm_call_vmvalue_func(
                                             backend,
                                             backend->func_aot_array_slice, sa,
-                                            2, "mrest"));
+                                            2, "mrest"), idn);
                 }
                 continue; // rest consumes no fixed slot
               }
@@ -15140,8 +16066,8 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       // A pattern is either a single atom, a Block of `|`-alternatives (match
       // if ANY atom matches), or a destructuring pattern (array / struct).
       ASTNode_C *pat = node->elements[i];
-      int saved_scope =
-          backend->current_scope ? backend->current_scope->count : 0;
+      // Baglamalar kola ozel: ayni adli distaki yereli golgeler, ezmez.
+      enter_scope(backend);
 
       LLVMBasicBlockRef next_bb = append_bb(backend, func, "match_next");
 
@@ -15174,9 +16100,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       if (!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(backend->builder)))
         LLVMBuildBr(backend->builder, merge_bb);
 
-      // Destructured bindings are arm-scoped: drop them before the next arm.
-      if (backend->current_scope)
-        backend->current_scope->count = saved_scope;
+      exit_scope(backend);
       LLVMPositionBuilderAtEnd(backend->builder, next_bb);
     }
 
@@ -15473,6 +16397,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
   set_debug_loc_for_node(backend, node);
   switch (node->type) {
   case AST_VARIABLE_DECL: {
+    DeclPendScope decl_pend(node);
     // Captured-variable declaration. When the enclosing function/lambda
     // captures this name (a nested closure reads or mutates it), the
     // backing store must live in the heap env array — not a stack alloca
@@ -15483,43 +16408,12 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     // captured local so subsequent reads/writes in this same scope resolve
     // through the env too. Runs before the typed-int/global/struct paths
     // so `int count = 0` captured by a closure also lands in the env.
-    // Acik bir dongunun yakalanan bildirimi (RFC C1): bu ITERASYONUN ortamina.
-    if (node->name && loop_env_vec(backend)) {
-      CaptureData *lcd = (CaptureData *)backend->capture_data;
-      auto *lv = loop_env_vec(backend);
-      for (auto it = lv->rbegin(); lcd && it != lv->rend(); ++it) {
-        auto t = lcd->slots.find(it->loop);
-        if (t == lcd->slots.end()) continue;
-        auto sl = t->second.find(node->name);
-        if (sl == t->second.end()) continue;
-        LLVMValueRef linit = node->right ? codegen_expression(backend, node->right)
-                                         : llvm_vm_val_int(backend, 0);
-        LLVMValueRef lenv = loop_env_load(backend, &*it);
-        llvm_emit_array_set(backend, lenv,
-                            LLVMConstInt(backend->int32_type, sl->second, 0), linit);
-        add_local_captured(backend, node->name, lenv, sl->second, it->loop);
-        return linit;
-      }
-    }
-    {
-      CaptureData *cap_cd = (CaptureData *)backend->capture_data;
-      ASTNode_C *cap_fn = backend->current_function_node;
-      if (cap_fn && node->name && backend->current_env_ptr && cap_cd &&
-          cap_cd->slots.find(cap_fn) != cap_cd->slots.end() &&
-          cap_cd->slots[cap_fn].find(node->name) !=
-              cap_cd->slots[cap_fn].end()) {
-        int cap_slot = cap_cd->slots[cap_fn][node->name];
-        LLVMValueRef cap_init =
-            node->right ? codegen_expression(backend, node->right)
-                        : llvm_vm_val_int(backend, 0);
-        LLVMValueRef cap_idx =
-            LLVMConstInt(backend->int32_type, cap_slot, 0);
-        llvm_emit_array_set(backend, backend->current_env_ptr, cap_idx,
-                            cap_init);
-        add_local_captured(backend, node->name, backend->current_env_ptr,
-                           cap_slot, cap_fn);
-        return cap_init;
-      }
+    if (captured_decl_owner(backend, node)) {
+      LLVMValueRef cap_init = node->right ? codegen_expression(backend, node->right)
+                                          : llvm_vm_val_int(backend, 0);
+      cap_init = coerce_to_declared_num(backend, cap_init, node->data_type);
+      declare_captured(backend, node, node->name, cap_init);
+      return cap_init;
     }
 
     // Native typed-int global (registered in Pass 0.1 for `int x = ...;`)?
@@ -15540,6 +16434,29 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       add_local_typed(backend, node->name, nullptr, INFERRED_INT, nslot);
       llvm_backend_emit_local_int_declare(backend, node->name, nslot, node->line);
       return nslot;
+    }
+    // Sayi yuvasi: bu ada yazilan her sey sayi (llvm_num_types.cpp).
+    if (!existing_global) {
+      InferredType nt = num_slot_for_decl(backend, node);
+      if (nt != INFERRED_UNKNOWN) {
+        LLVMTypeRef ty = nt == INFERRED_FLOAT ? backend->float_type : backend->int_type;
+        LLVMValueRef v = node->right
+                             ? num_convert_for_slot(
+                                   backend, codegen_typed_expr(backend, node->right), nt)
+                             : LLVMConstNull(ty);
+        LLVMValueRef slot = llvm_build_alloca_at_entry(backend, ty, node->name);
+        llvm_tbaa_tag(backend, LLVMBuildStore(backend->builder, v, slot), 0);
+        add_local_typed(backend, node->name, nullptr, nt, slot);
+        return slot;
+      }
+    }
+    if (existing_global &&
+        slot_value_type(existing_global) == backend->float_type) {
+      LLVMValueRef v =
+          node->right ? num_to_double(backend, codegen_typed_expr(backend, node->right))
+                      : LLVMConstReal(backend->float_type, 0.0);
+      llvm_tbaa_tag(backend, LLVMBuildStore(backend->builder, v, existing_global), 0);
+      return existing_global;
     }
     if (existing_global &&
         slot_value_type(existing_global) == backend->int_type) {
@@ -15880,9 +16797,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       // type-tag field is safe and lossless. Floats/strings/objects are
       // left alone — typeinfer's pre-pass already warned about those
       // mismatches.
-      if (node->data_type == TYPE_INT && init) {
-        init = llvm_coerce_bool_tag_to_int(backend, init);
-      }
+      if (init) init = coerce_to_declared_num(backend, init, node->data_type);
     } else if (node->data_type == TYPE_CUSTOM) {
       // `Point p;` form: allocate an empty Object so subsequent `p.x = ...`
       // (which desugars to `p["x"] = ...`) hits the object set path
@@ -15894,7 +16809,9 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
           backend->func_vm_allocate_object, args, 1, "decl_obj");
       init = llvm_build_vm_val_obj(backend, obj_ptr);
     } else {
-      init = llvm_vm_val_int(backend, 0);
+      init = node->data_type == TYPE_FLOAT
+                 ? llvm_build_vm_val_float(backend, LLVMConstReal(backend->float_type, 0.0))
+                 : llvm_vm_val_int(backend, 0);
     }
 
     // Kutulu struct (tipli yola girmeyen: `str` alanli ya da ic ice struct)
@@ -16004,6 +16921,11 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
         llvm_tbaa_tag(backend,
                       LLVMBuildStore(backend->builder, int_val, nat_t), 0);
         return llvm_vm_val_int_val(backend, int_val);
+      }
+      if (vt_t == INFERRED_FLOAT && nat_t) {
+        LLVMValueRef d = num_to_double(backend, codegen_typed_expr(backend, node->right));
+        llvm_tbaa_tag(backend, LLVMBuildStore(backend->builder, d, nat_t), 0);
+        return llvm_build_vm_val_float(backend, d);
       }
     }
 
@@ -16310,7 +17232,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
         LLVMBackend::ArrShapeEntry *pshp =
             shape_lookup(backend, array_base_name(access));
         if (shape_access_proven(pshp, access->index)) {
-          LLVMValueRef pidx = codegen_expression(backend, access->index);
+          LLVMValueRef pidx = codegen_index(backend, access->index);
           if (pidx) {
             LLVMValueRef pid = LLVMBuildLoad2(backend->builder,
                                               backend->ptr_type,
@@ -16372,7 +17294,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
         return val;
       }
 
-      LLVMValueRef index = codegen_expression(backend, access->index);
+      LLVMValueRef index = codegen_index(backend, access->index);
 
       // (Auto-persist on escape is handled at runtime by the write barrier in
       // vm_object_set / vm_array_set / aot_array_set_* — see wb_persist_escape.
@@ -16639,6 +17561,8 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     // Standard Variable Assignment
     if (node->name) {
       LocalVar *var = get_local_var(backend, node->name);
+      if (declared_float_var(backend, node->name))
+        val = coerce_int_tag_to_float(backend, val);
       if (var && var->is_captured == 1) {
         LLVMValueRef env = find_env_for_decl(backend, var->declaring_function);
         LLVMValueRef idx_val = LLVMConstInt(backend->int32_type, var->slot_index, 0);
@@ -17343,6 +18267,12 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       LLVMValueRef as_int = llvm_vm_val_int_val(backend, llvm_vm_val_to_int_payload(backend, ret));
       ret = LLVMBuildSelect(backend->builder, is_flt, as_int, ret, "ret.int");
     }
+    // `: float` bildirilen fonksiyon int donduruyorsa genislet (`return 0;`).
+    if (ret && node->return_value && backend->current_function_node &&
+        backend->current_function_node->type == AST_FUNCTION_DECL &&
+        backend->current_function_node->return_type == TYPE_FLOAT &&
+        !backend->current_function_returns_struct)
+      ret = coerce_int_tag_to_float(backend, ret);
     // Pops go AFTER evaluating the return expression: `return f();` inside a
     // try must still route f's throw to this try's handler.
     emit_try_pops(backend, backend->try_depth);
@@ -17439,14 +18369,20 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       // Get exception: VMValue e = aot_get_exception()
       LLVMValueRef exc = llvm_call_vmvalue_func(
           backend, backend->func_aot_get_exception, nullptr, 0, "exception");
-      // Store to catch variable (at entry)
-      LLVMValueRef alloca = llvm_build_alloca_at_entry(
-          backend, backend->vm_value_type, node->catch_var);
-      LLVMBuildStore(backend->builder, exc, alloca);
-      add_local(backend, node->catch_var, alloca);
-      // PR 3f: surface the catch-bound exception value to the debugger.
-      llvm_backend_emit_local_vmvalue_declare(backend, node->catch_var, alloca,
-                                              node->line);
+      if (!declare_captured(backend, node, node->catch_var, exc)) {
+        // Store to catch variable (at entry)
+        LLVMValueRef alloca = llvm_build_alloca_at_entry(
+            backend, backend->vm_value_type, node->catch_var);
+        LLVMBuildStore(backend->builder, exc, alloca);
+        // Tipsiz ad: ayni adli `float` global'in bildirimi buna uygulanmasin.
+        DeclPend old = g_decl_pend;
+        g_decl_pend = {node->catch_var, TYPE_UNKNOWN};
+        add_local(backend, node->catch_var, alloca);
+        g_decl_pend = old;
+        // PR 3f: surface the catch-bound exception value to the debugger.
+        llvm_backend_emit_local_vmvalue_declare(backend, node->catch_var, alloca,
+                                                node->line);
+      }
 
       codegen_statement(backend, node->catch_block);
       // Govde return/break/throw ile bitse de calisir: kapsam derleme
@@ -17624,11 +18560,48 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
         backend->source_text = imod->source.c_str();
         backend->source_filename = imod->diag_file.c_str();
 
+        // MODUL KENDI CERCEVESI (Tuzaklar 7al, 2026-12-26). Yakalama analizi
+        // yalniz ana programin AST'si icin kosuyordu: modulun hicbir
+        // fonksiyonunda / ust duzey blogunda yuva yoktu, kapanislar sessizce
+        // `null` okuyordu. Modul basina bir kez kosar (yukaridaki `islenen`
+        // tekillestirmesi: bir modulun kodu bir kez uretilir) ve imzalardan
+        // (Pass 0.15) ONCE, cunku yerel giris secimi yuvalara bakiyor.
+        //
+        // Ust duzey deyimler main'in LLVM fonksiyonuna uretiliyor ama yuvalari
+        // MODUL dugumuyle anahtarli; current_function_node da modul olmali.
+        // Ana program dugumu kalsaydi modulun `z`si, ana dosyanin yakalanan
+        // ayni adli blok yerelinin yuvasini alirdi. Lambda zinciri modulde
+        // biter (func_stack / dongu ortamlari ice aktaranindir).
+        CaptureResolver((CaptureData *)backend->capture_data).run(module_ast);
+        struct ModulCercevesi {
+          LLVMBackend *b;
+          ASTNode_C *fn;
+          LLVMValueRef env;
+          FuncStackNode *stack;
+          void *loops;
+          ASTNode_C *num_root;
+          ~ModulCercevesi() {
+            num_state(b)->root = num_root;
+            loop_envs_leave_frame(b, loops);
+            b->func_stack = stack;
+            b->current_env_ptr = env;
+            b->current_function_node = fn;
+          }
+        } modul_cercevesi{backend, backend->current_function_node,
+                          backend->current_env_ptr, backend->func_stack,
+                          loop_envs_enter_frame(backend),
+                          num_state(backend)->root};
+        num_state(backend)->root = module_ast;  // sayi yuvasi kaniti da
+        backend->current_function_node = module_ast;
+        backend->current_env_ptr = nullptr;
+        backend->func_stack = nullptr;
+
         // Pass 0.1: Pre-scan for Global Variables (Forward Declaration).
         // Ana programla AYNI kural (predeclare_top_level_global): tipli int,
         // tipli struct (`Vec3 g`) ve struct dizisi (`D[] ds`) globalleri
         // kuresel kapsama kaydolur ki modulun fonksiyonlari (Pass 1) onlari
         // tipli yoldan indirsin; globaller `internal`.
+        num_register_program(backend, module_ast);
         for (int i = 0; i < module_ast->statement_count; i++) {
           if (module_ast->statements[i]->type == AST_VARIABLE_DECL) {
             predeclare_top_level_global(backend, module_ast->statements[i],
@@ -17708,6 +18681,12 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
             selfrec_finish(backend, fn, rec);
           }
         }
+
+        // Modulun yakalanan ust duzey BLOK yerellerinin ortami (main'inkinin
+        // modul karsiligi; dongulerinki loop_env_push ile ayri kurulur).
+        if (const int nslots = loop_env_table_size(backend, module_ast))
+          backend->current_env_ptr =
+              emit_new_env(backend, LLVMConstNull(backend->ptr_type), nslots);
 
         // Pass 2: Execute top-level statements in current scope (skip funcs and imports)
         for (int i = 0; i < module_ast->statement_count; i++) {
@@ -18035,6 +19014,38 @@ static LLVMValueRef native_loop_int_value(LLVMBackend *backend, TypedValue v,
 // sarti gevsettiginde dusecek — ve hata "thread_create bozuk" diye
 // raporlanacak, kimse donus tipini dusunmeyecek. Gevsetiyorsan once
 // `tw_` sarmalayicisina void dali ekle.
+//
+// Native deyim ureticisi yalniz i64 yuva yaziyor. Govde `int` OLMAYAN bir
+// ust duzey degiskene (`float g`, `json g`) atiyorsa deger sessizce kayboluyordu
+// (`float g = 1.5; func yaz(int i): int { g = i; return 1; }` g'yi 1.5
+// birakiyordu) -> kutulu yol. Karar imza ile govde arasinda DEGISMESIN diye
+// saklaniyor.
+static bool native_stores_ok(LLVMBackend *backend, ASTNode_C *fn) {
+  NumState *st = num_state(backend);
+  auto memo = st->native_ok.find(fn);
+  if (memo != st->native_ok.end()) return memo->second;
+  struct C { NumState *st; std::unordered_set<std::string> own; bool ok; };
+  C c{st, {}, true};
+  for (int i = 0; i < fn->param_count; i++)
+    if (fn->parameters[i] && fn->parameters[i]->name) c.own.insert(fn->parameters[i]->name);
+  tulpar_ast_walk(fn->body, [](ASTNode_C *n, void *p) {
+    if (n->type == AST_VARIABLE_DECL && n->name) static_cast<C *>(p)->own.insert(n->name);
+    return 1;
+  }, &c);
+  tulpar_ast_walk(fn->body, [](ASTNode_C *n, void *p) {
+    C *c = static_cast<C *>(p);
+    if ((n->type == AST_ASSIGNMENT || n->type == AST_COMPOUND_ASSIGN ||
+         n->type == AST_INCREMENT || n->type == AST_DECREMENT) &&
+        !n->left && n->name && !c->own.count(n->name)) {
+      auto g = c->st->gdecl.find(n->name);
+      if (g != c->st->gdecl.end() && g->second != TYPE_INT) c->ok = false;
+    }
+    return (int)c->ok;
+  }, &c);
+  st->native_ok[fn] = c.ok;
+  return c.ok;
+}
+
 static bool native_abi_eligible(LLVMBackend *backend, ASTNode_C *node) {
   if (!node || node->type != AST_FUNCTION_DECL || !node->name) return false;
   // async fonksiyonlar ZORUNLU olarak kutulu `t_<ad>` ABI'sini kullanir:
@@ -18064,7 +19075,7 @@ static bool native_abi_eligible(LLVMBackend *backend, ASTNode_C *node) {
   // alt kumesini uretebiliyor. Govde bunun disina cikiyorsa (json/dizgi yerel
   // degiskeni, tek basina cagri, throw, ...) kutulu VMValue yoluna dusulur —
   // yoksa o deyimler SESSIZCE dusurulur ya da yanlis derlenir.
-  return native_codegen_supports_body(node->body) != 0;
+  return native_codegen_supports_body(node->body) != 0 && native_stores_ok(backend, node);
 }
 
 // ===========================================================================
@@ -19002,6 +20013,9 @@ static bool typed_entry_enabled() {
 struct TeScan {
   const char *name;
   bool bad;
+  // Yeniden atama / ayni adli bildirim serbest: sayi cozumlemesi o adin her
+  // yazmasinin sayi oldugunu zaten kanitladi.
+  bool atama_serbest = false;
 };
 static int te_scan_param(ASTNode_C *n, void *pv) {
   TeScan *c = static_cast<TeScan *>(pv);
@@ -19017,7 +20031,7 @@ static int te_scan_param(ASTNode_C *n, void *pv) {
   case AST_DECREMENT: {
     const char *t = n->name;
     if (!t && n->left && n->left->type == AST_IDENTIFIER) t = n->left->name;
-    if (t && strcmp(t, c->name) == 0) { c->bad = true; return 0; }
+    if (!c->atama_serbest && t && strcmp(t, c->name) == 0) { c->bad = true; return 0; }
     // Eleman yazmasinin TABANI parametre: `lo[0] = 1`.
     if (n->left && n->left->type == AST_ARRAY_ACCESS) {
       ASTNode_C *b = n->left;
@@ -19030,7 +20044,7 @@ static int te_scan_param(ASTNode_C *n, void *pv) {
   }
   case AST_VARIABLE_DECL:
   case AST_FOR_IN:
-    if (n->name && strcmp(n->name, c->name) == 0) { c->bad = true; return 0; }
+    if (!c->atama_serbest && n->name && strcmp(n->name, c->name) == 0) { c->bad = true; return 0; }
     break;
   case AST_ARRAY_ACCESS: {
     const char *bn = n->name ? n->name
@@ -19062,9 +20076,37 @@ static int te_scan_param(ASTNode_C *n, void *pv) {
 #ifndef TE_MAX_NODES
 #define TE_MAX_NODES 100
 #endif
+// Sayi parametresi DONGUDE is goruyorsa (num_params_worth_it) kazanc cagri
+// basina degil tur basina: daha buyuk govde de ikizlenir.
+#ifndef TE_MAX_NODES_DONGU
+#define TE_MAX_NODES_DONGU 400
+#endif
 
-// Parametre basina tur: 1 = ham i64 (`int`, yeniden baglanmiyor), 0 = VMValue.
-// Bos vektor: yerel giris yok.
+// Sayi cozumlemesine gore turler (bkz. num_info). false: cozumleme bir
+// parametreyi sayi sayiyor ama govde onu kutulu istiyor (alici, dizi tabani,
+// lambda) — o zaman eski, yalniz `int` kurali kullanilir.
+static bool typed_entry_num_kinds(LLVMBackend *backend, ASTNode_C *node,
+                                  std::vector<char> &kinds) {
+  if (!num_slots_enabled(backend)) return false;
+  const FnNumInfo &fi = num_info(backend, node, true);
+  bool any = false;
+  kinds.assign(node->param_count, 0);
+  for (int i = 0; i < node->param_count; i++) {
+    ASTNode_C *p = node->parameters[i];
+    if (!p || !p->name) continue;
+    InferredType t = num_slot_in(fi, p->name);
+    if (t == INFERRED_UNKNOWN) continue;
+    TeScan sc{p->name, false, true};
+    tulpar_ast_walk(node->body, te_scan_param, &sc);
+    if (sc.bad) return false;
+    kinds[i] = t == INFERRED_FLOAT ? 2 : 1;
+    any = true;
+  }
+  return any;
+}
+
+// Parametre basina tur: 1 = ham i64 (`int`), 2 = ham double (`float`),
+// 0 = VMValue. Bos vektor: yerel giris yok.
 static std::vector<char> typed_entry_plan(LLVMBackend *backend, ASTNode_C *node) {
   std::vector<char> kinds;
   if (!typed_entry_enabled() || !node || node->type != AST_FUNCTION_DECL || !node->name)
@@ -19075,9 +20117,10 @@ static std::vector<char> typed_entry_plan(LLVMBackend *backend, ASTNode_C *node)
   if (strchr(node->name, '$') || !node->body) return kinds;
   CaptureData *cd = (CaptureData *)backend->capture_data;
   if (cd && cd->slots.find(node) != cd->slots.end() && !cd->slots[node].empty()) return kinds;
-  bool any = false;
-  kinds.assign(node->param_count, 0);
-  for (int i = 0; i < node->param_count; i++) {
+  const bool sayi = typed_entry_num_kinds(backend, node, kinds);
+  bool any = sayi;
+  if (!sayi) kinds.assign(node->param_count, 0);
+  for (int i = 0; i < node->param_count && !sayi; i++) {
     ASTNode_C *p = node->parameters[i];
     if (!p || !p->name || p->data_type != TYPE_INT) continue;
     TeScan sc{p->name, false};
@@ -19095,15 +20138,19 @@ static std::vector<char> typed_entry_plan(LLVMBackend *backend, ASTNode_C *node)
   }
   int nodes = 0;
   tulpar_ast_walk(node->body, [](ASTNode_C *, void *p) { ++*(int *)p; return 1; }, &nodes);
-  static int max_nodes = -1;
-  if (max_nodes < 0) {
+  static int env_nodes = -1;
+  if (env_nodes < 0) {
     const char *v = getenv("TULPAR_YEREL_GIRIS_DUGUM");
-    max_nodes = (v && *v) ? atoi(v) : TE_MAX_NODES;
+    env_nodes = (v && *v) ? atoi(v) : 0;
   }
+  const int max_nodes = env_nodes ? env_nodes
+                        : sayi && num_params_worth_it(node) ? TE_MAX_NODES_DONGU
+                                                            : TE_MAX_NODES;
   if (getenv("TULPAR_DBG_TE"))
     fprintf(stderr, "[te] %s: %d dugum%s\n", node->name, nodes,
             nodes > max_nodes ? " (buyuk, yok)" : "");
   if (nodes > max_nodes) kinds.clear();
+  else if (sayi) num_state(backend)->planned.insert(node);
   return kinds;
 }
 
@@ -19116,7 +20163,9 @@ static void typed_entry_predeclare(LLVMBackend *backend, ASTNode_C *node) {
   if (LLVMGetNamedFunction(backend->module, nfn)) return;
   std::vector<LLVMTypeRef> at(kinds.size() ? kinds.size() : 1);
   for (size_t i = 0; i < kinds.size(); i++)
-    at[i] = kinds[i] ? backend->int_type : backend->vm_value_type;
+    at[i] = kinds[i] == 2   ? backend->float_type
+            : kinds[i] == 1 ? backend->int_type
+                            : backend->vm_value_type;
   LLVMTypeRef ft =
       llvm_make_vmvalue_func_type(backend, at.data(), (unsigned)kinds.size(), 0);
   LLVMValueRef f = LLVMAddFunction(backend->module, nfn, ft);
@@ -19185,20 +20234,23 @@ static void emit_typed_entry_body(LLVMBackend *backend, ASTNode_C *node, LLVMVal
   backend->func_stack = &stack_node;
   void *fn_saved_loop_envs = loop_envs_enter_frame(backend);
   backend->current_function_node = node;
+  NumState *nst = num_state(backend);
+  const bool prev_entry_body = nst->entry_body;
+  nst->entry_body = nst->planned.count(node) != 0;
 
   for (int i = 0; i < node->param_count; i++) {
     ASTNode_C *p = node->parameters[i];
     if (!p || !p->name) continue;
     if (kinds[i]) {
-      LLVMValueRef slot = llvm_build_alloca_at_entry(backend, backend->int_type, p->name);
+      LLVMValueRef slot = llvm_build_alloca_at_entry(
+          backend, kinds[i] == 2 ? backend->float_type : backend->int_type, p->name);
       LLVMBuildStore(backend->builder, typed_entry_param(backend, nf, i, true), slot);
-      add_local_typed(backend, p->name, nullptr, INFERRED_INT, slot);
+      add_local_typed(backend, p->name, nullptr,
+                      kinds[i] == 2 ? INFERRED_FLOAT : INFERRED_INT, slot);
       continue;
     }
     LLVMValueRef val = typed_entry_param(backend, nf, i, false);
-    if (p->data_type == TYPE_INT) {
-      val = llvm_coerce_bool_tag_to_int(backend, val);
-    }
+    val = coerce_to_declared_num(backend, val, p->data_type);
     LLVMValueRef alloca = llvm_build_alloca_at_entry(backend, backend->vm_value_type, p->name);
     LLVMBuildStore(backend->builder, val, alloca);
     add_local(backend, p->name, alloca);
@@ -19214,6 +20266,7 @@ static void emit_typed_entry_body(LLVMBackend *backend, ASTNode_C *node, LLVMVal
   if (!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(backend->builder)))
     emit_boxed_fn_return(backend, llvm_vm_val_int(backend, 0));
 
+  nst->entry_body = prev_entry_body;
   loop_envs_leave_frame(backend, fn_saved_loop_envs);
   backend->func_stack = stack_node.parent;
   backend->current_function_node = prev_func_node;
@@ -19244,6 +20297,22 @@ static LLVMValueRef emit_typed_entry_call(LLVMBackend *backend, ASTNode_C *node,
       continue;
     }
     TypedValue tv = codegen_typed_expr(backend, node->arguments[i]);
+    if ((*kinds)[i] == 2) {
+      if (!tv.boxed && tv.value &&
+          (tv.type == INFERRED_FLOAT || tv.type == INFERRED_INT)) {
+        nat[i] = num_to_double(backend, tv);
+        continue;
+      }
+      box[i] = box_typed_value(backend, tv);
+      if (!box[i]) box[i] = llvm_vm_val_int(backend, 0);
+      // INT (0) ya da FLOAT (1); obur etiketler genel govdeye.
+      LLVMValueRef isnum = LLVMBuildICmp(
+          backend->builder, LLVMIntULT,
+          LLVMBuildExtractValue(backend->builder, box[i], 0, "te.tag"),
+          LLVMConstInt(backend->int32_type, 2, 0), "te.isnum");
+      ok = ok ? LLVMBuildAnd(backend->builder, ok, isnum, "te.ok") : isnum;
+      continue;
+    }
     if (!tv.boxed && tv.value && LLVMTypeOf(tv.value) == backend->int_type &&
         (tv.type == INFERRED_INT || tv.type == INFERRED_BOOL)) {
       nat[i] = tv.value;
@@ -19270,7 +20339,14 @@ static LLVMValueRef emit_typed_entry_call(LLVMBackend *backend, ASTNode_C *node,
   auto call_n = [&]() {
     std::vector<LLVMValueRef> a(n ? n : 1);
     for (int i = 0; i < n; i++)
-      a[i] = (*kinds)[i] ? (nat[i] ? nat[i] : llvm_extract_vm_val_int(backend, box[i])) : box[i];
+      a[i] = !(*kinds)[i] ? box[i]
+             : nat[i]     ? nat[i]
+             : (*kinds)[i] == 2
+                 ? LLVMBuildBitCast(
+                       backend->builder,
+                       llvm_extract_vm_val_int(backend, coerce_int_tag_to_float(backend, box[i])),
+                       backend->float_type, "te.d")
+                 : llvm_extract_vm_val_int(backend, box[i]);
     return llvm_call_vmvalue_func(backend, nf, a.data(), (unsigned)n, "calln");
   };
   // POZITIF KONTROL (tests/yerel_giris.sh): TULPAR_YEREL_GIRIS_SINAMA=etiket
@@ -19292,7 +20368,10 @@ static LLVMValueRef emit_typed_entry_call(LLVMBackend *backend, ASTNode_C *node,
   LLVMBuildBr(backend->builder, b_done);
   LLVMPositionBuilderAtEnd(backend->builder, b_f);
   std::vector<LLVMValueRef> a(n ? n : 1);
-  for (int i = 0; i < n; i++) a[i] = box[i] ? box[i] : llvm_vm_val_int_val(backend, nat[i]);
+  for (int i = 0; i < n; i++)
+    a[i] = box[i]              ? box[i]
+           : (*kinds)[i] == 2 ? llvm_build_vm_val_float(backend, nat[i])
+                              : llvm_vm_val_int_val(backend, nat[i]);
   LLVMValueRef rf = llvm_call_vmvalue_func(backend, ff, a.data(), (unsigned)n, "callf");
   LLVMBasicBlockRef e_f = LLVMGetInsertBlock(backend->builder);
   LLVMBuildBr(backend->builder, b_done);
@@ -19601,17 +20680,10 @@ void codegen_func_def(LLVMBackend *backend, ASTNode_C *node) {
       // ÇAĞIRAN tarafta değil ÇAĞRILAN tarafta: burada tek bir yer var ve
       // doğrudan/`call()` ile dinamik/modül-takma-adlı bütün çağrı yolları
       // buradan geçiyor.
-      if (node->parameters[i]->data_type == TYPE_INT) {
-        val = llvm_coerce_bool_tag_to_int(backend, val);
-      }
+      val = coerce_to_declared_num(backend, val, node->parameters[i]->data_type);
 
       const char *pname = node->parameters[i]->name;
-      if (has_captures && cd->slots[node].find(pname) != cd->slots[node].end()) {
-        int slot_idx = cd->slots[node][pname];
-        LLVMValueRef idx_val = LLVMConstInt(backend->int32_type, slot_idx, 0);
-        llvm_emit_array_set(backend, backend->current_env_ptr, idx_val, val);
-        add_local_captured(backend, pname, backend->current_env_ptr, slot_idx, node);
-      } else {
+      if (!declare_captured(backend, node->parameters[i], pname, val)) {
         LLVMValueRef alloca = llvm_build_alloca_at_entry(
             backend, backend->vm_value_type, pname);
         LLVMBuildStore(backend->builder, val, alloca);
@@ -19680,9 +20752,11 @@ void codegen_func_def(LLVMBackend *backend, ASTNode_C *node) {
       if (!(*te_kinds)[i]) { a[i] = v; continue; }
       LLVMValueRef isint = LLVMBuildICmp(
           backend->builder, LLVMIntEQ, LLVMBuildExtractValue(backend->builder, v, 0, "te.tag"),
-          LLVMConstInt(backend->int32_type, 0, 0), "te.int");
+          LLVMConstInt(backend->int32_type, (*te_kinds)[i] == 2 ? 1 : 0, 0), "te.int");
       all_int = all_int ? LLVMBuildAnd(backend->builder, all_int, isint, "te.all") : isint;
       a[i] = LLVMBuildExtractValue(backend->builder, v, 2, "te.p");
+      if ((*te_kinds)[i] == 2)
+        a[i] = LLVMBuildBitCast(backend->builder, a[i], backend->float_type, "te.d");
     }
     if (ok && all_int) {
       LLVMBasicBlockRef bb_n = append_bb(backend, func, "te.n");
@@ -20032,7 +21106,7 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
 
   method_rewritten_calls().clear();
   try_volatile_regions().clear();
-  analyze_module_captures(backend, node, 0, node);
+  CaptureResolver((CaptureData *)backend->capture_data).run(node);
   // Float dizi dongu surumunun ipucu: `float[]` bildirilmis adlar.
   fv_hint_names().clear();
   tulpar_collect_float_array_decls(node, fv_hint_add, nullptr);
@@ -20055,6 +21129,7 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
       LLVMFunctionType(backend->int32_type, main_params, 2, 0);
   LLVMValueRef main_func = LLVMAddFunction(backend->module, "main", main_type);
   backend->current_function = main_func;
+  num_state(backend)->root = node;
   backend->current_function_node = node;
   LLVMBasicBlockRef entry = append_bb(backend, main_func, "entry");
   LLVMPositionBuilderAtEnd(backend->builder, entry);
@@ -20154,6 +21229,7 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
     // (predeclare_top_level_global — imported modules use the same rule).
     // Yalniz main'in kendi govdesinden gorulen adlar global DEGIL, main'in
     // yereli olur (main_local_declare; kural ve olcum orada).
+    num_register_program(backend, node);
     main_locals_analyze(backend, node);
     for (int i = 0; i < node->statement_count; i++) {
       if (node->statements[i]->type == AST_VARIABLE_DECL) {
