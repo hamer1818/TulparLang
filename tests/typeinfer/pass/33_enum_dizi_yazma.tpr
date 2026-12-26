@@ -1,0 +1,116 @@
+// 41_enum_dizi_yazma'nin pozitif ikizi (K027): dogru enum'la yazma, `Renk[]` ->
+// `int[]` genisletmesi ve enum'u BILINMEYEN / tipi dinamik deger tani almaz.
+enum Renk { A, B, C }
+enum Sekil { KARE, DAIRE }
+
+func boya(Renk[] ps): int { return length(ps); }
+func topla(int[] xs): int { return xs[0] + length(xs); }
+func uret(): Renk[] { return [Renk.B, Renk.C]; }
+func bos_uret(): Renk[] { return []; }
+func genis_uret(Renk[] ps): int[] { return ps; }
+func ayni<T>(T[] xs): T[] { return xs; }
+func ikili(): (Renk[], int) { return [Renk.C], 1; }
+
+// Dogru enum'la yazma: bildirim, atama, arguman, donus, eleman, push.
+Renk[] rs = [Renk.A, Renk.B];
+rs = uret();
+rs = ayni(rs);
+rs = length(rs) > 0 ? rs : uret();
+rs[0] = Renk.C;
+rs[1] = rs[0];
+rs[0] = Renk.A + 1;
+rs[0] += 1;
+rs[0] -= 1;
+push(rs, Renk.A);
+push(rs, rs[0]);
+rs.push(uret()[1]);
+print(boya(rs) + rs.boya() + boya([Renk.A]) + rs[0]);
+
+// Bos literal.
+Renk[] bos = [];
+bos = [];
+bos = length(rs) > 0 ? [] : rs;
+push(bos, Renk.B);
+var vbos = [];
+push(vbos, Renk.A);
+bos = vbos;
+print(boya([]) + length(bos_uret()) + length(bos));
+
+// enum -> int genisletmesi dizide de serbest; `int[]` duz int alir.
+int[] ham = rs;
+ham = [Renk.A, Renk.B];
+ham[0] = Renk.B;
+ham[1] = 7;
+push(ham, 9);
+push(ham, Sekil.DAIRE);
+print(topla(rs) + topla([Renk.A]) + length(genis_uret(rs)) + ham[1]);
+
+// Tipi dinamik deger (json / var / array): tani YOK.
+json dj = 1;
+json djs = [0, 1];
+array genel = [Renk.A];
+func adsiz(x) { return x; }
+Renk[] d1 = djs;
+Renk[] d2 = genel;
+Renk[] d3 = [Renk.A, dj];
+Renk[] d4 = array_fill(2, Renk.B);
+Renk[] d5 = [dj];
+var d6 = adsiz(rs);
+Renk[] d7 = d6;
+d7 = djs;
+rs[0] = dj;
+rs[0] = djs[1];
+push(rs, dj);
+push(rs, adsiz(1));
+print(boya(djs) + boya(genel) + length(d1) + length(d2) + length(d3) + length(d4) + length(d5) + length(d7));
+
+// Enum'u bilinmeyen dizi / eleman ("?[]" / "?"): tani YOK.
+var karisik = [Renk.A, dj];
+Renk[] k1 = karisik;
+push(karisik, 5);
+karisik[0] = 5;
+rs[0] = karisik[1];
+push(rs, karisik[1]);
+var tup = ikili();
+Renk[] k2 = tup._0;
+print(length(k1) + length(k2));
+
+// Kullanicinin kendi `T[]` fonksiyonu ve lambda: lambda'nin `return`u saran
+// fonksiyonun `Renk[]` donusune gore denetlenmez.
+func saran(): Renk[] {
+    var f = () => { return [1, 2]; };
+    print(length(f()));
+    return [Renk.A];
+}
+print(length(saran()));
+
+// `push` adini golgeleyen kullanici yontemi yerlesik kurala girmez.
+struct Yigin { int n; }
+func Yigin.push(int x): int { return self.n + x; }
+Yigin y = { n: 1 };
+print(y.push(5));
+
+// Ayni adli parametre baska enum'un dizisi: kapsam bitince global `rs` yine
+// Renk[] (kapsam izi olmadan asagidaki yazmalar sahte tani alirdi).
+func golge(Sekil[] rs) { rs[0] = Sekil.DAIRE; print(rs[0]); }
+golge([Sekil.KARE]);
+rs[0] = Renk.B;
+push(rs, Renk.C);
+print(rs[0]);
+
+// Baslaticisiz bildirim: sabit boyun dolgu sifirlari kullanicinin yazdigi duz
+// int degil.
+Renk[] baslaticisiz;
+Renk[3] dolgu;
+push(baslaticisiz, Renk.B);
+dolgu[2] = Renk.C;
+Renk dolgu_ilk = dolgu[0];
+func yerel_dolgu(): int { Renk[2] s; s[0] = Renk.B; return s[0]; }
+print(length(baslaticisiz) + dolgu[2] + dolgu_ilk + yerel_dolgu());
+
+// for-in degiskeni dizinin eleman enum'unu tasir.
+Renk[] hedef = [Renk.A];
+for (r in [Renk.B, Renk.C]) { hedef[0] = r; hedef[0] += 0; }
+for (r in uret()) { push(hedef, r); }
+for (d in djs) { hedef[0] = d; push(hedef, d); }
+print(length(hedef));
