@@ -494,6 +494,30 @@ print(biriktir());
   geçici `x` kopyalanır, dışında paylaşılır — buna dayanmayın; değiştirecekseniz önce yazın,
   ya da kabın içinden (`g[i][0] = ...`) değiştirin.
 
+**Struct eşitliği (2026-12-26).** `a == b`: aynı struct tipi ve bütün alanları eşit; `!=` tersi. İki struct
+türünde de (değer/referans) kural aynıdır, kimlik değil içerik karşılaştırılır:
+
+- `int`/`float`/`bool`/dizgi alan dildeki `==` ile (NaN hiçbir şeye eşit değildir, kendini içeren
+  struct dahil); struct, dizi ve `json` alan içeriğiyle, özyinelemeli.
+- Farklı struct tipleri alanları aynı olsa da eşit değildir. `json` nesnesiyle karşılaştırmada
+  anahtarlar alan adlarıyla eşleşir (sıra önemsiz), eksik olan 0 okunur.
+- `contains` ve `indexOf` aynı kuralı kullanır. Struct olmayan iki `json`/dizi arasında `==` tanımsızdır (Ek A).
+
+```tpr
+struct N { int x; int y; }
+struct K { str ad; int[] xs; }
+N a = { x: 1, y: 2 }; N b = { x: 1, y: 2 };
+print(a == b, a != b, a == { x: 1, y: 3 });
+K k = { ad: "k", xs: [1, 2] }; K m = { ad: "k", xs: [1, 2] };
+print(k == m);
+N[] d = [{ x: 0, y: 0 }, a];
+print(indexOf(d, b));
+// cikti:
+// true false false
+// true
+// 1
+```
+
 Struct'ın değer mi referans mı davrandığının alan tiplerine bağlı olması v0'ın bilinen
 bir tutarsızlığıdır (bkz. Ek A).
 
@@ -553,7 +577,7 @@ print(c[0]);
 
 ## 9. Eşzamanlılık (özet)
 
-- `thread_create(isci, arg)` yeni işletim sistemi iş parçacığı; `arg` **derin kopyalanır**,
+- `thread_create(isci, arg)` yeni işletim sistemi iş parçacığı (işçinin birinciden sonraki parametreleri `null`); `arg` **derin kopyalanır**,
   sonuç `thread_join` ile **kopya** olarak döner. İş parçacığı başına arena.
 - **Üç ömür:** süreç > iş parçacığı > kontrol noktası. İşçide kontrol noktası dışında kurulan
   her değer **iş parçacığı ömürlüdür** ve iş parçacığı bitince bırakılır (arena, kaplar,

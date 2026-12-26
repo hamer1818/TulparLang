@@ -13,6 +13,17 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — struct `==`, eksik struct argümanı, çok parametreli thread işçisi
+
+- **Davranış değişikliği:** struct `==` / `!=` artık alanları karşılaştırıyor. Eskiden `a == a` bile uyarısız `false` idi.
+  Dizgi, dizi ve iç içe struct alanları içerikle; `contains` / `indexOf` da struct buluyor (SPEC 8.1). Yalnız
+  `int`/`float`/`bool` alanlı struct'ta karşılaştırma yerinde yapılır, bellek ayırmaz.
+- Farklı struct tiplerini ya da struct ile skaleri karşılaştırmak typecheck uyarısı veriyor (sonuç sabit).
+- Eksik bırakılan struct argümanı sıfır struct; eskiden 3. alandan sonrası yığın çöpüydü.
+- `thread_create(isci, x)`: birden çok parametreli işçi çökmüyor, eksik parametreler `null` (`call()` ile aynı). Tam tipli
+  çok parametreli işçi (`func f(int a, int b): int`) artık derleme hatası değil.
+- Kapı: `tests/struct_esitlik.test.tpr`, `tests/typeinfer/{pass/34,fail/42}`.
+
 ### Düzeltildi — `async` fonksiyon ve `thread_create` işçisinde struct parametre/dönüş
 
 - `async func t(P p)` parametreyi **çöp** okuyordu (`3` yerine `139938624438276`), hata vermeden 0 koduyla çıkarak; işçisi struct

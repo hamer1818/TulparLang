@@ -713,6 +713,13 @@ static bool comparison_is_constant(DataType a, DataType b) {
   return !(a_num && b_num);
 }
 
+// Ifadenin kayitli struct tipi; struct degilse ya da adi bilinmiyorsa "".
+static std::string struct_name_of(TypeInferContext *ctx, DataType type, const ASTNode *expr) {
+  if (type != TYPE_CUSTOM) return "";
+  const std::string n = custom_name_of(ctx, expr);
+  return ctx->struct_types.count(n) ? n : "";
+}
+
 DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
   if (!expr) {
     return TYPE_VOID;
@@ -897,17 +904,26 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
     switch (bin->op) {
     case TOKEN_EQUAL:
     case TOKEN_NOT_EQUAL:
-      if (comparison_is_constant(left_type, right_type)) {
+    {
+      // Struct: ayni tip alan alan karsilastirilir; baska struct tipi ya da
+      // skaler/dizgi ile `==` sabittir (json / `var` dinamik — serbest).
+      const std::string ln = struct_name_of(ctx, left_type, bin->left.get());
+      const std::string rn = struct_name_of(ctx, right_type, bin->right.get());
+      if (comparison_is_constant(left_type, right_type) ||
+          (!ln.empty() && !rn.empty() && ln != rn) ||
+          (!ln.empty() && is_comparable_scalar(right_type)) ||
+          (!rn.empty() && is_comparable_scalar(left_type))) {
         report_error(ctx,
                      tulpar::i18n::tr_en(
                          "'%s' ile '%s' karsilastirmasi her zaman %s "
                          "(farkli tipler asla esit olmaz) - satir %d",
                          "comparison between '%s' and '%s' is always %s "
                          "(different types are never equal) at line %d"),
-                     datatype_to_string(left_type),
-                     datatype_to_string(right_type),
+                     ln.empty() ? datatype_to_string(left_type) : ln.c_str(),
+                     rn.empty() ? datatype_to_string(right_type) : rn.c_str(),
                      bin->op == TOKEN_EQUAL ? "false" : "true", bin->loc.line);
       }
+    }
       return TYPE_BOOL;
     case TOKEN_LESS:
     case TOKEN_GREATER:

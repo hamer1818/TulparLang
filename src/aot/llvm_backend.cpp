@@ -3616,6 +3616,43 @@ static LLVMValueRef boxed_entry_of(LLVMBackend *backend, const char *fname,
   return w ? w : target;
 }
 
+// Tumu-int yerel ABI'li fonksiyonun kutulu giris noktasi (`tb_<ad>`).
+static LLVMValueRef native_boxed_wrapper(LLVMBackend *backend, const char *fname);
+
+// Thread motoru isciyi TEK argumanla cagirir (aot_thread_entry). Daha cok
+// parametreli isci otekileri cop isaretciden okuyordu (SIGSEGV, 2026-12-26):
+// `tp_<ad>` eksikleri null ile doldurur — call(f, x) ile ayni kural.
+static LLVMValueRef thread_entry_of(LLVMBackend *backend, const char *fname,
+                                    LLVMValueRef target) {
+  const unsigned pc = target ? LLVMCountParams(target) : 0;
+  if (pc <= 2) return target;
+  char wname[300];
+  snprintf(wname, sizeof(wname), "tp_%s", fname);
+  if (LLVMValueRef w = LLVMGetNamedFunction(backend->module, wname)) return w;
+  LLVMTypeRef wpt[] = {backend->ptr_type, backend->ptr_type};
+  LLVMValueRef w = LLVMAddFunction(backend->module, wname,
+                                   LLVMFunctionType(backend->void_type, wpt, 2, 0));
+  LLVMSetLinkage(w, LLVMInternalLinkage);
+  LLVMBasicBlockRef prev = LLVMGetInsertBlock(backend->builder);
+  LLVMMetadataRef prev_loc = LLVMGetCurrentDebugLocation2(backend->builder);
+  LLVMSetCurrentDebugLocation2(backend->builder, nullptr);
+  LLVMPositionBuilderAtEnd(backend->builder,
+                           LLVMAppendBasicBlockInContext(backend->context, w, "entry"));
+  std::vector<LLVMValueRef> args(pc);
+  args[0] = LLVMGetParam(w, 0);
+  args[1] = LLVMGetParam(w, 1);
+  for (unsigned i = 2; i < pc; i++) {
+    // Her parametreye AYRI yuva: govde kendi parametresine yazabilir.
+    args[i] = LLVMBuildAlloca(backend->builder, backend->vm_value_type, "tp.arg");
+    LLVMBuildStore(backend->builder, llvm_vm_val_void(backend), args[i]);
+  }
+  LLVMBuildCall2(backend->builder, LLVMGlobalGetValueType(target), target, args.data(), pc, "");
+  LLVMBuildRetVoid(backend->builder);
+  if (prev) LLVMPositionBuilderAtEnd(backend->builder, prev);
+  LLVMSetCurrentDebugLocation2(backend->builder, prev_loc);
+  return w;
+}
+
 // ---- Yakalanan kutusuz struct (2026-12-26) ----------------------------------
 // Kapanisin yakaladigi `P p` (parametre, lambda parametresi, yerel) alloca'da
 // YASAYAMAZ: lambda ayri bir fonksiyon, bu cercevenin yiginini okuyamaz. Depo,
@@ -4635,6 +4672,53 @@ static bool codegen_struct_text_args(LLVMBackend *backend, ASTNode_C *arg,
   a[3] = tp;
   a[4] = struct_native_to_slots(backend, st, sp);  // f32/i32: yuva bicimi
   return true;
+}
+
+// ---- Kutusuz struct `==` / `!=` (2026-12-26, SPEC 8.1) ----------------------
+// Alan alan, yerinde: kutu yok, cagri yok. Eskiden iki taraf da json nesnesine
+// kutulaniyor ve vm_binary_op nesneyi hic karsilastirmadigi icin `a == a` bile
+// false'tu. Float alan skaler `==` gibi (OEQ: NaN hicbir seye esit degil);
+// dolgu baytlari karsilastirilmaz.
+//
+// Bir taraf statik kutusuz struct, oteki ayni tip ya da o tipe uyan nesne
+// literali degilse nullptr (IR uretilmez): karisik ve kutulu bicimler
+// calisma zamaninda ad etiketiyle karsilastirilir (struct_values_equal).
+static LLVMValueRef emit_struct_equality(LLVMBackend *backend, ASTNode_C *node) {
+  StructTypeEntry *l = struct_expr_type(backend, node->left);
+  StructTypeEntry *r = struct_expr_type(backend, node->right);
+  StructTypeEntry *st = l ? l : r;
+  if (!st || (l && r && strcmp(l->name, r->name) != 0)) return nullptr;
+  if (!l || !r) {
+    ASTNode_C *lit = l ? node->right : node->left;
+    if (!lit || lit->type != AST_OBJECT_LITERAL) return nullptr;
+    for (int k = 0; k < lit->object_count; k++)
+      if (struct_type_field_index(st, lit->object_keys[k]) < 0) return nullptr;
+  }
+  // Sol deger sagdan ONCE okunur: sag taraf ayni struct'i degistirebilir ya da
+  // dizinin deposunu tasiyabilir (`d[0] == pop(d)`).
+  LLVMValueRef v[2];
+  for (int side = 0; side < 2; side++) {
+    ASTNode_C *e = side ? node->right : node->left;
+    LLVMValueRef p = codegen_struct_expr_ptr(backend, e, st);
+    if (!p) {
+      p = llvm_build_alloca_at_entry(backend, st->llvm_type, "seq.unpack");
+      LLVMBuildStore(backend->builder, LLVMConstNull(st->llvm_type), p);
+      emit_unpack_boxed_struct_into(backend, codegen_expression(backend, e), st, p);
+    }
+    v[side] = LLVMBuildLoad2(backend->builder, st->llvm_type, p, "seq.v");
+  }
+  LLVMValueRef all =
+      LLVMConstInt(LLVMInt1TypeInContext(backend->context), 1, 0);
+  for (int i = 0; i < st->field_count; i++) {
+    LLVMValueRef a = LLVMBuildExtractValue(backend->builder, v[0], (unsigned)i, "seq.a");
+    LLVMValueRef b = LLVMBuildExtractValue(backend->builder, v[1], (unsigned)i, "seq.b");
+    LLVMValueRef eq = st->field_types[i] == TYPE_FLOAT
+                          ? LLVMBuildFCmp(backend->builder, LLVMRealOEQ, a, b, "seq.f")
+                          : LLVMBuildICmp(backend->builder, LLVMIntEQ, a, b, "seq.i");
+    all = LLVMBuildAnd(backend->builder, all, eq, "seq.all");
+  }
+  if (node->op == TOKEN_NOT_EQUAL) all = LLVMBuildNot(backend->builder, all, "seq.ne");
+  return LLVMBuildZExt(backend->builder, all, backend->int_type, "seq.zext");
 }
 
 // Struct'in metni yeni bir dizgi (VMValue) olarak; struct degilse nullptr.
@@ -9060,6 +9144,13 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
       TypedValue sc = {nullptr, INFERRED_BOOL, nullptr};
       sc.value = emit_logical_shortcircuit_i64(backend, node);
       return sc;
+    }
+    if (node->op == TOKEN_EQUAL || node->op == TOKEN_NOT_EQUAL) {
+      if (LLVMValueRef eq = emit_struct_equality(backend, node)) {
+        result.value = eq;
+        result.type = INFERRED_BOOL;
+        return result;
+      }
     }
     // `"..." + p` / `s + p` / t"{p}" / `p + p` (kutusuz struct operandli
     // `+`): struct tarafi toString(p) metnine cevrilir, sonra birlestirilir —
@@ -14345,59 +14436,14 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
         snprintf(prefixed, sizeof(prefixed), "t_%s", raw);
         LLVMValueRef func = LLVMGetNamedFunction(backend->module, prefixed);
         if (!func) {
-          // TEK ABI: normallestirici sarmalayici uret.
-          //
-          // `aot_thread_entry` isciyi `void(VMValue *sonuc, VMValue *arg)`
-          // olarak cagiriyor. Tipsiz fonksiyonlar bu imzayi `t_<ad>` shim'iyle
-          // zaten tasiyor; TAM TIPLI olanlar icin yalnizca `@f(i64) -> i64`
-          // uretiliyor ve kod eskiden HAM sembole dusuyordu — yani i64 alan
-          // bir fonksiyon void(ptr,ptr) diye cagriliyordu. Olculdu (T9,
-          // 2026-09-10): `thread_create(isci, 42)` -> isci 42 yerine
-          // 140166943450080 (bir isaretci) gordu. Ozelligin omru boyunca
-          // sessiz tanimsiz davranis.
-          //
-          // Cozum, cagri yolu sayisini BIRE indirmek: burada `tw_<ad>` diye
-          // bir sarmalayici uretiliyor, imzasi shim'inkiyle ayni. Icinde
-          // arguman VMValue'dan i64'e cozuluyor, native fonksiyon cagriliyor,
-          // donus tekrar VMValue'ya kutulaniyor. Entry'ye ULASAN TEK ABI var.
-          //
-          // Derin kopya sozlesmesi etkilenmiyor: kopya `aot_thread_create`ta,
-          // yani BU sarmalayicidan ONCE yapiliyor — tek marshaling noktasi
-          // korunuyor (iki yol = #0 riski).
-          LLVMValueRef bare = LLVMGetNamedFunction(backend->module, raw);
-          if (bare) {
-            char wname[300];
-            snprintf(wname, sizeof(wname), "tw_%s", raw);
-            LLVMValueRef w = LLVMGetNamedFunction(backend->module, wname);
-            if (!w) {
-              LLVMTypeRef bft = LLVMGlobalGetValueType(bare);
-              // Yalniz TEK i64 parametreli native isci sarilabiliyor; baska
-              // bir sekil gelirse asagidaki derleme hatasina dusuyoruz.
-              if (LLVMCountParamTypes(bft) == 1) {
-                LLVMTypeRef wpt[] = {backend->ptr_type, backend->ptr_type};
-                LLVMTypeRef wft =
-                    LLVMFunctionType(backend->void_type, wpt, 2, 0);
-                w = LLVMAddFunction(backend->module, wname, wft);
-                LLVMBasicBlockRef prev = LLVMGetInsertBlock(backend->builder);
-                LLVMBasicBlockRef wbb =
-                    LLVMAppendBasicBlockInContext(backend->context, w, "entry");
-                LLVMPositionBuilderAtEnd(backend->builder, wbb);
-                LLVMValueRef res_p = LLVMGetParam(w, 0);
-                LLVMValueRef arg_p = LLVMGetParam(w, 1);
-                LLVMValueRef av = LLVMBuildLoad2(
-                    backend->builder, backend->vm_value_type, arg_p, "tw_arg");
-                LLVMValueRef ai = llvm_vm_val_to_int_payload(backend, av);
-                LLVMValueRef cargs[] = {ai};
-                LLVMValueRef rv = LLVMBuildCall2(backend->builder, bft, bare,
-                                                 cargs, 1, "tw_call");
-                LLVMBuildStore(backend->builder,
-                               llvm_vm_val_int_val(backend, rv), res_p);
-                LLVMBuildRetVoid(backend->builder);
-                if (prev) LLVMPositionBuilderAtEnd(backend->builder, prev);
-              }
-            }
-            if (w) func = w;
-          }
+          // TAM TIPLI isci (`func f(int n): int`) icin yalniz `@f(i64) -> i64`
+          // var; `aot_thread_entry` ise `void(VMValue *sonuc, VMValue *arg)`
+          // cagiriyor. Ham sembol gecince isci isaretciyi tamsayi diye
+          // aliyordu (T9, 2026-09-10: 42 yerine 140166943450080). call()'in
+          // `tb_<ad>` sarmalayicisi ayni sozlesmeyi tasiyor, her parametre
+          // sayisi icin (2026-12-26'ya kadar burada yalniz TEK int parametreyi
+          // saran ayri bir `tw_<ad>` vardi).
+          func = native_boxed_wrapper(backend, raw);
         }
         if (!func) {
           // ⚠ HAM SEMBOLE DUSMEK ABI UYUMSUZLUGUDUR — sessizce COP veri gecer.
@@ -14423,7 +14469,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
             backend->had_error = 1;
           }
         }
-        if (func) func_ptr = boxed_entry_of(backend, raw, func);
+        if (func) func_ptr = thread_entry_of(backend, raw, boxed_entry_of(backend, raw, func));
         if (!func && !backend->had_error) {
           fprintf(stderr, tulpar::i18n::tr_en(
               "Hata: thread_create(): '%s' adinda bir fonksiyon yok\n",
@@ -15669,7 +15715,21 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
         }
 
         // Pad missing trailing args with a boxed 0 (see decl_params above).
+        // Kutusuz struct parametresi yerlesim isaretcisi bekler: sifir struct.
+        // Kutulu 0 (16 bayt) gecince 2'den cok alanli struct'in kuyrugu yigin
+        // copuydu (2026-12-26).
         for (int i = node->argument_count; i < decl_params; i++) {
+          StructTypeEntry *pst =
+              (callee_entry && callee_entry->param_struct_names &&
+               callee_entry->param_struct_names[i])
+                  ? find_struct_type(backend, callee_entry->param_struct_names[i])
+                  : nullptr;
+          if (pst && struct_is_trivially_unboxable(pst)) {
+            args[i + 1] = llvm_build_alloca_at_entry(backend, pst->llvm_type,
+                                                     "arg_default_struct");
+            LLVMBuildStore(backend->builder, LLVMConstNull(pst->llvm_type), args[i + 1]);
+            continue;
+          }
           LLVMValueRef pad_tmp = llvm_build_alloca_at_entry(
               backend, backend->vm_value_type, "arg_default");
           LLVMBuildStore(backend->builder, llvm_vm_val_int(backend, 0), pad_tmp);

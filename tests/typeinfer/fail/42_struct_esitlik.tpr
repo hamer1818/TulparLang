@@ -1,0 +1,18 @@
+// Beklenen: struct `==` yalniz ayni tiple anlamli (SPEC 8.1). Baska struct
+// tipi ya da skaler/dizgi ile karsilastirma sabittir. Pozitif ikizi pass/34.
+
+// EXPECT: [typecheck]
+// EXPECT: comparison between 'U' and 'V' is always false
+// EXPECT: comparison between 'U' and 'int' is always true
+// EXPECT: comparison between 'str' and 'V' is always false
+// EXPECT: comparison between 'V' and 'U' is always false
+
+struct U { int a; }
+struct V { int a; }
+func mk(): V { V v = { a: 1 }; return v; }
+U u = { a: 1 };
+V v = { a: 1 };
+print(u == v);
+print(u != 1);
+print("x" == v);
+print(mk() == u);

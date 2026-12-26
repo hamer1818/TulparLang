@@ -1,0 +1,11 @@
+// Ayni struct tipi, nesne literali, json ve `var` ile `==` serbest.
+struct U { int a; }
+struct S { str ad; int n; }
+func mk(): U { U u = { a: 1 }; return u; }
+func din(p, U q) { return p == q; }
+U u = { a: 1 };
+U w = u;
+S s = { ad: "x", n: 1 };
+json j = {"a": 1};
+var d = [u, w];
+print(u == w, u != mk(), u == { a: 1 }, u == j, d[0] == u, s == s, din(j, u), u == null);
