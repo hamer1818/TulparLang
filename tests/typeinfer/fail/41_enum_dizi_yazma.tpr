@@ -1,6 +1,6 @@
 // Beklenen: `Renk[]`e YAZMA da NOMINAL (K027). Okuma bildirimin sozune
 // guveniyor (`Renk t = rs[0]` sessiz), yani yanlis deger ancak yazilirken
-// yakalanabilir. Pozitif ikizi pass/32.
+// yakalanabilir. Pozitif ikizi pass/33.
 
 // EXPECT: [typecheck]
 // EXPECT: Type mismatch in declaration of 'lit': expected enum Renk[], got arrayInt

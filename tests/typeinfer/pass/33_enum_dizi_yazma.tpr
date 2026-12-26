@@ -1,4 +1,4 @@
-// 40_enum_dizi_yazma'nin pozitif ikizi (K027): dogru enum'la yazma, `Renk[]` ->
+// 41_enum_dizi_yazma'nin pozitif ikizi (K027): dogru enum'la yazma, `Renk[]` ->
 // `int[]` genisletmesi ve enum'u BILINMEYEN / tipi dinamik deger tani almaz.
 enum Renk { A, B, C }
 enum Sekil { KARE, DAIRE }
