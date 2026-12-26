@@ -97,3 +97,13 @@ golge([Sekil.KARE]);
 rs[0] = Renk.B;
 push(rs, Renk.C);
 print(rs[0]);
+
+// Baslaticisiz bildirim: sabit boyun dolgu sifirlari kullanicinin yazdigi duz
+// int degil.
+Renk[] baslaticisiz;
+Renk[3] dolgu;
+push(baslaticisiz, Renk.B);
+dolgu[2] = Renk.C;
+Renk dolgu_ilk = dolgu[0];
+func yerel_dolgu(): int { Renk[2] s; s[0] = Renk.B; return s[0]; }
+print(length(baslaticisiz) + dolgu[2] + dolgu_ilk + yerel_dolgu());

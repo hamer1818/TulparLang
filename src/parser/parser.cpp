@@ -945,7 +945,13 @@ std::unique_ptr<ASTNode> Parser::parse_variable_decl() {
     if (!initializer && is_array_type(type)) {
         std::vector<std::unique_ptr<ASTNode>> elems;
         elems.reserve(fixed_n > 0 ? (size_t)fixed_n : 0u);
-        for (int i = 0; i < fixed_n; i++) elems.push_back(zero_literal_for(type, loc));
+        for (int i = 0; i < fixed_n; i++) {
+            elems.push_back(zero_literal_for(type, loc));
+            // `Renk[4] rs;`: dolgu sifirlari kullanicinin yazdigi duz int degil
+            // (K027 denetimi `Renk[]`e int[] yazilmis sanmasin).
+            if (enum_t)
+                if (auto* lit = std::get_if<IntLiteral>(&elems.back()->value)) lit->enum_name = *enum_t;
+        }
         initializer = std::make_unique<ASTNode>(ArrayLiteral(std::move(elems), loc));
     }
 
