@@ -1,0 +1,46 @@
+// pass/30_for_in_try_govdesi'nin negatif ikizi. Bu govdeler infer_stmt'te hic
+// gezilmiyordu: asagidaki on dort hatanin on ikisi tanisiz geciyordu.
+func bildirimler() {
+    for (x in [1]) { int a = "s"; print(a); }
+    try { int b = "s"; print(b); }
+    catch (e) { int c = "s"; print(c); }
+    finally { int d = "s"; print(d); }
+}
+// Dongu degiskeni eleman tipindedir.
+func eleman_str(): int { for (x in ["a"]) { return x; } return 0; }
+func eleman_int() { for (n in [1, 2]) { str t = n; print(t); } }
+// Dizi ifadesinin kendisi de gezilir.
+func dizi_ifadesi() { for (x in [len(5)]) { print(x); } }
+// Kapsam bitince tip distakine doner; finally dis kapsamdadir.
+func donguden_sonra(): int { str ad = "a"; for (ad in [1]) { ad++; } return ad; }
+func catchten_sonra(): int { str ad = "a"; try { throw 1; } catch (ad) { print(ad); } return ad; }
+func finallyde(): int { str ad = "a"; try { throw 1; } catch (ad) { print(ad); } finally { return ad; } return 0; }
+// Dongu degiskeni dizinin eleman enum'unu tasir.
+enum Renk { KIRMIZI, YESIL }
+enum Sekil { DAIRE, KARE }
+func baska_enum(Sekil[] ss) { for (s in ss) { Renk r = s; print(r); } }
+func duz_int(int[] ns) { for (n in ns) { Renk r = n; print(r); } }
+// Dizi ifadesi ve finally dis kapsamdadir: ayni ad, henuz baslatilmamis global.
+for (gec in [gec + 1]) { print(gec); }
+int gec = 5;
+try { throw 1; } catch (son) { print(son); } finally { print(son); }
+int son = 9;
+
+bildirimler();
+// EXPECT: Type mismatch in declaration of 'a': expected int, got str at line 4
+// EXPECT: Type mismatch in declaration of 'b': expected int, got str at line 5
+// EXPECT: Type mismatch in declaration of 'c': expected int, got str at line 6
+// EXPECT: Type mismatch in declaration of 'd': expected int, got str at line 7
+// EXPECT: Return type mismatch in function 'eleman_str': expected int, got str at line 10
+// EXPECT: Type mismatch in declaration of 't': expected str, got int at line 11
+// EXPECT: Argument 1 of 'len': expected string, array or json, got int at line 13
+// EXPECT: Return type mismatch in function 'donguden_sonra': expected int, got str at line 15
+// EXPECT: Return type mismatch in function 'catchten_sonra': expected int, got str at line 16
+// EXPECT: Return type mismatch in function 'finallyde': expected int, got str at line 17
+// EXPECT: Type mismatch in declaration of 'r': expected enum Renk, got enum Sekil at line 21
+// EXPECT: Type mismatch in declaration of 'r': expected enum Renk, got int at line 22
+// EXPECT: 'gec' is NOT YET INITIALISED here (declared at line 25)
+// EXPECT: move the declaration above this use at line 24
+// EXPECT: 'son' is NOT YET INITIALISED here (declared at line 27)
+// EXPECT: move the declaration above this use at line 26
+// EXPECT: 14 errors (strict mode)
