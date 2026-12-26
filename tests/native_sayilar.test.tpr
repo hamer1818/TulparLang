@@ -279,7 +279,43 @@ func yakalanan_catch_float(float e): float {
     if (call(gs[0]) != "ic") { return -1.0; }
     return e / 2;
 }
+// Ust duzey BLOK yerelini yakalayan lambda, ayni adli global'in tipini almamali.
+int yk_g = 1000;
+float yk_f = 20.0;
+float yk_blok = 0.0;
+str yk_metin = "";
+if (true) {
+    float yk_g = 2.5;
+    var oku = () => { var q = yk_g; return q * 2; };
+    yk_blok = oku();
+}
+if (true) {
+    str yk_g = "abc";
+    var oku = () => { var q = yk_g; return q + "d"; };
+    yk_metin = oku();
+}
+// `for (yk_t in ..)` global `float yk_t`'nin tipini unutturmamali.
+float yk_t = 11.5;
+var yk_oku = () => yk_t / 5;
+yk_t = 24;
+float yk_t_sonuc = yk_oku();
+for (int yk_b = 5; yk_b < 6; yk_b++) {
+    float yk_b = 15;
+    yk_t = yk_b * 2;
+    for (yk_t in [15.5]) { yk_t = 1; }
+}
+// Lambda GLOBAL'e yaziyor; baska bloktaki ayni adli yakalanan `int` cevrimi susturmasin.
+func yk_global_yaz(): float {
+    var yaz = () => { yk_f = 39; return yk_f / 2; };
+    float r = yaz();
+    if (true) { int yk_f = 3; var g = () => { yk_f = yk_f + 1; return yk_f / 2; }; r += g(); }
+    return r;
+}
 func run_blok_golgesi() {
+    assert(yk_blok == 5.0, "ust duzey blokta yakalanan float");
+    assert(yk_metin == "abcd", "ust duzey blokta yakalanan str");
+    assert(yk_t_sonuc == 4.8, "for-in adi global float tipini silmez");
+    assert(yk_global_yaz() == 21.5, "lambda global float'a yazar");
     assert(yakalanan_float(1.0, 2) == 13.5, "yakalanan float parametre + golge");
     assert(yakalanan_dongu_float(5) == 902.5, "dongu icinde yakalanan float golge");
     assert(yakalanan_catch_float(1.0) == 3.5, "catch adi yakalaninca float parametre");

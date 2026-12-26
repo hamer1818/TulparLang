@@ -87,6 +87,9 @@ struct NumState {
   // kaydedilen modul cevabi degistirip imzayla govdeyi ayristirmasin).
   std::unordered_set<ASTNode_C *> planned;
   std::unordered_map<ASTNode_C *, bool> native_ok;    // bkz. native_stores_ok
+  // Ust duzey kodu uretilen program dugumu: func_stack'te yer almaz ama ust
+  // duzey BLOK yerelleri de yakalanabilir (bkz. num_captured_outer).
+  ASTNode_C *root = nullptr;
 };
 
 static NumState *num_state(LLVMBackend *backend) {
@@ -5599,6 +5602,12 @@ static bool declare_captured(LLVMBackend *backend, ASTNode_C *decl, const char *
   LLVMValueRef env = le ? loop_env_load(backend, le) : backend->current_env_ptr;
   llvm_emit_array_set(backend, env, LLVMConstInt(backend->int32_type, slot, 0), value);
   add_local_captured(backend, name, env, slot, owner);
+  // Yakalayan kapanis da yazarken bildirimin tipine cevirsin (for-in, catch ve
+  // match adlari tipsiz).
+  if (LocalVar *v = get_local_var(backend, name))
+    v->decl_type_p1 = decl->type == AST_FOR_IN || decl->type == AST_TRY_CATCH ||
+                              decl->type == AST_IDENTIFIER
+                          ? (int)TYPE_UNKNOWN + 1 : (int)decl->data_type + 1;
   return true;
 }
 
@@ -7900,11 +7909,22 @@ static bool num_user_call(LLVMBackend *backend, const char *name,
 // kutulu ortam dizisinde duruyor; global'le ayni adi tasiyabilir.
 static bool num_captured_outer(LLVMBackend *backend, const char *name,
                                ASTNode_C **owner) {
-  for (FuncStackNode *f = backend->func_stack; f; f = f->parent)
+  bool lambda = false, func = false;
+  for (FuncStackNode *f = backend->func_stack; f; f = f->parent) {
     if (num_is_captured(f->node, name, backend)) {
       *owner = f->node;
       return true;
     }
+    lambda |= f->node->type == AST_LAMBDA;
+    func |= f->node->type == AST_FUNCTION_DECL;
+  }
+  // Ust duzeyde yazilan lambda, ust duzey blogun yakalanan yerelini gorur;
+  // fonksiyon (ve icindeki lambda) ayni adda GLOBAL'i gorur.
+  ASTNode_C *root = num_state(backend)->root;
+  if (lambda && !func && root && num_is_captured(root, name, backend)) {
+    *owner = root;
+    return true;
+  }
   return false;
 }
 
@@ -8035,6 +8055,10 @@ struct NumCodegenEnv : NumEnv {
     return NUM_NONE;
   }
   DataType declared(const char *name) const override {
+    // Yakalanan ad gercek bildirimine cozulmus durumda: tipi de onunki.
+    if (LocalVar *cv = get_local_var(b, name))
+      if (cv->is_captured == 1 && cv->decl_type_p1)
+        return (DataType)(cv->decl_type_p1 - 1);
     if (b->current_function_node) {
       const FnNumInfo &fi = num_info(b, b->current_function_node,
                                      num_state(b)->entry_body);
@@ -8051,15 +8075,15 @@ struct NumCodegenEnv : NumEnv {
             if (fn->parameters && fn->parameters[i] && fn->parameters[i]->name &&
                 strcmp(fn->parameters[i]->name, name) == 0)
               return fn->parameters[i]->data_type;
-        if (!fi.ambig.count(name)) return TYPE_UNKNOWN;
+        // Ust duzeyde bildirim kaydi olmayan ad GLOBAL'in kendisidir (`float a`
+        // yaninda `for (a in d)`): tipi asagida gdecl'den.
+        if (!fi.ambig.count(name) && b->current_function_node->type != AST_PROGRAM)
+          return TYPE_UNKNOWN;
       }
     }
-    ASTNode_C *own = nullptr;
-    if (num_captured_outer(b, name, &own)) {
-      const FnNumInfo &fi = num_info(b, own, true);
-      auto it = fi.decl.find(name);
-      return it != fi.decl.end() ? it->second : TYPE_UNKNOWN;
-    }
+    // Yakalanmis degil, bu govdenin yereli de degil: GLOBAL. Ada bakan
+    // num_captured_outer burada sorulmaz; baska bloktaki ayni adli yakalanan
+    // yerel, global'e yazmanin tip cevrimini susturuyordu.
     auto it = num_state(b)->gdecl.find(name);
     return it != num_state(b)->gdecl.end() ? it->second : TYPE_UNKNOWN;
   }
@@ -21063,6 +21087,7 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
       LLVMFunctionType(backend->int32_type, main_params, 2, 0);
   LLVMValueRef main_func = LLVMAddFunction(backend->module, "main", main_type);
   backend->current_function = main_func;
+  num_state(backend)->root = node;
   backend->current_function_node = node;
   LLVMBasicBlockRef entry = append_bb(backend, main_func, "entry");
   LLVMPositionBuilderAtEnd(backend->builder, entry);

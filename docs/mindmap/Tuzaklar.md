@@ -2731,6 +2731,13 @@ tip farklıysa bilinmiyor sayar. Kapsamın kendisi yalnız codegen'de
 (`LocalVar::decl_type_p1`). Kapılar: `tests/native_sayilar.test.tpr` "ic blok",
 `tests/struct_dizi_hiz_yolu.test.tpr` "golgeleme".
 
+**Aynı sınıf, kapanışta (2026-12-26):** üst düzey bloktaki `float gi`'yi yakalayan lambda, aynı adlı global `int gi`'nin
+tipini alıp 5 yerine 4 veriyordu: program kökü `func_stack`'te yok, "dışarıda yakalanmış mı" sorusu orada bakmıyordu
+(`NumState::root`). Kod üretilirken ada göre soru **sorma**: kapsam zinciri adı gerçek bildirime çözmüş durumda, tip
+`decl_type_p1`'den (yakalanan yerelde de) okunur; orada bulunmayan ad global'dir. Eski rastgele taramalarda kapanış hiç
+yoktu, o yüzden yeşildi; beklenen değeri kendi hesaplayan üretici hatalı derleyicide 81 programın 6'sını yakaladı.
+Kapı: `tests/native_sayilar.test.tpr` "ic blok".
+
 ## 8. Motor tuzakları — **ayrı depoda**
 
 Motorun C++ çekirdeğine ait tuzaklar (8a–8ap) 2026-09-20'de motorla birlikte
