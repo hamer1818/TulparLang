@@ -544,6 +544,16 @@ static void declare_in_scope(TypeInferContext *ctx, const std::string &name) {
                  find_entry(ctx->enum_symbols, name)};
 }
 
+// Ad su an acik bir ic kapsamin yerelini mi gosteriyor? (Ust duzeyde kapsam
+// yok, yani global icin hep false.)
+static bool is_scoped_local(const TypeInferContext *ctx, const std::string &name) {
+  for (const auto &scope : ctx->scopes) {
+    auto it = scope.find(name);
+    if (it != scope.end() && it->second.bound) return true;
+  }
+  return false;
+}
+
 class ScopeGuard {
 public:
   explicit ScopeGuard(TypeInferContext *ctx) : ctx_(ctx) { ctx_->scopes.emplace_back(); }
@@ -817,7 +827,10 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
     // Tani "bulunamadi" DEMEZ — ad cozuldu, degeri henuz yok. Ikisini ayni
     // cumleye sikistirmak #7'nin hatasi olurdu: okuyan kisi yazim hatasi
     // arar, oysa yapmasi gereken bildirimi yukari tasimak.
-    if (ctx->current_function_name.empty()) {
+    //
+    // Acik bir ic kapsamin yereli global degildir: `for (int i = ...) {...}
+    // int i = 5;` dogru programdi ve reddediliyordu (2026-12-25).
+    if (ctx->current_function_name.empty() && !is_scoped_local(ctx, id->name)) {
       auto it = ctx->global_decl_line.find(id->name);
       if (it != ctx->global_decl_line.end() &&
           !ctx->initialized_globals.count(id->name)) {
@@ -2030,6 +2043,11 @@ void typeinfer_add_symbol(TypeInferContext *ctx, const char *name, DataType type
   symbol.is_mutable = true;
   symbol.is_moved = false;
   ctx->symbols[std::string(name)] = std::move(symbol);
+  // Bu kapsamda bildirilen ad artik yereli gosterir (bkz. is_scoped_local).
+  if (!ctx->scopes.empty()) {
+    auto it = ctx->scopes.back().find(name);
+    if (it != ctx->scopes.back().end()) it->second.bound = true;
+  }
 }
 
 DataType typeinfer_lookup_symbol(TypeInferContext *ctx, const char *name) {

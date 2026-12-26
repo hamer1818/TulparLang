@@ -1,0 +1,18 @@
+// tests/modul_kapanis.test.tpr: `import ... as km` — fonksiyonlar km__<ad>
+// olarak yeniden adlandirilir; kapanis icindeki cagrilar da.
+func kat(int x): int { return x * 10; }
+
+func carpan(int k) {
+    return (x) => kat(x) + k;
+}
+
+func sayac() {
+    int c = 70;
+    return () => { c = c + 1; return c; };
+}
+
+var takma_fs = [];
+if (true) {
+    int z = 700;
+    push(takma_fs, () => z + kat(1));
+}

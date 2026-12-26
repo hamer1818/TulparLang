@@ -1675,6 +1675,10 @@ TPREOF
     # push / toFloat. IR pozitif kontrolu (TULPAR_NO_SVER=1,
     # TULPAR_NO_SPUSH_INLINE=1) betikte. Anlam: tests/struct_dizi_surum.test.tpr.
     kapi_kuyruk "struct dizisi dongu surumu bozuk!" bash tests/struct_dizi_surum.sh ./tulpar
+    # Struct dizisi elemani argumanda, `+=`/`++`da ve for-in'de KUTULANMIYOR
+    # (O3 sonrasi IR; pozitif kontrol: `var` dizisi). Anlam:
+    # tests/struct_dizi_hiz_yolu.test.tpr.
+    kapi_kuyruk "struct dizisi kaliplari kutulaniyor!" bash tests/struct_dizi_kutusuz.sh ./tulpar
 
     # FOR BASLIGINDA BILESIK ARTIM (2026-10-02): `for (...; i += K)` ayristirma
     # hatasiydi; artik `i = i + K`'ye seker aciliyor. Kapi, `+= 1` yazan

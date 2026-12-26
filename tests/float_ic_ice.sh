@@ -72,7 +72,12 @@ derle() {  # derle <cikti_adi> [ortam...]
   local out="$1"; shift
   (cd "$TMP" && env "$@" TULPAR_AOT_NOCACHE=1 TULPAR_AOT_EMIT_LL_PRE=1 "$TULPAR" build n.tpr "$out" >"$out.log" 2>&1)
 }
-fn_body() {  # <ll> <ad>: kutulu t_<ad>.f ya da yerel <ad> govdesi
+fn_body() {  # <ll> <ad>: yerel giris t_<ad>.n (varsa asil govde orada), kutulu t_<ad>.f ya da <ad>
+  # `.f` INT/FLOAT etiketli cagriyi `.n`ye
+  # devrediyor, surumlu donguler `.n` govdesinde.
+  if grep -q "^define .*@t_$2\.n(" "$1"; then
+    sed -n "/^define .*@t_$2\.n(/,/^}/p" "$1"; return
+  fi
   sed -n "/^define .*@\(t_\)\{0,1\}$2\(\.f\)\{0,1\}(/,/^}/p" "$1"
 }
 
