@@ -1,4 +1,4 @@
-// Import edilen modulde uretilen kapanislar (2026-12-26, Tuzaklar 7aj).
+// Import edilen modulde uretilen kapanislar (2026-12-26, Tuzaklar 7al).
 //
 // Yakalama analizi yalniz ana programin AST'si icin kosuyordu: modulun
 // kapanislari hicbir sey yakalamiyor, sessizce `null` donuyordu (yazanlar
@@ -74,6 +74,37 @@ func run_ust_duzey_blok() {
     assert_eq_int(k1(), 61);
 }
 
+// Yuva bildirime bagli (Tuzaklar 7ai): modulun kendi global'ini golgeleyen
+// yerel ve `catch` degiskeni de yakalanir, global degismez.
+func run_golge() {
+    var d0 = golge_fs[0]; var d1 = golge_fs[1]; var b = golge_fs[2]; var h = golge_fs[3];
+    assert_eq_int(d0(), 21);
+    assert_eq_int(d1(), 22);
+    assert_eq_int(b(), 28);
+    assert_eq_str(h(), "istisna");
+    assert_eq_int(golge_oku(), 1);
+}
+
+func run_sayi_yuvasi() {
+    var bol = sayi_fs[0]; var art = sayi_fs[1]; var d0 = sayi_fs[2]; var d1 = sayi_fs[3];
+    assert(sayi_yerel == 1.5, "yakalanmayan float yerel");
+    assert(bol() == 3.5, "float f = 7 float kalir");
+    assert(art() == 11.0, "float + int");
+    assert(art() == 12.0, "int yazimi kalici");
+    assert(d0() == 7.0, "float dongu degiskeni, tur 1");
+    assert(d1() == 8.5, "float dongu degiskeni, tur 2");
+    var s = sayi_kapanis(1, 3);
+    assert(s() == 7.5, "float ve int parametre");
+    assert(s() == 9.5, "ikinci cagri");
+}
+
+func run_global_tipi() {
+    var f = tip_fs[0]; var m = tip_fs[1];
+    assert(f() == 5.0, "float yerel, int global");
+    assert_eq_str(m(), "metin!");
+    assert_eq_int(tip_oku(), 1000);
+}
+
 func run_ic_ice_import() {
     var oku = alt_fs[0]; var art = alt_fs[1]; var d0 = alt_fs[2]; var d1 = alt_fs[3];
     assert_eq_int(oku(), 300);
@@ -109,6 +140,9 @@ test("fonksiyon icindeki yakalama", "run_fonksiyon_ici");
 test("fonksiyon icindeki dongu", "run_fonksiyon_dongusu");
 test("ust duzey dongu", "run_ust_duzey_dongu");
 test("ust duzey blok", "run_ust_duzey_blok");
+test("global'i golgeleyen, bilesik atama, catch", "run_golge");
+test("int ve float yakalama", "run_sayi_yuvasi");
+test("global'le ayni adli, baska tipte", "run_global_tipi");
 test("ic ice import", "run_ic_ice_import");
 test("takma adli import", "run_takma_ad");
 test("ana dosyayla ayni adli degiskenler", "run_ana_dosyayla_ayni_ad");

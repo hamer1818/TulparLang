@@ -116,6 +116,9 @@ jobs:
     # for docs-only refreshes.
     needs: detect-docs-only
     runs-on: ubuntu-latest
+    env:
+      # Tek liste: onbellek adimi da, onun yedegi (Verify) de bunu kullanir.
+      APT_PAKETLER: build-essential cmake llvm-18-dev lld gdb
     steps:
       # Docs-only short-circuit: the bench-bot's auto-refresh PRs only
       # touch README.md and benchmarks/RESULTS.{md,json}. The build is a
@@ -219,7 +222,7 @@ jobs:
           # lld: Linux'ta varsayilan link ld.lld ile (varsa; aot_link_driver,
           # 2026-10-06) — CI'da da varsayilan yol olculsun diye kurulu;
           # tests/bagliyici_secimi.sh CI'da ld.lld yoksa KIRMIZI.
-          packages: build-essential cmake llvm-18-dev lld gdb
+          packages: ${{ env.APT_PAKETLER }}
           version: 1.4
 
       - name: Verify apt packages installed
@@ -231,7 +234,18 @@ jobs:
           # check that `llvm-config-18` (the smoke target) is reachable
           # — if the cache restore goes sideways we want a clear error
           # before CMake tries to find_package(LLVM).
-          which llvm-config-18 cmake gcc g++
+          #
+          # Yedek (2026-12-25, PR #518): onbellek eylemi apt-fast'i
+          # raw.githubusercontent.com'dan indiriyor; orasi 503 donunce 0 paket
+          # kurup BOS onbellegi kaydetti ve sonraki her kosu onu geri yukledi.
+          # Arac eksikse paketler dogrudan apt-get ile kurulur.
+          araclar="llvm-config-18 cmake gcc g++ ld.lld gdb"
+          if ! which $araclar; then
+            echo "::warning::apt onbellegi eksik geri yuklendi, paketler apt-get ile kuruluyor"
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y $APT_PAKETLER
+          fi
+          which $araclar
           llvm-config-18 --version
 
       - name: Build with LLVM

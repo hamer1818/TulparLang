@@ -2704,6 +2704,40 @@ Wine junction desteklemiyor (hata 50), yani bunu yalnız gerçek Windows ölçer
 yolda olan kullanıcı hiçbir programı derleyemiyordu. **Kural:** kapının geçici dizini `Çağrı Işık` gibi olsun — ASCII, boşluksuz
 bir `mktemp` yolu iki hata sınıfını birden gizler. `tests/turkce_yol.sh`. [[Build System]]
 
+## 7ak. İki deyim üreticisi: yeni yuva tipi yalnız birine öğretilir (2026-12-25)
+
+`: int` dönen ve yalnız `int` alan fonksiyon ayrı bir üreticiden
+(`codegen_native_func_def`) çıkıyor; o üretici her yazmayı i64 sayıyor. Global
+`float` yuvası ham `double` olunca oradan yapılan `g = i` int bitlerini double
+yuvaya yazdı (`3` → `1.5e-323`); öncesinde ise değer sessizce kayboluyordu.
+Süitlerin hiçbiri görmedi — hepsi kutulu yoldan yazıyordu.
+
+**Kural:** yuva gösterimini değiştirirken aynı soruyu native üreticiye de sor.
+Onun yazamadığı gövde `native_abi_eligible`da reddedilir (`native_stores_ok`);
+karar saklanır çünkü imza ile gövde ayrı geçişlerde üretiliyor.
+Kapı: `tests/native_sayilar.test.tpr` "native abi".
+
+## 7aj. Ad ≠ değişken: ad tabanlı çözümleme blok kapsamını görmez (2026-12-25)
+
+`llvm_num_types.cpp` fonksiyon başına ad → tip tutuyor. `if (s) { int z = 1; }
+print(z);` içinde iki ayrı `z` var; çözümleme ikisini de iç blokun `int`i
+sayınca global dizgi int diye okunup çalışma hatası verdi. Süitler, 84 rastgele
+program ve 66 örnek yeşildi: hiçbirinde blok yereli, farklı tipte bir globalle
+aynı adı taşımıyordu.
+
+**Kural:** ad başına bilgi tutan her çözümleme "bu ad fonksiyonun HER YERİNDE
+aynı değişken mi?" sorusunu cevaplar (`local_everywhere`); değilse ve dışarıdaki
+tip farklıysa bilinmiyor sayar. Kapsamın kendisi yalnız codegen'de
+(`LocalVar::decl_type_p1`). Kapılar: `tests/native_sayilar.test.tpr` "ic blok",
+`tests/struct_dizi_hiz_yolu.test.tpr` "golgeleme".
+
+**Aynı sınıf, kapanışta (2026-12-26):** üst düzey bloktaki `float gi`'yi yakalayan lambda, aynı adlı global `int gi`'nin
+tipini alıp 5 yerine 4 veriyordu: program kökü `func_stack`'te yok, "dışarıda yakalanmış mı" sorusu orada bakmıyordu
+(`NumState::root`). Kod üretilirken ada göre soru **sorma**: kapsam zinciri adı gerçek bildirime çözmüş durumda, tip
+`decl_type_p1`'den (yakalanan yerelde de) okunur; orada bulunmayan ad global'dir. Eski rastgele taramalarda kapanış hiç
+yoktu, o yüzden yeşildi; beklenen değeri kendi hesaplayan üretici hatalı derleyicide 81 programın 6'sını yakaladı.
+Kapı: `tests/native_sayilar.test.tpr` "ic blok".
+
 ## 8. Motor tuzakları — **ayrı depoda**
 
 Motorun C++ çekirdeğine ait tuzaklar (8a–8ap) 2026-09-20'de motorla birlikte
@@ -2722,9 +2756,7 @@ yazılmamıştı — `"ok" + e` çıktısı `ok140231407286152`. Düzeltme: değ
 `finally` dışarıda; `exit_scope` derleme zamanı durumu olduğu için gövde `return`/`break`/`throw` ile bitse de koşulsuz çağrılır.
 **Kural:** `add_local` çağıran bir deyim düğümü eklerken sor: bu adı kim kapatıyor? Çevreleyen blok kapatıyorsa ad sızar.
 Kapı: `tests/catch_kapsam.test.tpr`, `tests/silent_failure_probe.py` (dışarıda kullanım derlenmemeli), SPEC §4.2.
-**Açık kalan:** yakalama analizi (`collect_declared_locals`) `catch_var`'ı bilmiyor — `catch (e) { g = () => e; }` derleyiciyi
-çökertiyor (SIGSEGV); dıştaki `e` bir kapanışça yakalanıyorsa `catch` içinde dıştakinin değeri okunuyor. Bu düzeltmeden
-önce de böyleydi. [[Testing]]
+Kalan parça (`catch (e) { g = () => e; }` çöküyordu, yakalama analizi `catch_var`'ı bilmiyordu) 7ai ile kapandı. [[Testing]]
 
 ## 7ah. Şeker açılımında bildirim sırası anlamdır — `for (a in a)` hiç dönmüyordu (2026-12-25)
 `lower_for_in_in_place` döngü değişkenini (`var a;`) iterable'ı geçiciye almadan önce bildiriyordu; `a` yeni, boş değişkene
@@ -2732,18 +2764,31 @@ Kapı: `tests/catch_kapsam.test.tpr`, `tests/silent_failure_probe.py` (dışarı
 yetmiyordu, aynı ad iki yerde daha yanlış ele alınıyordu:
 - **Yakalanan döngü değişkeni:** gövde onu her turda zaten bildiriyor. Dıştaki fazladan `var a;`, aynı adlı dış değişkenin
   **ortam yuvasına** 0 yazıyordu — iterable başka bir dizi olsa bile (`for (a in [7, 8])` sonrası `len(a)` 0). Artık üretilmiyor.
-- **Lambda içindeki `for (a in a)`:** `collect_free_variables` adı iterable'dan önce bildirilmiş sayıyor, dıştaki `a` yakalanmıyordu.
+- **Lambda içindeki `for (a in a)`:** yakalama analizi (o zamanki `collect_free_variables`) adı iterable'dan önce bildirilmiş sayıyor, dıştaki `a` yakalanmıyordu.
 **Kural:** bir ad bağlayan her düğümde, bağlamadan önce değerlendirilen alt ifadeyi (iterable, ilk değer) adın kapsamı
 **dışında** gez — hem açılımda hem ad toplayan analizlerde. Test döngüden **sonra** diziyi de ölçsün: yalnız turlara bakan
 test, dış değişkenin ezilmesini görmez. `tests/forin_ayni_ad.test.tpr`. [[Testing]]
 
-## 7aj. Ana programa koşan her analiz modül AST'sine de koşmalı — modülde kapanış hep `null` (2026-12-26)
+## 7ai. Kapsamlı dilde ADLA analiz: gölgeleyen bildirim kaybolur ya da dıştakini ezer (2026-12-25)
+`var a = 1; for (a in [7, 8]) { push(fs, () => a); }` üst düzeyde `null null` veriyordu. Yakalama analizi değişkeni **adıyla**
+tanıyordu; global'ler yakalanmasın diye bütün global adları kümeden siliniyor, onları gölgeleyen iç bildirim de siliniyordu.
+Yuva almayan bildirimi kodgen kapsam zincirinde yine buluyor ve lambda gövdesine **`main`'in alloca'sını** koyuyordu
+(başka fonksiyonun değeri: geçersiz IR). Sonuç şekle göre `null`, çökme ya da **doğru sayı**: `if (true) { int a = 7; ... }`
+7 veriyordu, ikinci bir kardeş blok eklenince ilki `null` oldu. Fonksiyonlarda aynı kökün öteki yüzü: yuva tablosu
+ad → yuva olduğu için gölge, dıştaki değişkenin yuvasına yazıyordu.
+**Düzeltme:** `CaptureResolver` ağacı kodgenin kapsamlarıyla aynı sırada yürüyüp her kullanımı bir **bildirim düğümüne** çözer;
+`cd->slots[sahip][düğüm]`. Global'e çözülen ad yakalanmaz, özel silme satırına gerek kalmadı. **Kural:** kodgende yeni bir
+`enter_scope` ya da bağlama biçimi (`add_local`) eklenirse çözücüde de eklenmeli; ayrışırlarsa lambda yine yabancı alloca okur.
+**Ders:** "şu biçim doğru çalışıyor" gözlemi geçersiz IR'de kanıt değildir; aynı biçimi iki kez yan yana koy.
+Kapı `tests/golge_yakalama.test.tpr`. [[AOT Backend]]
+
+## 7al. Ana programa koşan her analiz modül AST'sine de koşmalı — modülde kapanış hep `null` (2026-12-26)
 Yakalama analizi `llvm_backend_compile`'ın başında yalnız ana programın AST'sini geziyordu. Modül AST'leri `AST_IMPORT`
 kodgeninde işleniyor, `cd->slots`'ta hiç kayıtları yoktu: kapanış başka LLVM fonksiyonunun alloca'sını okuyup tanısız `null`
 dönüyor, yazan kapanış çöküyordu. Kapanış testlerinin hepsi tek dosyaydı, o yüzden yeşildi (modül struct'ları ile aynı sınıf,
 [[Tuzaklar#7e]]). Analizi modülde çağırmak tek başına **yetmez**: modülün üst düzey deyimleri main'in LLVM fonksiyonuna
 üretilir ama yuvaları **modül düğümüyle** anahtarlıdır. `AST_IMPORT` bu yüzden modül süresince `current_function_node`'u
-modüle çevirir, modülün blok yerelleri için ayrı ortam dizisi kurar (`current_env_ptr`), `func_stack` ile döngü ortamlarını
+modüle (ve sayı yuvası kanıtının `NumState::root`'unu da) çevirir, modülün blok yerelleri için ayrı ortam dizisi kurar (`current_env_ptr`), `func_stack` ile döngü ortamlarını
 boşaltır ve sonunda hepsini geri koyar. Sabotaj: düğüm ana programda bırakılınca paket SIGSEGV veriyor. Analiz imzalardan
 (Pass 0.15) **önce** koşmalı, çünkü yerel giriş seçimi yuvalara bakıyor. Yan kazanç: int döngü sürümleme (`iv_try_version`)
 modülün üst düzey döngüsünü artık modülün kendi gövdesine göre kanıtlıyor, ana programınkine göre değil.

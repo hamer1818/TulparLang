@@ -61,3 +61,39 @@ if (true) {
     for (int i = 0; i < 2; i++) { push(karma_fs, () => taban + i); }
     taban = 60;
 }
+
+var golge_fs = [];
+int golge = 1;
+func golge_oku(): int { return golge; }
+for (golge in [21, 22]) { push(golge_fs, () => golge); }
+if (true) { int golge = 23; push(golge_fs, () => { golge += 5; return golge; }); }
+try { throw "istisna"; } catch (golge) { push(golge_fs, () => golge); }
+
+// Sayi yuvasi (int/float yerel makine sayisi): yakalanan kutulu kalir,
+// yakalanmayan ayni blokta native olabilir; bildirilen tip korunur.
+var sayi_fs = [];
+float sayi_yerel = 0;
+if (true) {
+    float f = 1.5;
+    int n = 3;
+    float yerel = 3;
+    yerel = yerel / 2;
+    sayi_yerel = yerel;
+    push(sayi_fs, () => f / 2);
+    push(sayi_fs, () => { n = n + 1; return f + n; });
+    f = 7;
+}
+for (float x = 0; x < 2; x = x + 1) { int k = 7; float y = x / 2; push(sayi_fs, () => x + y + k); }
+
+func sayi_kapanis(float p, int m) {
+    float top = p;
+    for (int i = 0; i < m; i++) { top += 0.5; }
+    return () => { top = top + p; m = m + 1; return top + m; };
+}
+
+// Yakalanan blok yereli, ayni adli global'in SAYI tipini almaz.
+var tip_fs = [];
+int tip_ad = 1000;
+if (true) { float tip_ad = 2.5; push(tip_fs, () => { var q = tip_ad; return q * 2; }); }
+if (true) { str tip_ad = "metin"; push(tip_fs, () => { var q = tip_ad; return q + "!"; }); }
+func tip_oku(): int { return tip_ad; }
