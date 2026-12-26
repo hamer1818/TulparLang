@@ -105,7 +105,7 @@ typedef enum {
 // eski arsivlerle sessiz uyusmazlik demek.
 //
 // Alttaki tur uint8_t (2026-10-02): `Obj::type` tek bayt — bkz. asagidaki Obj.
-typedef enum : uint8_t { OBJ_STRING, OBJ_ARRAY, OBJ_OBJECT, OBJ_FUNCTION, OBJ_STRUCT, OBJ_CLOSURE, OBJ_PROMISE, OBJ_STRUCT_ARRAY } ObjType;
+typedef enum : uint8_t { OBJ_STRING, OBJ_ARRAY, OBJ_OBJECT, OBJ_FUNCTION, OBJ_STRUCT, OBJ_CLOSURE, OBJ_PROMISE, OBJ_STRUCT_ARRAY, OBJ_DILIM } ObjType;
 
 // Base object header - ARC enabled
 //
@@ -469,6 +469,27 @@ typedef struct {
 } ObjStructArray;
 #define IS_STRUCT_ARRAY(v) (IS_OBJ(v) && AS_OBJ(v)->type == OBJ_STRUCT_ARRAY)
 #define AS_STRUCT_ARRAY(v) ((ObjStructArray *)AS_OBJ(v))
+
+// SPLIT DILIMLERI (2026-12-26): `array p = split(s, ",")` ve `p` yalniz
+// `len(p)` / `toInt(p[i])` / `toFloat(p[i])` / `len(p[i])` / `p[i] == "..."`
+// ile okunuyorsa (derleme zamani kaniti: tulpar_dilim_uses) parca dizgileri
+// HIC kurulmaz: yalniz bayt ofsetleri tutulur (parca basina 4 bayt; dizgi +
+// isaretci 32). Tek arena ayirmasi, `base` kaynak dizginin karakterleri.
+//
+// AYRI TUR, ObjArray'in yeni bir depo isareti DEGIL: codegen'in satir ici
+// okumasi tanimadigi elem_bits'i 64-bit tamsayi sayar. Bu tur oralarda "dizi
+// degil" gorunur ve vm_get_element'e duser (parcayi dizgi olarak kurar).
+// `count` ObjString::length / ObjArray::count ile ayni yerde (@8).
+typedef struct {
+  Obj obj;
+  int count;
+  int dlen;          // ayirici boyu
+  const char *base;
+  // off[i]: i. parcanin basi; sonu off[i + 1] - dlen (count + 1 eleman).
+  uint32_t off[];
+} ObjDilim;
+#define IS_DILIM(v) (IS_OBJ(v) && AS_OBJ(v)->type == OBJ_DILIM)
+#define AS_DILIM(v) ((ObjDilim *)AS_OBJ(v))
 
 #define IS_STRUCT(v) (IS_OBJ(v) && AS_OBJ(v)->type == OBJ_STRUCT)
 #define AS_STRUCT(v) ((ObjStruct *)AS_OBJ(v))

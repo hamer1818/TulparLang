@@ -1,0 +1,190 @@
+// SPLIT DILIMLERI (2026-12-26) — anlambilim bekcisi.
+//
+// `array p = split(s, d)` ve `p` yalniz `len(p)`, `toInt(p[i])`,
+// `toFloat(p[i])`, `len(p[i])`, `p[i] == "..."` ile okunuyorsa parca dizgileri
+// kurulmaz, yalniz konumlari tutulur (vm.hpp ObjDilim). Her olcum burada iki
+// kez yapilir: dilim olan `p` ile ve `kacan(..)`dan gecirildigi icin gercek
+// dizi kalan `q` ile. Yolun DEVREDE oldugunun kontrolu: tests/split_toplu.sh.
+//
+// Calistir: ./tulpar tests/split_dilim.test.tpr
+import "test";
+
+func kacan(array a): array { return a; }
+
+func ozet_dilim(str s, str d): str {
+    array p = split(s, d);
+    str o = toString(len(p)) + ":" + toString(length(p));
+    for (int i = 0; i < len(p); i = i + 1) {
+        o = o + "|" + toString(toInt(p[i])) + "," + toString(toFloat(p[i])) + ","
+              + toString(len(p[i])) + "," + toString(p[i] == "12") + ","
+              + toString("" != p[i]) + "," + toString(p[i] == "ab");
+    }
+    return o;
+}
+
+func ozet_dizi(str s, str d): str {
+    array q = kacan(split(s, d));
+    str o = toString(len(q)) + ":" + toString(length(q));
+    for (int i = 0; i < len(q); i = i + 1) {
+        str e = q[i];
+        o = o + "|" + toString(toInt(e)) + "," + toString(toFloat(e)) + ","
+              + toString(len(e)) + "," + toString(e == "12") + ","
+              + toString("" != e) + "," + toString(e == "ab");
+    }
+    return o;
+}
+
+func ayni(str s, str d) {
+    assert_eq_str(ozet_dilim(s, d), ozet_dizi(s, d));
+}
+
+func run_bicimler() {
+    ayni("1,2,3", ",");
+    ayni(",12,,ab,", ",");
+    ayni(",", ",");
+    ayni("", ",");
+    ayni("", "");
+    ayni("abc12", "");
+    ayni("12", ",");
+    ayni("12::ab::::7", "::");
+    ayni("aaaa", "aa");
+    ayni("ab", "abc");
+    ayni(",,,,,,,,,,,,,,,,,,,,,,,,,", ",");
+    ayni("-5,+7,-,+, 42,42 ,4x,x4,0x10,1e3,007", ",");
+    ayni("1,12,123,1234,12345,123456,1234567,12345678,123456789,1234567890", ",");
+    ayni("9223372036854775807,-9223372036854775808,99999999999999999999999,123456789012345678", ",");
+    ayni("1.5,-2.25,.5,3.,1e-3,nan,inf,12abc,0.1", ",");
+    ayni("ğü,şç,12,ab,€", ",");
+    ayni("12345678/1234:678,1234567;,;2345678", ",");
+    // 64 bayttan uzun parca: gecici tampon yolu.
+    ayni("ab,                                                                      -42,12", ",");
+}
+
+// 8 baytlik kelime ve 248 baytlik sayma demeti sinirlari.
+func run_uzunluklar() {
+    str s = "";
+    for (int n = 0; n < 300; n = n + 1) {
+        ayni(s, ",");
+        s = s + (n % 7 == 3 ? "," : toString(n % 10));
+    }
+}
+
+func run_rakam_komsulari() {
+    // '0'-1 ve '9'+1 rakam sanilmamali.
+    ayni("1/2,1:2,/,:,12345/78,1234567:", ",");
+}
+
+func hata_mi(int i): str {
+    array p = split("10,20,30", ",");
+    try { return toString(toInt(p[i])); } catch (e) { return "hata"; }
+}
+
+func hata_mi_dizi(int i): str {
+    array p = kacan(split("10,20,30", ","));
+    try { return toString(toInt(p[i])); } catch (e) { return "hata"; }
+}
+
+func run_sinir_disi() {
+    for (int i = -2; i < 6; i = i + 1) { assert_eq_str(hata_mi(i), hata_mi_dizi(i)); }
+}
+
+func run_dizin_turleri() {
+    array p = split("10,20,30", ",");
+    float f = 1.9;
+    var d = 2;
+    assert_eq_int(toInt(p[f]), 20);
+    assert_eq_int(toInt(p[d]), 30);
+    assert_eq_int(toInt(p[toInt(p[0]) - 9]), 20);
+    assert_eq_int(toInt(p[len(p) - 1]), 30);
+}
+
+func run_kaynak_degisir() {
+    str s = "1,2,3";
+    array p = split(s, ",");
+    s = "9,9,9,9";
+    str cop = "";
+    for (int i = 0; i < 200; i = i + 1) { cop = cop + "zzzz"; }
+    assert_eq_int(toInt(p[0]) + toInt(p[1]) + toInt(p[2]), 6);
+    assert_eq_int(len(cop) + len(s), 807);
+}
+
+func run_checkpoint() {
+    int t = 0;
+    for (int k = 0; k < 50; k = k + 1) {
+        int cp = arena_save();
+        str s = "a" + toString(k) + "," + toString(k) + ",7";
+        array p = split(s, ",");
+        t = t + toInt(p[1]) + toInt(p[2]) + len(p[0]);
+        arena_restore(cp);
+        arena_drop(cp);
+    }
+    assert_eq_int(t, 1225 + 350 + 140);
+}
+
+func run_kacanlar() {
+    // Herhangi bir gecis kacarsa eski (dizi) yol.
+    array a = split("1,2", ",");
+    push(a, "3");
+    assert_eq_int(toInt(a[2]), 3);
+    array b = split("1,2", ",");
+    b[0] = "5";
+    assert_eq_int(toInt(b[0]), 5);
+    array c = split("x,y", ",");
+    str t = "";
+    for (q in c) { t = t + q; }
+    assert_eq_str(t, "xy");
+    array d = split("7,8", ",");
+    var f = (int i) => toInt(d[i]);
+    assert_eq_int(f(1), 8);
+    array e = split("1,2", ",");
+    e = split("4,5,6", ",");
+    assert_eq_int(len(e), 3);
+    str[] g = split("p,q", ",");
+    assert_eq_str(g[1], "q");
+}
+
+func run_golge() {
+    array p = split("1,2", ",");
+    int t = toInt(p[0]);
+    if (t == 1) { array p = split("30;40", ";"); t = t + toInt(p[1]); }
+    assert_eq_int(t, 41);
+}
+
+array ust = split("100,200,300", ",");
+str ust_s = "5 6 7";
+var ust2 = split(ust_s, " ");
+
+func ust_oku(int i): int { return toInt(ust[i]) + toInt(ust2[i]); }
+
+func run_global() {
+    assert_eq_int(ust_oku(0) + ust_oku(1) + ust_oku(2), 618);
+    assert_eq_int(len(ust), 3);
+}
+
+func isci(str s): int {
+    array p = split(s, ",");
+    int t = 0;
+    for (int i = 0; i < len(p); i = i + 1) { t = t + toInt(p[i]) + toInt(ust[i]); }
+    return t;
+}
+json sonuc = {"t": 0};
+func isci_giris(str s) { sonuc["t"] = isci(s); }
+
+func run_thread() {
+    int h = thread_create("isci_giris", "1,2,3");
+    thread_join(h);
+    assert_eq_int(toInt(sonuc["t"]), 606);
+}
+
+test("bicimler dizi yolu ile ayni", "run_bicimler");
+test("0..300 baytlik girdiler", "run_uzunluklar");
+test("rakam komsulari", "run_rakam_komsulari");
+test("sinir disi dizin", "run_sinir_disi");
+test("ondalik / dinamik dizin", "run_dizin_turleri");
+test("kaynak dizgi yeniden atanir", "run_kaynak_degisir");
+test("checkpoint icinde", "run_checkpoint");
+test("kacan kullanimlar", "run_kacanlar");
+test("golgeleme", "run_golge");
+test("ust duzey dizi", "run_global");
+test("thread", "run_thread");
+test_summary();

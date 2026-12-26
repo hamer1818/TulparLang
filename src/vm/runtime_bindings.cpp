@@ -1059,6 +1059,8 @@ static thread_local int g_arena_checkpoint_top = 0;
 // survives the next arena_restore. That barrier — value-flow based — is what
 // makes the freeing safe even when a global is aliased through a local.
 VMValue aot_persist(VMValue v); // defined below; used by the write barrier
+static VMValue dilim_dizi(const ObjDilim *d);  // split dilimleri -> dizi (aot_split'in yaninda)
+static VMValue dilim_dizgi(const ObjDilim *d, long long i);
 
 static thread_local std::vector<Obj *> g_region;
 // D3 DERINLIK KATMANI (2026-11-30): nokta bolgesindeki her nesne KURULDUGU
@@ -1192,8 +1194,10 @@ static inline bool obj_is_transient(Obj *o) {
 // ⚠ Biri ileride aot_arena_reset'i (butun arenayi kesen) bir yerden
 // cagirirsa bu varsayim YIKILIR: o gun bu fonksiyon `false` dondurmeli.
 static inline bool arena_str_settled(const Obj *o) {
-  if (g_arena_checkpoint_top != 0 || !o || o->type != OBJ_STRING ||
-      !o->arena_allocated)
+  // Split dilimi (ObjDilim) dizgi gibi degismez; kaynagi kendisinden once
+  // ayrildi, o da yerlesmis.
+  if (g_arena_checkpoint_top != 0 || !o ||
+      (o->type != OBJ_STRING && o->type != OBJ_DILIM) || !o->arena_allocated)
     return false;
   const AOTArena *a = g_aot_string_arena;
   if (!a || !a->current) return false;
@@ -2085,6 +2089,8 @@ static VMValue sarr_field_value(const ObjStructArray *a, const char *e, int f) {
   }
 }
 static_assert((int)OBJ_STRUCT_ARRAY == 7, "OBJ_STRUCT_ARRAY = 7 olmali (codegen varsayimi)");
+static_assert((int)OBJ_DILIM == 8, "OBJ_DILIM = 8 olmali (codegen kObjDilim)");
+static_assert(offsetof(ObjDilim, count) == 8, "ObjDilim::count @8 olmali (codegen varsayimi)");
 static_assert(offsetof(Obj, type) == 0, "Obj::type @0 olmali");
 static_assert((int)VM_VAL_INT == 0 && (int)VM_VAL_OBJ == 4,
               "VMValueType sirasi codegen ile uyusmali");
@@ -2288,6 +2294,7 @@ VMValue aot_persist(VMValue v) {
   // ortam yok" isareti) boyle. Asagidaki IS_* makrolari tipi okumak icin
   // isaretciyi izliyor; bir ortam genel dizi yolundan kopyalanirsa bu SEGV'di.
   if (IS_OBJ(v) && !AS_OBJ(v)) return v;
+  if (IS_DILIM(v)) v = dilim_dizi(AS_DILIM(v));
   // Promise KOPYALANMAZ — kimligi (bekleyenler, gorev) onun kendisi. Kaciste
   // yerinde terfi eder: bolge kumesinden cikar, geri sarma ona dokunmaz
   // (Async RFC A.4). Kontrol noktasi disinda kurulan promise zaten kalici.
@@ -4002,7 +4009,8 @@ void vm_object_set_aot_wrapper(void *vm, ObjObject *obj, char *key, VMValue valu
 // anahtari dizgi, orada ondalik anahtar eskisi gibi gecersiz.
 static inline bool dizin_ondalik_mi(VMValue target, VMValue index) {
   return IS_FLOAT(index) &&
-         (IS_ARRAY(target) || IS_STRING(target) || IS_STRUCT_ARRAY(target));
+         (IS_ARRAY(target) || IS_STRING(target) || IS_STRUCT_ARRAY(target) ||
+          IS_DILIM(target));
 }
 // false: dizin kesilemedi, hata bildirildi — cagiran erisimi YAPMAZ.
 static bool dizin_tamsayiya(VMValue *index) {
@@ -4032,6 +4040,8 @@ VMValue vm_get_element(VMValue target, VMValue index) {
     // that returns a raw list makes the dispatcher probe result["_stream"] /
     // ["_status"] on an array; that should be a quiet "absent", not an error.)
     return VM_INT(0);
+  } else if (IS_DILIM(target)) {
+    return IS_INT(index) ? dilim_dizgi(AS_DILIM(target), AS_INT(index)) : VM_INT(0);
   } else if (IS_OBJECT(target)) {
     if (IS_STRING(index)) {
       return vm_object_get(AS_OBJECT(target), AS_STRING(index)->chars);
@@ -4535,9 +4545,7 @@ VMValue aot_to_string_ptr(VMValue *value_ptr) {
 // bosluk, kuyruk, 19+ hane, bos dizgi gibi her baska bicim atoll'a duser.
 // Niye: atoll -> strtoll yerel ayar/taban/tasma denetimi yapiyor; CSV/log
 // ayristirmanin (benchmarks/fair/parse, 5M `toInt(parca)`) sicak yolu.
-static inline bool to_int_plain_dec(const ObjString *s, int64_t *out) {
-  const char *p = s->chars;
-  int n = s->length;
+static inline bool to_int_plain_dec(const char *p, int n, int64_t *out) {
   bool neg = false;
   if (n > 0 && (*p == '-' || *p == '+')) { neg = (*p == '-'); p++; n--; }
   if (n < 1 || n > 18) return false;
@@ -4563,7 +4571,7 @@ int64_t aot_to_int(VMValue value) {
   case VM_VAL_OBJ:
     if (IS_STRING(value)) {
       int64_t v;
-      if (to_int_plain_dec(AS_STRING(value), &v)) return v;
+      if (to_int_plain_dec(AS_STRING(value)->chars, AS_STRING(value)->length, &v)) return v;
       return atoll(AS_STRING(value)->chars);
     }
     return 0;
@@ -4622,6 +4630,8 @@ int64_t aot_len(VMValue value) {
     return ((ObjObject *)AS_OBJECT(value))->count;
   } else if (IS_STRUCT_ARRAY(value)) {
     return AS_STRUCT_ARRAY(value)->count;  // P1.1
+  } else if (IS_DILIM(value)) {
+    return AS_DILIM(value)->count;
   }
   return 0;
 }
@@ -6871,6 +6881,17 @@ static void aot_arena_trim_last(void *ptr, size_t reserved, size_t used) {
   a->total_allocated -= reserved - used;
 }
 
+static bool split_tani_acik() {
+  static std::atomic<int> tani{-1};
+  int t = tani.load(std::memory_order_relaxed);
+  if (t < 0) {
+    const char *e = getenv("TULPAR_SPLIT_TANI");
+    t = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+    tani.store(t, std::memory_order_relaxed);
+  }
+  return t != 0;
+}
+
 static inline ObjString *split_emit(char *at, const char *src, int len) {
   ObjString *str = (ObjString *)at;
   str->obj.type = OBJ_STRING;
@@ -6982,14 +7003,7 @@ VMValue aot_split(VMValue strVal, VMValue delVal) {
   // arena ayirmasi tam parcalarin bittigi yere dusmeli. Iade tutmazsa
   // (aot_arena_trim_last devre disi / bozuk) "hayir" basilir. (Sonda
   // ayirmasi yalniz tani acikken yapilir; 8 bayt.)
-  static std::atomic<int> tani{-1};
-  int t = tani.load(std::memory_order_relaxed);
-  if (t < 0) {
-    const char *e = getenv("TULPAR_SPLIT_TANI");
-    t = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
-    tani.store(t, std::memory_order_relaxed);
-  }
-  if (t) {
+  if (split_tani_acik()) {
     char *probe = (char *)aot_arena_alloc(8);
     std::fprintf(stderr,
                  "split-tani: %zu parca, tek arena ayirmasi %zu bayt "
@@ -7132,6 +7146,222 @@ VMValue aot_array_fill_ptr(VMValue *n_ptr, VMValue *val_ptr) {
     arr->count = (int)n;
   }
   return VM_OBJ((Obj *)arr);
+}
+
+// ---- SPLIT DILIMLERI (2026-12-26) — bkz. vm.hpp ObjDilim ---------------------
+//
+// Olculdu (benchmarks/fair/parse, 5M parca, Xeon 2.30 GHz): split 65 ms +
+// toplama dongusu 40 ms, C'nin yerinde strtol yuruyusu ikisi yerine 55 ms.
+// Maliyet 5M ayri dizgi: 160 MB yazma + sayfa hatasi, sonra ayni 160 MB'i
+// okuma. Program parcalari yalniz sayiya cevirip karsilastiriyorsa dizgiler
+// hic gerekmiyor.
+//
+// Kaynak dizginin omru: dilim nesnesi kaynaktan SONRA ayni thread'in arenasina
+// ayrilir, dizgiler degismez ve tek tek birakilmaz (yalniz kontrol noktasi
+// geri sarmasiyla); dilimi yasatan her nokta kaynagi da yasatir. Global'e
+// kacis (aot_persist) dilimi once gercek diziye cevirir.
+
+// Sinir disi / dizgi anahtar gibi sicak olmayan her durum genel yola gider:
+// hata metni ve sonuc oradan.
+static const long long kDilimYok = INT64_MIN;
+
+static VMValue dilim_dizgi(const ObjDilim *d, long long i) {
+  if (i < 0 || i >= d->count) {
+    aot_runtime_error(tulpar::i18n::tr_en("Calisma Zamani Hatasi: Dizi indeksi sinir disinda",
+                               "Runtime Error: Array index out of bounds"));
+    return VM_INT(0);
+  }
+  return VM_OBJ((Obj *)aot_allocate_string(d->base + d->off[i],
+                                           (int)(d->off[i + 1] - d->off[i]) - d->dlen));
+}
+
+static VMValue dilim_dizi(const ObjDilim *d) {
+  ObjArray *arr = vm_allocate_array_aot_wrapper(nullptr);
+  for (int i = 0; i < d->count; i++)
+    vm_array_push_aot_wrapper(nullptr, arr, dilim_dizgi(d, i));
+  return VM_OBJ((Obj *)arr);
+}
+
+VMValue aot_split_ptr(VMValue *str_ptr, VMValue *del_ptr);
+
+VMValue aot_split_dilim_ptr(VMValue *str_ptr, VMValue *del_ptr) {
+  if (!str_ptr || !del_ptr || !IS_STRING(*str_ptr) || !IS_STRING(*del_ptr) ||
+      AS_STRING(*str_ptr)->length <= 0)
+    return aot_split_ptr(str_ptr, del_ptr);
+  const ObjString *s = AS_STRING(*str_ptr), *d = AS_STRING(*del_ptr);
+  const char *base = s->chars, *end = base + s->length;
+  const int dlen = d->length > 0 ? d->length : 0;
+
+  size_t count = 1;
+  if (dlen == 0) {
+    count = (size_t)s->length;
+  } else if (dlen == 1) {
+    // 31 kelimelik demet: bayt basina en cok 31 sayilir, 8 baytin toplami
+    // (<= 248) tek carpmayla. Bayt bayt sayan dongunun ucte biri kadar surer.
+    const char dc = d->chars[0];
+    const uint64_t ones = 0x0101010101010101ull, lo7 = ones * 0x7f;
+    const uint64_t pat = ones * (uint8_t)dc;
+    const char *p = base;
+    while (end - p >= 8 * 31) {
+      uint64_t acc = 0;
+      for (int k = 0; k < 31; k++, p += 8) {
+        uint64_t v;
+        memcpy(&v, p, 8);
+        const uint64_t x = v ^ pat;
+        acc += ~(((x & lo7) + lo7) | x | lo7) >> 7;
+      }
+      count += (size_t)((acc * ones) >> 56);
+    }
+    for (; p < end; p++) count += (*p == dc);
+  } else {
+    for (const char *p = base, *q; (q = split_find(p, end, d->chars, dlen)); p = q + dlen)
+      count++;
+  }
+  // + 1 bitis ofseti, + 2 asagidaki dallanmasiz yazmanin payi.
+  ObjDilim *o = (ObjDilim *)aot_arena_alloc(sizeof(ObjDilim) + (count + 3) * sizeof(uint32_t));
+  if (!o) return aot_split_ptr(str_ptr, del_ptr);
+  o->obj.type = OBJ_DILIM;
+  o->obj.arena_allocated = 1;
+  o->obj.is_moved = 0;
+  o->obj.struct_tag = 0;
+  o->obj.ref_count = 1;
+  o->count = (int)count;
+  o->dlen = dlen;
+  o->base = base;
+  uint32_t *w = o->off;
+  if (split_tani_acik())
+    std::fprintf(stderr, "split-tani: %zu parca, dilim (parca basina 4 bayt)\n", count);
+  if (dlen == 0) {
+    for (size_t i = 0; i <= count; i++) w[i] = (uint32_t)i;
+    return VM_OBJ((Obj *)o);
+  }
+  *w++ = 0;
+  const char *p = base;
+  if (dlen == 1) {
+    const char dc = d->chars[0];
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    // Sekiz bayt birden: `m`nin her isaretli biti TAM bir ayirici (split_find1
+    // yalniz en dusugu kullaniyordu; burada hepsi gerekli, o yuzden borcsuz
+    // tam formul). Kelime basina ayirici sayisi veriye bagli (0..8): ilk ikisi
+    // kosulsuz yazilir, `w` sayiyla ilerler — tahmin edilemeyen dal kalmaz.
+    const uint64_t ones = 0x0101010101010101ull, lo7 = 0x7f7f7f7f7f7f7f7full;
+    const uint64_t pat = ones * (uint8_t)dc;
+    for (; end - p >= 8; p += 8) {
+      uint64_t v;
+      memcpy(&v, p, 8);
+      const uint64_t x = v ^ pat;
+      uint64_t m = ~(((x & lo7) + lo7) | x | lo7);
+      const uint32_t at = (uint32_t)(p - base) + 1;
+      const unsigned n = (unsigned)(((m >> 7) * ones) >> 56);
+      const uint64_t m2 = m & (m - 1);
+      w[0] = at + ((unsigned)__builtin_ctzll(m | (1ull << 63)) >> 3);
+      w[1] = at + ((unsigned)__builtin_ctzll(m2 | (1ull << 63)) >> 3);
+      if (__builtin_expect(n > 2, 0)) {
+        m = m2 & (m2 - 1);
+        for (unsigned k = 2; k < n; k++, m &= m - 1)
+          w[k] = at + ((unsigned)__builtin_ctzll(m) >> 3);
+      }
+      w += n;
+    }
+#endif
+    for (; p < end; p++)
+      if (*p == dc) *w++ = (uint32_t)(p - base) + 1;
+  } else {
+    for (const char *q; (q = split_find(p, end, d->chars, dlen)); p = q + dlen)
+      *w++ = (uint32_t)(q - base) + (uint32_t)dlen;
+  }
+  *w = (uint32_t)s->length + (uint32_t)dlen;
+  return VM_OBJ((Obj *)o);
+}
+
+// Statik int olmayan dizin: genel okumanin kurallari (ondalik kesilir,
+// dizgi anahtar "yok").
+int64_t aot_dilim_index(VMValue *arr, VMValue *idx) {
+  VMValue i = *idx;
+  if (dizin_ondalik_mi(*arr, i) && !dizin_tamsayiya(&i)) return kDilimYok;
+  return IS_INT(i) ? AS_INT(i) : kDilimYok;
+}
+
+static VMValue __attribute__((noinline, cold)) dilim_genel(VMValue *arr, int64_t i) {
+  return i == kDilimYok ? VM_INT(0) : vm_get_element(*arr, VM_INT(i));
+}
+
+static inline bool dilim_parca(const VMValue *arr, int64_t i, const char **p, int *n) {
+  if (UNLIKELY(!IS_DILIM(*arr))) return false;
+  const ObjDilim *d = AS_DILIM(*arr);
+  if (UNLIKELY((uint64_t)i >= (uint64_t)d->count)) return false;
+  *p = d->base + d->off[i];
+  *n = (int)(d->off[i + 1] - d->off[i]) - d->dlen;
+  return true;
+}
+
+// atoll / atof NUL sonlu metin ister; parca kaynagin ortasinda.
+struct DilimMetni {
+  char t[64];
+  std::string uzun;
+  const char *c;
+  DilimMetni(const char *p, int n) {
+    if (n < (int)sizeof t) {
+      memcpy(t, p, (size_t)n);
+      t[n] = '\0';
+      c = t;
+    } else {
+      uzun.assign(p, (size_t)n);
+      c = uzun.c_str();
+    }
+  }
+};
+static int64_t __attribute__((noinline)) dilim_atoll(const char *p, int n) {
+  return (int64_t)atoll(DilimMetni(p, n).c);
+}
+
+int64_t aot_dilim_to_int(VMValue *arr, int64_t i) {
+  const char *p; int n;
+  if (UNLIKELY(!dilim_parca(arr, i, &p, &n))) return aot_to_int(dilim_genel(arr, i));
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  // 1..8 hane, dallanmasiz: haneler kelimenin ust baytlarina kaydirilir (bos
+  // kalanlar 0), sonra ikiser ikiser birlestirilir. Hane sayisi veriye bagli
+  // oldugu icin hane hane dongu parca basina bir yanlis tahmin demekti.
+  // `off[count] - dlen` metnin sonu: 8 baytlik okuma onu asmamali.
+  const ObjDilim *d = AS_DILIM(*arr);
+  if (LIKELY((unsigned)(n - 1) < 8u &&
+             d->off[i] + 8u <= d->off[d->count] - (uint32_t)d->dlen)) {
+    uint64_t v;
+    memcpy(&v, p, 8);
+    v = (v ^ 0x3030303030303030ull) << (8 * (8 - n));
+    if (LIKELY(((((v & 0x7f7f7f7f7f7f7f7full) + 0x7676767676767676ull) | v) &
+                0x8080808080808080ull) == 0)) {
+      v = (v * 10 + (v >> 8)) & 0x00ff00ff00ff00ffull;
+      v = (v * 100 + (v >> 16)) & 0x0000ffff0000ffffull;
+      return (int64_t)((v * 10000 + (v >> 32)) & 0xffffffffull);
+    }
+  }
+#endif
+  int64_t r;
+  if (to_int_plain_dec(p, n, &r)) return r;
+  return dilim_atoll(p, n);
+}
+
+double aot_dilim_to_float(VMValue *arr, int64_t i) {
+  const char *p; int n;
+  if (UNLIKELY(!dilim_parca(arr, i, &p, &n))) return aot_to_float(dilim_genel(arr, i));
+  return atof(DilimMetni(p, n).c);
+}
+
+int64_t aot_dilim_len(VMValue *arr, int64_t i) {
+  const char *p; int n;
+  if (UNLIKELY(!dilim_parca(arr, i, &p, &n))) return aot_len(dilim_genel(arr, i));
+  return n;
+}
+
+// `p[i] == "<literal>"`. Dizgi `==`i strcmp: ilk NUL'da biter, burada da oyle.
+int64_t aot_dilim_eq(VMValue *arr, int64_t i, const char *lit, int64_t llen) {
+  const char *p; int n;
+  if (UNLIKELY(!dilim_parca(arr, i, &p, &n))) {
+    VMValue v = dilim_genel(arr, i);
+    return IS_STRING(v) && strcmp(AS_STRING(v)->chars, lit) == 0;
+  }
+  return n >= llen && memcmp(p, lit, (size_t)llen) == 0 && (n == llen || p[llen] == '\0');
 }
 
 VMValue aot_split_ptr(VMValue *str_ptr, VMValue *del_ptr) {

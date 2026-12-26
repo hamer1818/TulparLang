@@ -13,6 +13,15 @@ tag still works;
 
 ## [Unreleased]
 
+### Hızlandı — `split` + `toInt`: parça dizgileri kurulmuyor
+
+- `array p = split(s, ",")` sonrası `p` yalnız `len(p)`, `toInt(p[i])`, `toFloat(p[i])`, `len(p[i])`, `p[i] == "..."` ile
+  okunuyorsa parçalar dizgi olarak kurulmaz, yalnız konumları tutulur. `benchmarks/fair/parse` (5M sayı): 160 → 96 ms,
+  183 → 58 MB; C 96 ms, 29 MB. Kaynak kodda değişiklik gerekmez, sonuç aynı.
+- Başka her kullanım (`print(p)`, `push`, `for (x in p)`, bir fonksiyona vermek...) bugünkü diziyi kurar.
+- Kapatma: `TULPAR_NO_DILIM=1` (derlerken); `--debug`'da zaten kapalı.
+- Kapı: `tests/split_dilim.test.tpr`, `tests/split_toplu.sh` 3. ayak.
+
 ### Düzeltildi — struct `==`, eksik struct argümanı, çok parametreli thread işçisi
 
 - **Davranış değişikliği:** struct `==` / `!=` artık alanları karşılaştırıyor. Eskiden `a == a` bile uyarısız `false` idi.
