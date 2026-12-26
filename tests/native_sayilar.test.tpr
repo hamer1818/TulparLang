@@ -256,7 +256,33 @@ func golge_catch(): str { str r = ""; try { throw "h"; } catch (gh) { r = r + gh
 func golge_catch_yerel(): float { float e = 7; int k = 2; try { k = 5; throw "h"; } catch (e) { k++; } e = 9; return e / 2 + k; }
 func golge_param(float x, int[] d): float { for (x in d) { x = 3; } x = 7; return x / 2; }
 func golge_param_catch(float x): float { try { throw "h"; } catch (x) { x = 1; } x = 7; return x / 2; }
+// Yakalama tablosu bildirim DUGUMUYLE anahtarli; sayi yuvasi karari ise ada bakar:
+// ayni adli bildirimlerden biri yakalaniyorsa hepsi kutulu kalmali.
+func yakalanan_float(float y, int k): float {
+    var g = () => y / 2;
+    y = 7;
+    float z = call(g);
+    if (true) { float y = 3; var h = () => y; y += 1; z += call(h); }
+    y += 1;
+    return z + y / 2 + k;
+}
+func yakalanan_dongu_float(int k): float {
+    float t = 0.0; float top = 0.0;
+    for (int i = 0; i < 3; i++) { float t = i; var g = () => t / 2; t += 1; top += t + call(g); }
+    t += k;
+    return top * 100 + t / 2;
+}
+func yakalanan_catch_float(float e): float {
+    var gs = [];
+    try { throw "ic"; } catch (e) { push(gs, () => e); }
+    e = 7;
+    if (call(gs[0]) != "ic") { return -1.0; }
+    return e / 2;
+}
 func run_blok_golgesi() {
+    assert(yakalanan_float(1.0, 2) == 13.5, "yakalanan float parametre + golge");
+    assert(yakalanan_dongu_float(5) == 902.5, "dongu icinde yakalanan float golge");
+    assert(yakalanan_catch_float(1.0) == 3.5, "catch adi yakalaninca float parametre");
     int[] d = [4, 5];
     assert(golge_param(1.5, d) == 3.5, "for-in sonrasi float parametre");
     assert(golge_param_catch(1.5) == 3.5, "catch sonrasi float parametre");
