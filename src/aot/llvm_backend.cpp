@@ -4674,6 +4674,33 @@ static bool codegen_struct_text_args(LLVMBackend *backend, ASTNode_C *arg,
   return true;
 }
 
+// ---- SPLIT DILIMLERI (2026-12-26) -------------------------------------------
+// Dugumler: tulpar_dilim_uses (llvm_array_shape.cpp). Nesne: vm.hpp ObjDilim.
+// TULPAR_NO_DILIM=1 kapatir (olcum / tests/split_toplu.sh'in eski yolu).
+static const int kObjDilim = 8;  // vm.hpp OBJ_DILIM
+struct DilimDugumleri {
+  std::unordered_set<ASTNode_C *> splits, uses;
+};
+static DilimDugumleri &dilim_dugumleri() {
+  static DilimDugumleri d;
+  return d;
+}
+
+static void dilim_topla(LLVMBackend *backend, ASTNode_C *program) {
+  DilimDugumleri &d = dilim_dugumleri();
+  d.splits.clear();
+  d.uses.clear();
+  const char *off = getenv("TULPAR_NO_DILIM");
+  if (off && *off && *off != '0') return;
+  std::vector<ASTNode_C *> mods;
+  for (auto &m : import_state_of(backend)->modules)
+    if (m.second.ast) mods.push_back(m.second.ast);
+  tulpar_dilim_uses(
+      program, mods.data(), (int)mods.size(),
+      [](ASTNode_C *n, void *c) { ((DilimDugumleri *)c)->splits.insert(n); },
+      [](ASTNode_C *n, void *c) { ((DilimDugumleri *)c)->uses.insert(n); }, &d);
+}
+
 // ---- Kutusuz struct `==` / `!=` (2026-12-26, SPEC 8.1) ----------------------
 // Alan alan, yerinde: kutu yok, cagri yok. Eskiden iki taraf da json nesnesine
 // kutulaniyor ve vm_binary_op nesneyi hic karsilastirmadigi icin `a == a` bile
@@ -6470,6 +6497,102 @@ LLVMValueRef box_typed_value(LLVMBackend *backend, TypedValue tv) {
   default:
     return tv.value; // Already boxed
   }
+}
+
+// `len(p)`, `toInt(p[e])`, `toFloat(p[e])`, `len(p[e])`, `p[e] ==/!= "lit"`:
+// i64 (toFloat'ta double) sonuc. Kumede degilse nullptr, IR uretilmez.
+// Runtime yardimcilari dilim OLMAYAN degeri (bos girdide duz dizi) genel yola
+// goturur.
+static LLVMValueRef emit_dilim_use(LLVMBackend *backend, ASTNode_C *node) {
+  if (!dilim_dugumleri().uses.count(node)) return nullptr;
+  LLVMBuilderRef b = backend->builder;
+  const bool cmp = node->type == AST_BINARY_OP;
+  ASTNode_C *lit = nullptr, *target;
+  if (cmp) {
+    const bool sol = node->left->type == AST_STRING_LITERAL;
+    lit = sol ? node->left : node->right;
+    target = sol ? node->right : node->left;
+  } else {
+    target = node->arguments[0];
+  }
+  const bool whole = target->type == AST_IDENTIFIER;
+  const char *name = whole ? target->name
+                     : target->left ? target->left->name : target->name;
+  LLVMValueRef slot = get_local(backend, name);
+  if (!slot) return nullptr;
+
+  LLVMTypeRef i64 = backend->int_type, ptr = backend->ptr_type;
+  auto call = [&](const char *fname, LLVMTypeRef ret, std::vector<LLVMValueRef> args) {
+    std::vector<LLVMTypeRef> pt;
+    for (LLVMValueRef a : args) pt.push_back(LLVMTypeOf(a));
+    LLVMTypeRef ft = LLVMFunctionType(ret, pt.data(), (unsigned)pt.size(), 0);
+    LLVMValueRef f = LLVMGetNamedFunction(backend->module, fname);
+    if (!f) f = LLVMAddFunction(backend->module, fname, ft);
+    return LLVMBuildCall2(b, ft, f, args.data(), (unsigned)args.size(), "dilim");
+  };
+
+  if (whole) {
+    // Dongu kosulundaki `len(p)`: cagrisiz. count @8 (ObjDilim).
+    LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(b));
+    LLVMBasicBlockRef bb_obj = append_bb(backend, fn, "dl.obj");
+    LLVMBasicBlockRef bb_hit = append_bb(backend, fn, "dl.hit");
+    LLVMBasicBlockRef bb_gen = append_bb(backend, fn, "dl.gen");
+    LLVMBasicBlockRef bb_done = append_bb(backend, fn, "dl.done");
+    LLVMValueRef v = LLVMBuildLoad2(b, backend->vm_value_type, slot, "dl.v");
+    llvm_tbaa_tag(backend, v, 0);
+    LLVMBuildCondBr(b,
+                    LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildExtractValue(b, v, 0, "dl.tag"),
+                                  LLVMConstInt(backend->int32_type, 4 /* VM_VAL_OBJ */, 0),
+                                  "dl.isobj"),
+                    bb_obj, bb_gen);
+    LLVMPositionBuilderAtEnd(b, bb_obj);
+    LLVMValueRef o = LLVMBuildIntToPtr(b, llvm_extract_vm_val_int(backend, v), ptr, "dl.o");
+    LLVMBuildCondBr(b,
+                    LLVMBuildICmp(b, LLVMIntEQ, llvm_load_obj_type(backend, o, "dl.type"),
+                                  llvm_obj_type_const(backend, kObjDilim), "dl.isdl"),
+                    bb_hit, bb_gen);
+    LLVMPositionBuilderAtEnd(b, bb_hit);
+    LLVMValueRef off = LLVMConstInt(i64, 8, 0);
+    LLVMValueRef cnt = LLVMBuildLoad2(
+        b, backend->int32_type,
+        LLVMBuildGEP2(b, LLVMInt8TypeInContext(backend->context), o, &off, 1, "dl.cp"), "dl.c");
+    llvm_tbaa_tag(backend, cnt, 0);
+    LLVMValueRef hit = LLVMBuildSExt(b, cnt, i64, "dl.n");
+    LLVMBuildBr(b, bb_done);
+    LLVMPositionBuilderAtEnd(b, bb_gen);
+    LLVMValueRef gen = LLVMBuildCall2(b, LLVMGlobalGetValueType(backend->func_aot_len),
+                                      backend->func_aot_len, &slot, 1, "dl.len");
+    LLVMBuildBr(b, bb_done);
+    LLVMPositionBuilderAtEnd(b, bb_done);
+    LLVMValueRef phi = LLVMBuildPhi(b, i64, "dl.res");
+    LLVMValueRef inc[] = {hit, gen};
+    LLVMBasicBlockRef inb[] = {bb_hit, bb_gen};
+    LLVMAddIncoming(phi, inc, inb, 2);
+    return phi;
+  }
+
+  TypedValue ix = codegen_typed_expr(backend, target->index);
+  LLVMValueRef i;
+  if (ix.type == INFERRED_INT) {
+    i = ix.value;
+  } else {
+    LLVMValueRef bx = box_typed_value(backend, ix);
+    LLVMValueRef ip = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "dl.ix");
+    LLVMBuildStore(b, bx ? bx : llvm_vm_val_int(backend, 0), ip);
+    i = call("aot_dilim_index", i64, {slot, ip});
+  }
+  if (cmp) {
+    const char *s = lit->value.string_value;
+    LLVMValueRef r = call("aot_dilim_eq", i64,
+                          {slot, i, LLVMBuildGlobalStringPtr(b, s, "dl.lit"),
+                           LLVMConstInt(i64, strlen(s), 0)});
+    return node->op == TOKEN_EQUAL ? r
+                                   : LLVMBuildXor(b, r, LLVMConstInt(i64, 1, 0), "dl.ne");
+  }
+  if (strcmp(node->name, "toFloat") == 0)
+    return call("aot_dilim_to_float", backend->float_type, {slot, i});
+  return call(strcmp(node->name, "toInt") == 0 ? "aot_dilim_to_int" : "aot_dilim_len", i64,
+              {slot, i});
 }
 
 // ---------------------------------------------------------------------------
@@ -9146,7 +9269,9 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
       return sc;
     }
     if (node->op == TOKEN_EQUAL || node->op == TOKEN_NOT_EQUAL) {
-      if (LLVMValueRef eq = emit_struct_equality(backend, node)) {
+      LLVMValueRef eq = emit_dilim_use(backend, node);
+      if (!eq) eq = emit_struct_equality(backend, node);
+      if (eq) {
         result.value = eq;
         result.type = INFERRED_BOOL;
         return result;
@@ -13298,6 +13423,8 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     // toInt(value) -> int
     if (node->name && strcmp(bi_name, "toInt") == 0 &&
         node->argument_count >= 1) {
+      if (LLVMValueRef v = emit_dilim_use(backend, node))
+        return llvm_vm_val_int_val(backend, v);
       LLVMValueRef arg = codegen_expression(backend, node->arguments[0]);
       LLVMValueRef arg_ptr = llvm_build_alloca_at_entry(
           backend, backend->vm_value_type, "to_int_arg");
@@ -13327,6 +13454,8 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     // toFloat(value) -> float
     if (node->name && strcmp(bi_name, "toFloat") == 0 &&
         node->argument_count >= 1) {
+      if (LLVMValueRef v = emit_dilim_use(backend, node))
+        return llvm_build_vm_val_float(backend, v);
       LLVMValueRef arg = codegen_expression(backend, node->arguments[0]);
       // INT ve FLOAT satir ici (aot_to_float ile AYNI kural: (double)int,
       // float oldugu gibi); digerleri (bool, dizgi, ...) runtime'a. Etiket
@@ -13381,6 +13510,8 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     // len(value) -> int
     if (node->name && strcmp(bi_name, "len") == 0 &&
         node->argument_count >= 1) {
+      if (LLVMValueRef v = emit_dilim_use(backend, node))
+        return llvm_vm_val_int_val(backend, v);
       // Dongu-degismezi sekil onbellegi `len` icin de gecerli: dongu boyunca
       // sekli degistiren bir sey olmadigi KANITLANDIGI icin uzunluk sabit.
       // `for (int i = 0; i < len(a); ...)` Tulpar'in en yaygin dongu kalibi
@@ -13458,6 +13589,8 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     // length(value) -> int (alias for len)
     if (node->name && strcmp(bi_name, "length") == 0 &&
         node->argument_count >= 1) {
+      if (LLVMValueRef v = emit_dilim_use(backend, node))
+        return llvm_vm_val_int_val(backend, v);
       LLVMValueRef arg = codegen_expression(backend, node->arguments[0]);
       if (!arg) return llvm_vm_val_int(backend, 0);
       LLVMValueRef arg_ptr =
@@ -14042,7 +14175,15 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       LLVMValueRef del_void = LLVMBuildBitCast(
           backend->builder, del_ptr, backend->ptr_type, "split_del_void");
       LLVMValueRef args[] = {str_void, del_void};
-      return llvm_call_vmvalue_func(backend, backend->func_aot_split, args, 2, "split_res");
+      // Debugger parcalari dizi olarak gostermeli: --debug'ta dilim yok.
+      LLVMValueRef split_fn = backend->func_aot_split;
+      if (dilim_dugumleri().splits.count(node) && !backend->emit_debug_info) {
+        split_fn = LLVMGetNamedFunction(backend->module, "aot_split_dilim_ptr");
+        if (!split_fn)
+          split_fn = LLVMAddFunction(backend->module, "aot_split_dilim_ptr",
+                                     LLVMGlobalGetValueType(backend->func_aot_split));
+      }
+      return llvm_call_vmvalue_func(backend, split_fn, args, 2, "split_res");
     }
 
     // array_fill(n, deger) / dizi_dolu(n, deger) -> n elemanli dizi
@@ -21465,6 +21606,7 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
     // Yalniz main'in kendi govdesinden gorulen adlar global DEGIL, main'in
     // yereli olur (main_local_declare; kural ve olcum orada).
     num_register_program(backend, node);
+    dilim_topla(backend, node);
     main_locals_analyze(backend, node);
     for (int i = 0; i < node->statement_count; i++) {
       if (node->statements[i]->type == AST_VARIABLE_DECL) {

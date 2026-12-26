@@ -42,6 +42,13 @@
 #
 # Kapinin kendi kontrolu: anahtar KAPALIYKEN hicbir satir basilmamali (anahtar
 # gercekten okunuyor, tani varsayilan olarak ciktiyi kirletmiyor).
+#
+# 2026-12-26: SPLIT DILIMLERI. Sondalar parcalari yalniz sayip olctugu icin
+# varsayilan derlemede artik dizgi hic kurulmuyor; yukaridaki 1. ve 2. ayak
+# eski yolu TULPAR_NO_DILIM=1 ile derlenmis sondada olcer. 3. ayak yeni yolu:
+# ayni program anahtarsiz derlenince tani satiri `dilim` der ve parca basina
+# bellek <= 9 B (ofset 4 B; eski yol 32 B KIRMIZI). Parcasi kacan program
+# (`push(p, ..)`, `print(p[i])`) dilime DONMEMELI.
 set -u
 cd "$(dirname "$0")/.."
 TULPAR="${1:-./tulpar}"
@@ -57,7 +64,7 @@ array c = split("xyz", "");
 print(len(a) + len(b) + len(c));
 TPREOF
 
-if ! "$TULPAR" build "$TMP/prog.tpr" "$TMP/prog" >"$TMP/derle.log" 2>&1; then
+if ! TULPAR_NO_DILIM=1 "$TULPAR" build "$TMP/prog.tpr" "$TMP/prog" >"$TMP/derle.log" 2>&1; then
   echo "split toplu kapisi DUSTU: sonda derlenmedi"; cat "$TMP/derle.log"; exit 1
 fi
 
@@ -104,6 +111,28 @@ NK=$(grep -c "depo kutulu)" <<< "$TANI_K")
 SESSIZ=$("$TMP/prog" 2>&1 >/dev/null | grep -c "split-tani" || true)
 [ "$SESSIZ" -eq 0 ] || { echo "  anahtar KAPALIYKEN $SESSIZ tani satiri basildi"; HATA=1; }
 
+# --- 3. DILIM: hangi split dilime doner -------------------------------------
+cat > "$TMP/dilim.tpr" <<'TPREOF'
+func f(str s): int {
+    array yerel = split(s, ",");
+    int t = 0;
+    for (int i = 0; i < len(yerel); i = i + 1) { if (yerel[i] != "x") { t = t + toInt(yerel[i]); } }
+    return t;
+}
+array ust = split("1,2,3,4", ",");
+array a = split("1,2,3,4,5", ",");
+push(a, "6");
+array b = split("1,2,3,4,5,6", ",");
+print(f("1,x,3") + len(ust) + toInt(ust[0]) + toInt(a[5]), b[0]);
+TPREOF
+"$TULPAR" build "$TMP/dilim.tpr" "$TMP/dilim" >"$TMP/derle3.log" 2>&1 ||
+  { echo "  dilim sondasi derlenmedi"; cat "$TMP/derle3.log"; HATA=1; }
+DT=$(TULPAR_SPLIT_TANI=1 "$TMP/dilim" 2>&1 | tr -d '\r')
+for BEK in "split-tani: 3 parca, dilim" "split-tani: 4 parca, dilim" \
+           "split-tani: 5 parca, tek arena" "split-tani: 6 parca, tek arena" "15 1"; do
+  grep -qF "$BEK" <<< "$DT" || { echo "  dilim sondasi: '$BEK' yok"; echo "$DT"; HATA=1; }
+done
+
 # --- 2. BELLEK -------------------------------------------------------------
 cat > "$TMP/bellek.tpr" <<'TPREOF'
 int n = toInt(env("SB_N"));
@@ -132,19 +161,21 @@ case "$(uname -s)" in
     if [ -z "$CC_BIN" ] || ! "$CC_BIN" -O2 benchmarks/fair/rsswrap.c -o "$TMP/rsswrap" 2>/dev/null; then
       echo "split toplu kapisi DUSTU: rsswrap derlenemedi (C derleyicisi?)"; exit 1
     fi
-    if ! "$TULPAR" build "$TMP/bellek.tpr" "$TMP/bellek" >"$TMP/derle2.log" 2>&1; then
+    if ! TULPAR_NO_DILIM=1 "$TULPAR" build "$TMP/bellek.tpr" "$TMP/bellek" >"$TMP/derle2.log" 2>&1 ||
+       ! "$TULPAR" build "$TMP/bellek.tpr" "$TMP/bellek_d" >>"$TMP/derle2.log" 2>&1; then
       echo "split toplu kapisi DUSTU: bellek sondasi derlenmedi"; cat "$TMP/derle2.log"; exit 1
     fi
     # KB; macOS ru_maxrss BAYT.
     rss() {
       local v
-      v=$(SB_N=1000000 SB_UZUN=$1 SB_BOL=$2 TULPAR_NO_STRARR=${3:-0} "$TMP/rsswrap" "$TMP/bellek" 2>&1 >/dev/null | tr -d '\r' | sed -n 's/^RSS_KB=//p')
+      v=$(SB_N=1000000 SB_UZUN=$1 SB_BOL=$2 TULPAR_NO_STRARR=${3:-0} "$TMP/rsswrap" "$TMP/${4:-bellek}" 2>&1 >/dev/null | tr -d '\r' | sed -n 's/^RSS_KB=//p')
       [ "$(uname -s)" = "Darwin" ] && [ -n "$v" ] && v=$((v / 1024))
       echo "$v"
     }
     K0=$(rss 0 0); K1=$(rss 0 1); KN=$(rss 0 1 1)
     U0=$(rss 1 0); U1=$(rss 1 1)
-    for v in "$K0" "$K1" "$KN" "$U0" "$U1"; do
+    D0=$(rss 0 0 0 bellek_d); D1=$(rss 0 1 0 bellek_d)
+    for v in "$K0" "$K1" "$KN" "$U0" "$U1" "$D0" "$D1"; do
       [ -n "$v" ] || { echo "  RSS okunamadi"; echo "split toplu kapisi DUSTU"; exit 1; }
     done
     # Cikti dogrulamasi (kapi yanlis programi olcmesin). Sondaki ayirici
@@ -153,6 +184,11 @@ case "$(uname -s)" in
     UC=$(SB_N=1000000 SB_UZUN=1 SB_BOL=1 "$TMP/bellek" | tr -d '\r')
     [ "$KC" = "1000001 5000000" ] || { echo "  bellek sondasi ciktisi '$KC'"; HATA=1; }
     [ "$UC" = "1000001 21000000" ] || { echo "  bellek sondasi (uzun) ciktisi '$UC'"; HATA=1; }
+    DC=$(SB_N=1000000 SB_UZUN=0 SB_BOL=1 "$TMP/bellek_d" | tr -d '\r')
+    [ "$DC" = "$KC" ] || { echo "  dilimli sonda ciktisi '$DC' (beklenen '$KC')"; HATA=1; }
+    DB=$(( (D1 - D0) * 1024 / 1000000 ))
+    echo "  dilim: parca basina ${DB} B (esik 9; dilimsiz ayni program $(( (K1 - K0) * 1024 / 1000000 )) B)"
+    [ "$DB" -le 9 ] || { echo "  DILIM: PARCA BASINA ${DB} B — dizgiler kuruluyor"; HATA=1; }
     KB=$(( (K1 - K0) * 1024 / 1000000 ))
     UB=$(( (U1 - U0) * 1024 / 1000000 ))
     NB=$(( (KN - K0) * 1024 / 1000000 ))

@@ -44,9 +44,9 @@ import gdb
 
 VM_VAL_INT, VM_VAL_FLOAT, VM_VAL_BOOL, VM_VAL_VOID, VM_VAL_OBJ = range(5)
 (OBJ_STRING, OBJ_ARRAY, OBJ_OBJECT, OBJ_FUNCTION, OBJ_STRUCT, OBJ_CLOSURE,
- OBJ_PROMISE, OBJ_STRUCT_ARRAY) = range(8)
+ OBJ_PROMISE, OBJ_STRUCT_ARRAY, OBJ_DILIM) = range(9)
 OBJ_NAMES = ["string", "array", "object", "function", "struct", "closure",
-             "promise", "struct_array"]
+             "promise", "struct_array", "split_slices"]
 
 ARR_ELEM_F64 = -64  # ObjArray::elem_bits, kutusuz double depo (vm.hpp)
 ARR_ELEM_STR = -8   # ObjArray::elem_bits, kutusuz dizgi deposu: ObjString* tablosu (2026-10-06)

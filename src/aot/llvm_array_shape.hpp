@@ -101,6 +101,16 @@ extern "C" int tulpar_body_indexes_by(ASTNode_C *body, const char *array_name,
 extern "C" int tulpar_struct_var_escapes(ASTNode_C *fn, ASTNode_C *decl,
                                          const char *const *fields, int nfields);
 
+// SPLIT DILIMLERI: programda `array|var|str[] p = split(..)` bildirimlerinden
+// `p`si yalniz sayiya cevrilen / karsilastirilan / olculen parcalar olarak
+// okunanlari bulur (bkz. .cpp). `on_split` bildirimin split cagrisini,
+// `on_use` her kullanim dugumunu alir. `modules`: ice aktarilan modullerin
+// AST'leri — adi orada da gecen ust duzey degisken aday degildir.
+typedef void (*TulparNodeFn)(ASTNode_C *n, void *ctx);
+extern "C" void tulpar_dilim_uses(ASTNode_C *program, ASTNode_C *const *modules,
+                                  int n_modules, TulparNodeFn on_split,
+                                  TulparNodeFn on_use, void *ctx);
+
 // FLOAT DIZI DONGU SURUMU (2026-10-01): en icteki `for` dongusunde float
 // dizi erisimlerinin afin indeks + kesin float yazma kaniti (bkz. .cpp).
 // Plan yalniz BICIMI dogrular; sayisal kisim (B + j araligi, double depo,

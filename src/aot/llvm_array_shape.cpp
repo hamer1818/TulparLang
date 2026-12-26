@@ -27,6 +27,7 @@
 #include "../parser/parser.hpp"
 #include "llvm_array_shape.hpp"
 #include <cstring>
+#include <vector>
 
 // Govdede gorulmesine izin verilen dugumler. Buraya bir tur eklemeden once
 // sorulacak soru: bu dugum bir DIZININ count/idata alanini degistirebilir mi?
@@ -1062,14 +1063,14 @@ static void esc_walk(ASTNode_C *n, EscCtx &c, int in_lambda) {
   esc_children(n, c, in_lambda);
 }
 
-static void esc_children(ASTNode_C *n, EscCtx &c, int in_lambda) {
+template <class F> static void ast_children(ASTNode_C *n, F f) {
   ASTNode_C *singles[] = {n->left,       n->right,        n->body,
                           n->receiver,   n->callee,       n->condition,
                           n->then_branch, n->else_branch, n->init,
                           n->increment,  n->iterable,     n->return_value,
                           n->index,      n->try_block,    n->catch_block,
                           n->finally_block, n->throw_expr};
-  for (ASTNode_C *ch : singles) esc_walk(ch, c, in_lambda);
+  for (ASTNode_C *ch : singles) f(ch);
   struct { ASTNode_C **arr; int count; } lists[] = {
       {n->field_types_nodes, n->field_count},
       {n->field_defaults, n->field_count},
@@ -1080,7 +1081,11 @@ static void esc_children(ASTNode_C *n, EscCtx &c, int in_lambda) {
       {n->object_values, n->object_count}};
   for (auto &l : lists)
     if (l.arr)
-      for (int i = 0; i < l.count; i++) esc_walk(l.arr[i], c, in_lambda);
+      for (int i = 0; i < l.count; i++) f(l.arr[i]);
+}
+
+static void esc_children(ASTNode_C *n, EscCtx &c, int in_lambda) {
+  ast_children(n, [&](ASTNode_C *ch) { esc_walk(ch, c, in_lambda); });
 }
 }  // namespace
 
@@ -1092,6 +1097,143 @@ extern "C" int tulpar_struct_var_escapes(ASTNode_C *fn, ASTNode_C *decl,
   // "kapanis icinde" sayilmaz — yalniz govdesindeki ic ice lambdalar.
   esc_children(fn, c, 0);
   return c.esc ? 1 : 0;
+}
+
+// ---- SPLIT DILIMLERI (2026-12-26) -------------------------------------------
+//
+// `array p = split(s, ",")` her parca icin bir dizgi kuruyor. `p`nin HER
+// gecisi asagidakilerden biriyse o dizgileri kimse goremez ve runtime yalniz
+// ofset tutar (vm.hpp ObjDilim):
+//   len(p) / length(p)      toInt(p[e]) / toFloat(p[e]) / len(p[e])
+//   p[e] == "literal" / !=
+// Baska her gecis (ciplak ad, `p[e]`nin dizgi olarak kullanimi, yazma,
+// yeniden atama, golgeleme, kapanis icinde gecis) kaniti bozar. `e` ayni
+// kuralla gezilir. Kanitlanan sey YALNIZ hiz: kume disinda kalan bir okuma
+// (vm_get_element) dilimden dogru dizgiyi kurar.
+namespace {
+struct FvNameUse {
+  const char *name;
+  bool used;
+};
+static bool fv_visit_use(ASTNode_C *n, void *p) {
+  FvNameUse *c = (FvNameUse *)p;
+  if (n->name && strcmp(n->name, c->name) == 0) { c->used = true; return false; }
+  return true;
+}
+
+struct DilimCtx {
+  const char *name;
+  ASTNode_C *decl;
+  std::vector<ASTNode_C *> uses;
+  bool esc;
+};
+
+static bool dl_piece(ASTNode_C *n, const char *name) {
+  return esc_is_base(n, name) && n->index && n->index->type != AST_STRING_LITERAL;
+}
+
+static void dl_walk(ASTNode_C *n, DilimCtx &c, int in_lambda) {
+  if (!n || c.esc) return;
+  const char *nm = c.name;
+  auto use = [&](ASTNode_C *index) {
+    if (in_lambda) { c.esc = true; return; }
+    c.uses.push_back(n);
+    dl_walk(index, c, in_lambda);
+  };
+  if (n->type == AST_FUNCTION_CALL && n->name && !n->receiver && !n->callee &&
+      n->argument_count == 1 && n->arguments && n->arguments[0]) {
+    ASTNode_C *a = n->arguments[0];
+    const bool is_len = strcmp(n->name, "len") == 0 || strcmp(n->name, "length") == 0;
+    if (is_len && a->type == AST_IDENTIFIER && a->name && strcmp(a->name, nm) == 0)
+      return use(nullptr);
+    if ((is_len || strcmp(n->name, "toInt") == 0 || strcmp(n->name, "toFloat") == 0) &&
+        dl_piece(a, nm))
+      return use(a->index);
+  }
+  if (n->type == AST_BINARY_OP && (n->op == TOKEN_EQUAL || n->op == TOKEN_NOT_EQUAL) &&
+      n->left && n->right) {
+    ASTNode_C *lit = n->right, *p = n->left;
+    if (p->type == AST_STRING_LITERAL) { lit = n->left; p = n->right; }
+    if (lit->type == AST_STRING_LITERAL && lit->value.string_value && dl_piece(p, nm))
+      return use(p->index);
+  }
+  if (n->type == AST_LAMBDA) in_lambda++;
+  if (n != c.decl && (esc_is_base(n, nm) || (n->name && strcmp(n->name, nm) == 0))) {
+    c.esc = true;
+    return;
+  }
+  ast_children(n, [&](ASTNode_C *ch) { dl_walk(ch, c, in_lambda); });
+}
+
+static bool dl_mentions(ASTNode_C *n, const char *name) {
+  FvNameUse u{name, false};
+  walk_all(n, fv_visit_use, &u);
+  return u.used;
+}
+
+struct DilimScan {
+  ASTNode_C *const *modules;
+  int n_modules;
+  TulparNodeFn on_split, on_use;
+  void *ctx;
+  int top_checkpoint;  // -1: bakilmadi
+  bool main = true;    // ana dosya mi geziliyor
+};
+
+// Kullanici `len` / `toInt` / .. tanimladiysa cagri yerlesige gitmez ve `len(p)`
+// dilimin kendisini o fonksiyona gecirir: hicbir sey aday degil.
+static bool dl_visit_shadow(ASTNode_C *n, void *p) {
+  if (n->type != AST_FUNCTION_DECL || !n->name) return true;
+  for (const char *b : {"len", "length", "toInt", "toFloat", "split"})
+    if (strcmp(n->name, b) == 0) { *(bool *)p = true; return false; }
+  return true;
+}
+
+// `unit`: bildirimin icinde bulundugu fonksiyon / kapanis / program.
+static void dl_scan(ASTNode_C *n, ASTNode_C *unit, DilimScan &s) {
+  if (!n) return;
+  if (n->type == AST_FUNCTION_DECL || n->type == AST_LAMBDA) unit = n;
+  ast_children(n, [&](ASTNode_C *ch) { dl_scan(ch, unit, s); });
+  if (n->type != AST_VARIABLE_DECL || !n->name || !n->right ||
+      n->right->type != AST_FUNCTION_CALL || !n->right->name ||
+      strcmp(n->right->name, "split") != 0 || n->right->receiver || n->right->callee ||
+      n->right->argument_count != 2)
+    return;
+  if (n->data_type != TYPE_ARRAY && n->data_type != TYPE_ARRAY_STR &&
+      n->data_type != TYPE_UNKNOWN && n->data_type != TYPE_VOID)
+    return;
+  // Coroutine: kaynak dizgi ve dilim farkli baglamlarin arenasinda olabilir.
+  if (unit->type != AST_PROGRAM && unit->is_async) return;
+  if (unit->type == AST_PROGRAM) {
+    if (!s.main) return;
+    // Ust duzey bildirim acik bir kontrol noktasinda global'e KOPYALANIR
+    // (dilim o zaman diziye cevrilir: dogru ama bosuna is).
+    if (s.top_checkpoint < 0) s.top_checkpoint = dl_mentions(unit, "arena_save");
+    if (s.top_checkpoint) return;
+    for (int i = 0; i < s.n_modules; i++)
+      if (dl_mentions(s.modules[i], n->name)) return;
+  }
+  DilimCtx c{n->name, n, {}, false};
+  ast_children(unit, [&](ASTNode_C *ch) { dl_walk(ch, c, 0); });
+  if (c.esc) return;
+  s.on_split(n->right, s.ctx);
+  for (ASTNode_C *u : c.uses) s.on_use(u, s.ctx);
+}
+}  // namespace
+
+extern "C" void tulpar_dilim_uses(ASTNode_C *program, ASTNode_C *const *modules,
+                                  int n_modules, TulparNodeFn on_split,
+                                  TulparNodeFn on_use, void *ctx) {
+  bool shadow = false;
+  walk_all(program, dl_visit_shadow, &shadow);
+  for (int i = 0; i < n_modules && !shadow; i++) walk_all(modules[i], dl_visit_shadow, &shadow);
+  if (shadow) return;
+  DilimScan s{modules, n_modules, on_split, on_use, ctx, -1, true};
+  dl_scan(program, program, s);
+  // Modullerin yalniz FONKSIYON yerelleri: ust duzeyleri baska dosyalardan da
+  // gorulebilir.
+  s.main = false;
+  for (int i = 0; i < n_modules; i++) dl_scan(modules[i], modules[i], s);
 }
 
 // ===========================================================================
@@ -1151,16 +1293,6 @@ static int fv_assign_count(ASTNode_C *cond, ASTNode_C *body, ASTNode_C *incr,
   walk_all(body, fv_visit_assign, &c);
   walk_all(incr, fv_visit_assign, &c);
   return c.count;
-}
-
-struct FvNameUse {
-  const char *name;
-  bool used;
-};
-static bool fv_visit_use(ASTNode_C *n, void *p) {
-  FvNameUse *c = (FvNameUse *)p;
-  if (n->name && strcmp(n->name, c->name) == 0) { c->used = true; return false; }
-  return true;
 }
 
 struct FvCtx {

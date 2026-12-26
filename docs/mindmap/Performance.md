@@ -2527,3 +2527,44 @@ aynı iş `P[]`'e göre ~30 kat yavaştır (384 ↔ 12,6 ms). Eleman orada refer
 
 **Kapılar:** `tests/struct_dizi_hiz_yolu.test.tpr` (anlam),
 `tests/struct_dizi_kutusuz.sh` (IR'da kutulama yok + pozitif kontrol).
+
+## `split` dilimleri — `parse` 160 → 96 ms, 183 → 58 MB (2026-12-26)
+
+(Xeon 2,3 GHz 4 çekirdek, LLVM 18, 5M parça, en iyi 12.)
+
+| Aşama | önce | sonra | C |
+|---|--:|--:|--:|
+| `split` | 65–70 | 23 | } 55 |
+| `toInt(p[i])` toplamı | 41 | 21 | |
+| **program toplamı** | **160 ms / 183 MB** | **96 ms / 58 MB** | 96 ms / 29 MB |
+
+Kalan maliyet dizgi kurmanın kendisiydi: 160 MB yaz, sonra aynı 160 MB'ı oku.
+Program parçaları yalnız sayıya çeviriyorsa o dizgileri kimse görmüyor.
+
+- **Kanıt derleme zamanında** (`tulpar_dilim_uses`, `llvm_array_shape.cpp`): `p`
+  adının her geçişi `len(p)`, `toInt/toFloat/len(p[e])` ya da `p[e] ==/!= "sabit"`
+  ise split dilim kurar (`ObjDilim`, `vm.hpp`): parça başına 4 baytlık ofset, tek
+  ayırma. Yeniden atama, gölgeleme, kapanış, `async` fonksiyon, modülde aynı ad,
+  kullanıcı tanımlı `len`/`toInt` → eski yol.
+- "Dilim temsili" 2026-10-02'de **elenmişti**: `p[i]` her okumada dizgi ayırmak
+  zorundaydı. Statik kanıtla o okuma hiç kalmıyor; elenen sürüm genel temsildi.
+- **Yanlış kanıtın bedeli yavaşlık, bozulma değil:** dilim ayrı bir nesne türü
+  (`OBJ_DILIM`), `ObjArray`'in yeni bir depo işareti değil. Satır içi okuma onu
+  "dizi değil" görüp `vm_get_element`'e düşer, orada doğru dizgi kurulur.
+- **Ayırıcı sayma** 31 kelimelik demetle (17 → 7 ms), ofset yazma kelime başına ilk
+  ikisi koşulsuz; `toInt` 1–8 hane dallanmasız.
+- **Tuzak:** üst düzey `array p = split(..)` ilk sürümde *yavaşladı* (split 236 ms):
+  global bariyeri dilimi "geçici" sayıp hemen gerçek diziye çeviriyordu. Dizgi gibi
+  yerleşmiş sayılıyor (`arena_str_settled`).
+
+**Gerileme taraması** (v3.50.6 ↔ bu sürüm, en iyi 19): 11 çekirdek ±gürültü. `callfn`
+91 → 157 ms **yerleşim şansı**: `main` ve `aot_call_dynamic_1` komut komut aynı,
+yalnız adresler kaydı. Linkte öne 16–850 baytlık dolgu koyunca 8 yerleşimde yeni
+runtime 91–108 ms, eskisi 93–100 ms. Bu çekirdekte tek bir ikilinin sayısı ±%70
+oynayabilir; karar vermeden önce dolguyla birkaç yerleşim ölç.
+
+**Açık kalan:** `for (x in split(..)) toInt(x)` ve `str x = p[i]` hâlâ dizgi kurar;
+`sb_tostring` kopyası (8 ms).
+
+**Kapılar:** `tests/split_dilim.test.tpr` (dilim ↔ dizi aynı sonuç),
+`tests/split_toplu.sh` (hangi split dilime dönüyor + parça başına bellek).
