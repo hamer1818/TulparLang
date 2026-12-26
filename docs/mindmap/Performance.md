@@ -2568,3 +2568,49 @@ oynayabilir; karar vermeden önce dolguyla birkaç yerleşim ölç.
 
 **Kapılar:** `tests/split_dilim.test.tpr` (dilim ↔ dizi aynı sonuç),
 `tests/split_toplu.sh` (hangi split dilime dönüyor + parça başına bellek).
+
+## Sabit şekilli gövde `t_<ad>.s` — `qsort` 101 → 83 ms (2026-12-26)
+
+(Xeon 2,3 GHz 4 çekirdek, LLVM 18, en iyi 15. "Yalnız sıralama": üretme ve kontrol hariç.)
+
+| `int[]` (32-bit depo) | önce | sonra | |
+|---|--:|--:|---|
+| **`fair/qsort`, program** | **101,6** | **82,9** | C (gcc -O2) 80,9 |
+| yalnız sıralama | 90,5 | 72,1 | C sınır denetimli 69,4 (clang), denetimsiz 66,8 |
+| ekleme sıralaması, 20k | 147 | 39 | |
+| kabarcık, 8k | 62 | 20 | |
+| Lomuto (`bol` + `takas` ayrı fonksiyon), 200k | 31 | 11,6 | |
+| yığın, 200k | 55 | 21 | |
+| birleştirme (iki dizi), 200k | 25,5 | 18 | |
+| ikili arama, 1M sorgu | 65 | 21 | |
+
+**Teşhis C varyantlarıyla yapıldı** (aynı algoritma, clang -O2): düz 66,8 → sınır
+denetimi 69,4 → + her erişimde 32/64 genişlik dalı 79. Yani sınır denetimi neredeyse
+bedava, pahalı olan **her erişimde dizinin biçimini yeniden sormak**.
+
+- **Çözüm:** `.n`'nin başında (sayı parametresi yoksa `.f`'nin) bir kez sınanır: dizi mi,
+  kutusuz mu, 32-bit mi. Tutarsa `t_<ad>.s(nesne, idata, count, …)`. Özyineleme ve
+  yardımcı fonksiyon çağrıları doğrudan `.s` → `.s`; sınav tekrarlanmaz.
+- **Kanıt** (`num_pin_plan`, `llvm_num_types.cpp`): izinli düğüm listesi. Dizi yalnız
+  `a[e]`, `len(a)` ve uygun kullanıcı fonksiyonuna argüman; her yazma bu dizilerden
+  birine ve değeri 32 bite sığıyor (aynı dizilerden okunan, küçük sabit, `x % C`, bütün
+  yazmaları böyle olan yerel). Çağrılanlar iyimser sabit noktayla: uygunsuz birini çağıran düşer.
+- **Hata kolu geri dönmüyor.** İlk sürümde sınır dışı kolu gövdeye bağlanıyordu (yumuşak
+  kipte 0 döner): sıralama 78 ms. `noreturn` olunca LLVM aynı sınavı iki kez yapmıyor,
+  eleman i32 kalıyor: 72 ms. Yumuşak kipte (`TULPAR_SOFT_RUNTIME`) `.s`'ye hiç girilmiyor.
+- **Kutulu geçiciler satır içi olmamalı:** yerelin adresi kaçınca LLVM son özyinelemeyi
+  döngüye çeviremiyor. Hata yolu modül-yerel soğuk fonksiyonda (`tulpar.pin_get/_set`).
+- **Kalan genel gövde yalnız 64-bit depoyu önbelleğe alıyor** (`pin_general_width`).
+  Yapılmayınca 64-bit toplama 10,6 → 16,0 ms geriledi; yapılınca 64-bit ekleme 131 → 84,
+  kabarcık 56 → 30 ms (Lomuto ve yığın ~%4 yavaş).
+
+**Tuzak — kapsam `array_fill`:** `push` ya da `[5, 3]` ile kurulan `int[]` **kutulu** (eleman
+başına 16 bayt); hiçbir kutusuz hızlı yola girmiyor, `.s` dahil. İlk rastgele sınama bu
+yüzden 230 programda "fark yok" dedi ve hiçbir şey ölçmüyordu: sabotaj da yeşildi.
+Diziler `array_fill` ile kurulunca iki sabotaj da yakalandı.
+
+**Açık kalan:** `push`/sabit listeyle kurulan int dizisini kutusuz başlatmak (en geniş
+kazanç burada); 32 bite sığdığı kanıtlanamayan yazma (`a[i] = v`, `v` parametre).
+
+**Kapılar:** `tests/sabit_sekil.test.tpr` (anlam), `tests/sabit_sekil.sh` (hangi gövdede
+`.s` var/yok, kapatma anahtarı, yumuşak kip, iki sabotaj).

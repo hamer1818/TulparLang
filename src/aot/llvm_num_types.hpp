@@ -5,6 +5,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 // Statik SAYI tipi cozumlemesi (LLVM'e bagimsiz, yalniz AST).
 //
@@ -42,6 +43,10 @@ struct NumEnv {
   virtual bool known(const char *name) const = 0;
   // Kullanici fonksiyonu: varsa true ve *out dolar. Yerlesikler false.
   virtual bool user_call(const char *name, NumType *out) const = 0;
+  // Bu `int[]`in elemanlari KESIN int mi (sabit sekilli govde: giriste
+  // kutusuz int depoda oldugu sinandi)? Varsayilan hayir: icinde float
+  // olabilir, eleman DYN.
+  virtual bool int_elems(const char *) const { return false; }
 };
 
 // Bir fonksiyon / lambda / program govdesinin sonucu.
@@ -85,6 +90,32 @@ NumType num_return_type(ASTNode_C *fn, const FnNumInfo &info,
 // (ya da tipi belirsiz) bir sey yaziliyor mu?
 bool num_global_stores_numeric(ASTNode_C *program, const char *name,
                                const NumEnv &outer);
+
+// SABIT SEKIL (`t_<ad>.s`, 2026-12-26) — bicim kaniti. Soru: `int[]`
+// parametreleri girişte kutusuz 32-BIT depoda olan bu govde, o dizilerin
+// seklini (idata, count, eleman genisligi) degistirebilir mi? `ok` = HAYIR:
+//   * dizi parametresi yalniz `a[e]` (e kesin int), `len(a)` ve kullanici
+//     fonksiyonuna ARGUMAN olarak geciyor (cagrilar `calls`ta; karsi tarafin da
+//     kanitli olmasini cagiran sabit noktayla dogrular);
+//   * her eleman yazmasi bu dizilerden birine ve degeri i32'ye SIGIYOR (ayni
+//     dizilerden okunan deger, kucuk sabit, `x % C`, ya da butun yazmalari
+//     boyle olan yerel) — yani genisletme de kutulama da olamaz;
+//   * saf olmayan yerlesik, kapanis, try/throw, for-in, push... yok (izinli
+//     dugum listesi; tanimadigi her sey ret).
+struct NumPinPlan {
+  bool ok = false;
+  const char *why = nullptr;       // ret nedeni (TULPAR_DBG_TE)
+  std::vector<int> arrays;         // `int[]` parametre siralari
+  std::vector<ASTNode_C *> calls;  // kullanici fonksiyonu cagrilari
+  bool loops = false;
+  bool others = false;             // baska bir diziden de okuyor
+};
+// `callee`: ad -> kullanici fonksiyonu (bilinmiyor / cift tanim: nullptr).
+// `pure`: dizi seklini degistiremeyen yerlesik mi?
+void num_pin_plan(ASTNode_C *fn, const FnNumInfo &info, const NumEnv &outer,
+                  ASTNode_C *(*callee)(const char *name, void *ctx),
+                  int (*pure)(const char *name, void *ctx), void *ctx,
+                  NumPinPlan *out);
 
 // `name` bir dongunun (kosulu, artimi ve govdesi) icinde geciyor mu — ya da
 // dongulu bir govdede bir yerele aktariliyor mu (`int i = lo;`)?

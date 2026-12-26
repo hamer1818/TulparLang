@@ -139,6 +139,17 @@ static void rt_error_exit_hook(void) {
   if (g_rt_error_seen) _exit(70);   // 70 = EX_SOFTWARE
 }
 
+// TULPAR_SOFT_RUNTIME acik mi. Uretilen kod da OKUR (`t_<ad>.s` girisi,
+// llvm_backend.cpp emit_pin_dispatch): o govde "sinir disi hata geri donmez"
+// varsayimiyla derleniyor, yumusak kipte oraya girilmez. main'den once dolar.
+extern "C" {
+extern int aot_yumusak_kip;
+int aot_yumusak_kip = [] {
+  const char *e = std::getenv("TULPAR_SOFT_RUNTIME");
+  return e && *e && std::strcmp(e, "0") != 0 ? 1 : 0;
+}();
+}
+
 extern "C" void aot_runtime_error(const char *msg) {
   // Cikis kodu SECIME BAGLI (TULPAR_STRICT_RUNTIME=1). Varsayilan hala 0.
   //
@@ -167,12 +178,7 @@ extern "C" void aot_runtime_error(const char *msg) {
   //
   // `TULPAR_STRICT_RUNTIME` hala taniniyor (build.sh harness'i onu set
   // ediyordu) ama artik etkisiz — varsayilan zaten strict.
-  static int strict = -1;
-  if (strict < 0) {
-    const char *e = std::getenv("TULPAR_SOFT_RUNTIME");
-    strict = (e && *e && std::strcmp(e, "0") != 0) ? 0 : 1;
-  }
-  if (strict) {
+  if (!aot_yumusak_kip) {
     // P26b BIRLESTIRME: strict modda calisma zamani hatasi bir ISTISNADIR.
     // `aot_throw` zaten dogru sozlesmeyi tasiyor — yakalanirsa `try/catch`e
     // longjmp eder, yakalanmazsa stderr + exit(1) (fail-fast). Yani iki hata

@@ -7521,6 +7521,33 @@ static bool iv_fast_ewr(const ASTNode_C *n) {
 // Orada dongu surumleri (hizli + genel kopya) kod buyutmekten baska ise
 // yaramiyor; govde surumsuz uretilir (bkz. emit_typed_entry_body).
 static bool g_te_cold = false;
+// SABIT SEKILLI GOVDE (`t_<ad>.s`, 2026-12-26) uretiliyor: `int[]`
+// parametreleri kutusuz 32-bit depoda (giriste sinandi) ve govde boyunca oyle
+// kaliyor (kanit: num_pin_plan). idata ve count SSA degeri — bellekten bir daha
+// okunmaz. Bkz. emit_pin_dispatch.
+struct PinArr {
+  const char *name;
+  LLVMValueRef obj, idata, count;
+};
+// (Hizli yol ipuclari burada basilmaz: genel govde ayni satiri zaten soyluyor.)
+static std::vector<PinArr> *g_pin = nullptr;
+static const PinArr *pin_lookup(const char *name) {
+  if (g_pin && name)
+    for (const PinArr &p : *g_pin)
+      if (strcmp(p.name, name) == 0) return &p;
+  return nullptr;
+}
+// `a[e]` sabit sekilli diziye mi (ve dongu kanitli degil — kanitli erisim
+// zaten sinavsiz ve vektorlesiyor)?
+static const PinArr *pin_access(LLVMBackend *backend, ASTNode_C *acc) {
+  if (!g_pin || !acc || !acc->index) return nullptr;
+  const PinArr *p = pin_lookup(array_base_name(acc));
+  if (!p || shape_access_proven(shape_lookup(backend, p->name), acc->index)) return nullptr;
+  return p;
+}
+static LLVMValueRef emit_pin_load(LLVMBackend *backend, const PinArr *p, ASTNode_C *acc);
+static LLVMValueRef emit_pin_store(LLVMBackend *backend, const PinArr *p, ASTNode_C *asg);
+
 // Soguk kopyada ic ice surumleme yok.
 static bool iv_cold() { return (g_iv && !g_iv->fast) || g_te_cold; }
 
@@ -9107,6 +9134,11 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
         result.type = g_fv->is_int ? INFERRED_INT : INFERRED_FLOAT;
         return result;
       }
+    }
+    if (const PinArr *pa = pin_access(backend, node)) {
+      result.value = emit_pin_load(backend, pa, node);
+      result.type = INFERRED_INT;
+      return result;
     }
     // Int yerel golge surumunun hizli kopyasi: plan bu okumanin KESIN INT
     // oldugunu kanitladi (dizi dongu basinda kutusuz int depoda ve dongude
@@ -11144,6 +11176,101 @@ static LLVMValueRef iv_int_of(LLVMBackend *backend, TypedValue tv) {
   return typed_to_int_payload(backend, tv);
 }
 
+// ---- Sabit sekilli erisim (`t_<ad>.s`) -------------------------------------
+// Tek sinav: 0 <= i < count (isaretsiz karsilastirma). Tutmazsa genel yol
+// (vm_get_element / vm_set_element) sinir disi istisnasini firlatir ve GERI
+// DONMEZ: hata kolu govdeye baglanmadigi icin LLVM ayni sinavi iki kez yapmaz,
+// eleman i32 kalir (olculdu, qsort: kol geri donerken siralama 78 ms, C'nin
+// sinir denetimlisi 69). Yumusak kipte (TULPAR_SOFT_RUNTIME) genel yol geri
+// donuyor — o kipte `.s`ye hic girilmiyor (emit_pin_dispatch).
+//
+// Genel yol modul-yerel SOGUK bir fonksiyonda, satir ici degil: kutulu
+// geciciler `.s`nin cercevesinde dursaydi (olculdu: 0x128 bayt) LLVM son
+// ozyinelemeyi donguye ceviremiyordu (yerelin adresi kaciyor).
+// void @tulpar.pin_get(obj, i) / void @tulpar.pin_set(obj, i).
+static LLVMValueRef get_pin_oob_fn(LLVMBackend *backend, bool set) {
+  const char *nm = set ? "tulpar.pin_set" : "tulpar.pin_get";
+  if (LLVMValueRef f = LLVMGetNamedFunction(backend->module, nm)) return f;
+  LLVMBasicBlockRef save_bb = LLVMGetInsertBlock(backend->builder);
+  LLVMValueRef save_fn = backend->current_function;
+  LLVMTypeRef ps[] = {backend->ptr_type, backend->int_type};
+  LLVMValueRef f = LLVMAddFunction(backend->module, nm,
+                                   LLVMFunctionType(backend->void_type, ps, 2, 0));
+  LLVMSetLinkage(f, LLVMInternalLinkage);
+  for (const char *a : {"noinline", "cold", "noreturn"})
+    LLVMAddAttributeAtIndex(f, LLVMAttributeFunctionIndex,
+                            LLVMCreateEnumAttribute(
+                                backend->context,
+                                LLVMGetEnumAttributeKindForName(a, strlen(a)), 0));
+  // Win64 longjmp cerceve acilimi ve geri izleme icin obur govdelerle ayni.
+  LLVMAddAttributeAtIndex(
+      f, LLVMAttributeFunctionIndex,
+      LLVMCreateEnumAttribute(backend->context,
+                              LLVMGetEnumAttributeKindForName("uwtable", 7), 2));
+  backend->current_function = f;
+  LLVMPositionBuilderAtEnd(backend->builder, append_bb(backend, f, "entry"));
+  auto kutu = [&](LLVMValueRef v, const char *n) {
+    LLVMValueRef t = llvm_build_alloca_at_entry(backend, backend->vm_value_type, n);
+    LLVMBuildStore(backend->builder, v, t);
+    return t;
+  };
+  LLVMValueRef o = kutu(llvm_build_vm_val_obj(backend, LLVMGetParam(f, 0)), "o");
+  LLVMValueRef i = kutu(llvm_vm_val_int_val(backend, LLVMGetParam(f, 1)), "i");
+  if (set) {
+    LLVMValueRef args[] = {LLVMConstNull(backend->ptr_type), o, i,
+                           kutu(llvm_vm_val_int(backend, 0), "v")};
+    LLVMBuildCall2(backend->builder, LLVMGlobalGetValueType(backend->func_vm_set_element),
+                   backend->func_vm_set_element, args, 4, "");
+  } else {
+    LLVMValueRef args[] = {o, i};
+    llvm_call_vmvalue_func(backend, backend->func_vm_get_element, args, 2, "r");
+  }
+  LLVMBuildUnreachable(backend->builder);
+  backend->current_function = save_fn;
+  if (save_bb) LLVMPositionBuilderAtEnd(backend->builder, save_bb);
+  return f;
+}
+
+// Eleman adresi; insert noktasi "sinir icinde" blogunda kalir.
+static LLVMValueRef pin_elem_ptr(LLVMBackend *backend, const PinArr *p, LLVMValueRef ix,
+                                 bool set) {
+  LLVMBasicBlockRef b_ok = append_bb(backend, backend->current_function, "pin.ok");
+  LLVMBasicBlockRef b_oob = append_bb(backend, backend->current_function, "pin.oob");
+  // POZITIF KONTROL (tests/sabit_sekil.sh): TULPAR_SABIT_SEKIL_SINAMA=sinir
+  // sinavi bir fazlaya gevsetir (i <= count) — sinir testi KIRMIZIYA donmeli.
+  const char *sab = getenv("TULPAR_SABIT_SEKIL_SINAMA");
+  LLVMValueRef in =
+      LLVMBuildICmp(backend->builder, sab && strcmp(sab, "sinir") == 0 ? LLVMIntULE : LLVMIntULT,
+                    ix, p->count, "pin.in");
+  set_branch_weights(backend, LLVMBuildCondBr(backend->builder, in, b_ok, b_oob), 2000, 1);
+  LLVMPositionBuilderAtEnd(backend->builder, b_oob);
+  LLVMValueRef args[] = {p->obj, ix};
+  LLVMValueRef f = get_pin_oob_fn(backend, set);
+  LLVMBuildCall2(backend->builder, LLVMGlobalGetValueType(f), f, args, 2, "");
+  LLVMBuildUnreachable(backend->builder);
+  LLVMPositionBuilderAtEnd(backend->builder, b_ok);
+  return LLVMBuildGEP2(backend->builder, backend->int32_type, p->idata, &ix, 1, "pin.p");
+}
+
+static LLVMValueRef emit_pin_load(LLVMBackend *backend, const PinArr *p, ASTNode_C *acc) {
+  LLVMValueRef ix = iv_int_of(backend, codegen_typed_expr(backend, acc->index));
+  LLVMValueRef raw = LLVMBuildLoad2(backend->builder, backend->int32_type,
+                                    pin_elem_ptr(backend, p, ix, false), "pin.v");
+  llvm_tbaa_tag(backend, raw, 1);
+  return LLVMBuildSExt(backend->builder, raw, backend->int_type, "pin.sx");
+}
+
+// `a[e] = v`: v'nin i32'ye sigdigi KANITLI (num_pin_plan), kirpma kayipsiz.
+static LLVMValueRef emit_pin_store(LLVMBackend *backend, const PinArr *p, ASTNode_C *asg) {
+  LLVMValueRef v = iv_int_of(backend, codegen_typed_expr(backend, asg->right));
+  LLVMValueRef ix = iv_int_of(backend, codegen_typed_expr(backend, asg->left->index));
+  LLVMValueRef ep = pin_elem_ptr(backend, p, ix, true);
+  LLVMValueRef st = LLVMBuildStore(
+      backend->builder, LLVMBuildTrunc(backend->builder, v, backend->int32_type, "pin.tr"), ep);
+  llvm_tbaa_tag(backend, st, 1);
+  return v;
+}
+
 // true: dongu uretildi. false: hicbir kod uretilmedi, cagiran devam eder.
 static bool iv_try_version(LLVMBackend *backend, ASTNode_C *node) {
   if (!iv_enabled() || g_iv || g_fv || g_te_cold) return false;
@@ -11157,6 +11284,16 @@ static bool iv_try_version(LLVMBackend *backend, ASTNode_C *node) {
       fprintf(stderr, "[iver-yok] satir %d: %s\n", node->line, plan->why);
     delete plan;
     return false;
+  }
+  // Sabit sekilli govde: okumalar zaten kesin INT. Baska dizi ve kutulu aday
+  // yoksa surum yalniz kod buyutur.
+  if (g_pin && plan->n_cand == 0) {
+    bool hepsi = true;
+    for (int k = 0; k < plan->n_arr; k++) hepsi = hepsi && pin_lookup(plan->arr[k]);
+    if (hepsi) {
+      delete plan;
+      return false;
+    }
   }
   // Codegen uygunlugu — KOD URETMEDEN ONCE (Tuzaklar 6q).
   LocalVar *cv[TULPAR_IV_MAX_NAMES];
@@ -13522,6 +13659,9 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       // o zaman eski cagriya dusuyoruz, yani anlam birebir korunuyor.
       // Dal dongu-degismezi oldugu icin LLVM onu disari tasiyor.
       ASTNode_C *larg = node->arguments[0];
+      if (larg && larg->type == AST_IDENTIFIER)
+        if (const PinArr *pa = pin_lookup(larg->name))
+          return llvm_vm_val_int_val(backend, pa->count);
       LLVMBackend::ArrShapeEntry *lshp =
           (larg && larg->type == AST_IDENTIFIER)
               ? shape_lookup(backend, larg->name)
@@ -17524,6 +17664,8 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
         llvm_tbaa_tag(backend, st, 1);
         return llvm_build_vm_val_float(backend, d);
       }
+      if (const PinArr *pa = pin_access(backend, node->left))
+        return llvm_vm_val_int_val(backend, emit_pin_store(backend, pa, node));
     }
     LLVMValueRef val = nullptr;
     // Int yerel golge surumunun hizli kopyasi: sag taraf kesin INT (plan) —
@@ -18063,7 +18205,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     const char *w_saved_ivar[4] = {nullptr, nullptr, nullptr, nullptr};
     // Performans ipucu (K167): bicim kanitlanamadiysa ve govde bir diziyi
     // kosul degiskeniyle indeksliyorsa nedenini soyle.
-    if (perf_hints_enabled() && backend->shape_count > 0 && backend->loop_depth == 0 &&
+    if (perf_hints_enabled() && !g_pin && backend->shape_count > 0 && backend->loop_depth == 0 &&
         node->condition && node->condition->type == AST_BINARY_OP &&
         node->condition->left && node->condition->left->type == AST_IDENTIFIER &&
         node->condition->left->name) {
@@ -18308,7 +18450,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
           backend->shape_cache[i].proven_ivar = ivar;
           ver_count++;
           if (getenv("TULPAR_DBG_VER")) fprintf(stderr, "[ver] %s[%s]\n", backend->shape_cache[i].name, ivar);
-        } else if (perf_hints_enabled() && node->init->name &&
+        } else if (perf_hints_enabled() && !g_pin && node->init->name &&
                    tulpar_body_indexes_by(node->body, backend->shape_cache[i].name,
                                           node->init->name)) {
           const char *detail = nullptr;
@@ -20572,13 +20714,257 @@ static LLVMValueRef typed_entry_param(LLVMBackend *backend, LLVMValueRef fn, int
   return llvm_convert_ret_pair_to_vmvalue(backend, p);
 }
 
+// ---- SABIT SEKILLI GOVDE `t_<ad>.s` (2026-12-26) ----------------------------
+//
+// `.n` govdesinde `a[i]` hala her erisimde dizinin 32 mi 64 bit mi oldugunu
+// soruyor, idata/count'u yuvadan yeniden okuyor ve her erisimin yaninda uc
+// depolu genel yolu tasiyor. qsort'ta (benchmarks/fair, 1M, Xeon 2,3 GHz)
+// yalniz siralama 90 ms; ayni algoritma C'de sinir denetimiyle 69 ms, genislik
+// dali da eklenince 79 ms (clang -O2).
+//
+// Cozum: dizinin sekli bir kez, giriste sinanir (`.n`nin basi) ve tutarsa
+// `.s`ye gecilir. `.s`nin imzasi her `int[]` icin (nesne, idata, count),
+// gerisi `.n` gibi. Govdenin sekli degistiremeyecegi kanitli (num_pin_plan) —
+// kendi cagrilarinin da: `.s` icinden cagrilan diziyi alan fonksiyonun da
+// `.s`si olmali ve cagri dogrudan ona gider (ozyinelemede sinav yok).
+// 64-bit / kutulu / float depo: `.n` aynen.
+// TULPAR_NO_SABIT_SEKIL=1 kapatir.
+//
+// Sayi parametresi olmayan govdenin (`func ekle(int[] a)`) `.n`si yok; orada
+// sinav `.f`nin basinda (codegen_func_def) ve ayni `.s`ye gider.
+struct PinInfo {
+  NumPinPlan plan;
+  std::vector<char> kinds;  // parametre turleri (`.n` ile ayni kodlama)
+  int state = 0;  // 0 taraniyor, 1 kanitli, -1 degil
+};
+static std::unordered_map<ASTNode_C *, PinInfo> &pin_infos() {
+  static std::unordered_map<ASTNode_C *, PinInfo> m;
+  return m;
+}
+static ASTNode_C *pin_callee(const char *name, void *ctx) {
+  auto &f = num_state(static_cast<LLVMBackend *>(ctx))->fns;
+  auto it = f.find(name);
+  return it == f.end() ? nullptr : it->second;
+}
+// Kendi basina uygun mu (cagirdiklari haric)?
+static bool pin_self_ok(LLVMBackend *backend, ASTNode_C *node, PinInfo *pi) {
+  NumPinPlan *pl = &pi->plan;
+  if (!node->body || !node->name || node->is_async || pin_callee(node->name, backend) != node)
+    return false;
+  CaptureData *cd = (CaptureData *)backend->capture_data;
+  if (cd && cd->slots.find(node) != cd->slots.end() && !cd->slots[node].empty()) return false;
+  num_pin_plan(node, num_info(backend, node, true), NumOuterEnv(backend), pin_callee,
+               shape_pure_call, backend, pl);
+  if (!pl->ok) return false;
+  if (pl->arrays.empty()) return true;  // `.s` uretilmez, yalniz cagrilabilir
+  if (const std::vector<char> *k = typed_entry_of(backend, node->name, nullptr)) {
+    pi->kinds = *k;
+    return num_state(backend)->planned.count(node) != 0;
+  }
+  if (backend->di_builder || strchr(node->name, '$') ||
+      !boxed_value_abi_eligible(backend, node) || native_abi_eligible(backend, node))
+    return false;
+  // `.n` elenmisse (buyuk govde) sayi parametresi kutulu kalir: kanit tutmaz.
+  for (int i = 0; i < node->param_count; i++)
+    if (node->parameters[i]->data_type == TYPE_INT || node->parameters[i]->data_type == TYPE_FLOAT)
+      return false;
+  int nodes = 0;
+  tulpar_ast_walk(node->body, [](ASTNode_C *, void *p) { ++*(int *)p; return 1; }, &nodes);
+  if (nodes > TE_MAX_NODES_DONGU || !pl->loops) return false;
+  pi->kinds.assign(node->param_count, 0);
+  num_state(backend)->planned.insert(node);  // cozumleme DONSUN (`.n` ile ayni neden)
+  return true;
+}
+static bool pin_ok(LLVMBackend *backend, ASTNode_C *node) {
+  static int acik = -1;
+  if (acik < 0) {
+    const char *v = getenv("TULPAR_NO_SABIT_SEKIL");
+    acik = (v && *v && *v != '0') ? 0 : 1;
+  }
+  if (!acik || !typed_entry_enabled() || !num_slots_enabled(backend)) return false;
+  auto &m = pin_infos();
+  auto it = m.find(node);
+  if (it != m.end() && it->second.state) return it->second.state > 0;
+  // Ulasilan fonksiyonlari tara, sonra iyimser sabit nokta: uygunsuz birini
+  // cagiran duser.
+  std::vector<ASTNode_C *> todo{node}, set;
+  while (!todo.empty()) {
+    ASTNode_C *f = todo.back();
+    todo.pop_back();
+    if (m.count(f)) continue;
+    PinInfo &pi = m[f];
+    set.push_back(f);
+    if (!pin_self_ok(backend, f, &pi)) {
+      pi.state = -1;
+      if (getenv("TULPAR_DBG_TE") && pi.plan.why)
+        fprintf(stderr, "[ss-yok] %s: %s\n", f->name, pi.plan.why);
+      continue;
+    }
+    for (ASTNode_C *c : pi.plan.calls) todo.push_back(pin_callee(c->name, backend));
+  }
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (ASTNode_C *f : set) {
+      PinInfo &pi = m[f];
+      if (pi.state < 0) continue;
+      for (ASTNode_C *c : pi.plan.calls)
+        if (m[pin_callee(c->name, backend)].state < 0) {
+          pi.state = -1;
+          changed = true;
+          break;
+        }
+    }
+  }
+  for (ASTNode_C *f : set)
+    if (m[f].state == 0) m[f].state = 1;
+  return m[node].state > 0;
+}
+
+// `.s` fonksiyonu (ilk soruda bildirilir); uygun degilse nullptr.
+static LLVMValueRef pin_fn_of(LLVMBackend *backend, ASTNode_C *node) {
+  if (!node || !pin_ok(backend, node) || pin_infos()[node].plan.arrays.empty()) return nullptr;
+  char nm[300];
+  snprintf(nm, sizeof(nm), "t_%s.s", node->name);
+  if (LLVMValueRef f = LLVMGetNamedFunction(backend->module, nm)) return f;
+  const std::vector<char> *kinds = &pin_infos()[node].kinds;
+  std::vector<LLVMTypeRef> at;
+  for (int i = 0; i < node->param_count; i++) {
+    if (node->parameters[i]->data_type == TYPE_ARRAY_INT) {
+      at.push_back(backend->ptr_type);
+      at.push_back(backend->ptr_type);
+      at.push_back(backend->int_type);
+    } else {
+      at.push_back((*kinds)[i] == 2   ? backend->float_type
+                   : (*kinds)[i] == 1 ? backend->int_type
+                                      : backend->vm_value_type);
+    }
+  }
+  LLVMTypeRef ft = llvm_make_vmvalue_func_type(backend, at.data(), (unsigned)at.size(), 0);
+  LLVMValueRef f = LLVMAddFunction(backend->module, nm, ft);
+  LLVMSetLinkage(f, LLVMInternalLinkage);
+  LLVMAddAttributeAtIndex(
+      f, LLVMAttributeFunctionIndex,
+      LLVMCreateEnumAttribute(backend->context,
+                              LLVMGetEnumAttributeKindForName("nounwind", 8), 0));
+  return f;
+}
+
+// `.n`nin basi: butun `int[]` parametreler kutusuz 32-bit depodaysa `.s`.
+// `nat`: `.n`nin parametre degerleri (VMValue / i64 / double).
+static void emit_pin_dispatch(LLVMBackend *backend, ASTNode_C *node, LLVMValueRef nf,
+                              LLVMValueRef sf, const std::vector<LLVMValueRef> &nat) {
+  LLVMBasicBlockRef b_gen = append_bb(backend, nf, "ss.gen");
+  std::vector<LLVMValueRef> a;
+  auto adim = [&](LLVMValueRef c, const char *nm) {
+    LLVMBasicBlockRef b = append_bb(backend, nf, nm);
+    set_branch_weights(backend, LLVMBuildCondBr(backend->builder, c, b, b_gen), 2000, 1);
+    LLVMPositionBuilderAtEnd(backend->builder, b);
+  };
+  LLVMTypeRef i32t = backend->int32_type;
+  // Yumusak kipte sinir disi hata geri doner: genel govde.
+  LLVMValueRef yk = LLVMGetNamedGlobal(backend->module, "aot_yumusak_kip");
+  if (!yk) yk = LLVMAddGlobal(backend->module, i32t, "aot_yumusak_kip");
+  adim(LLVMBuildICmp(backend->builder, LLVMIntEQ,
+                     LLVMBuildLoad2(backend->builder, i32t, yk, "ss.yk"),
+                     LLVMConstInt(i32t, 0, 0), "ss.kati"),
+       "ss.kip");
+  auto alan = [&](LLVMValueRef o, unsigned k, LLVMTypeRef t, const char *nm) {
+    LLVMValueRef v = LLVMBuildLoad2(
+        backend->builder, t,
+        LLVMBuildStructGEP2(backend->builder, backend->obj_array_type, o, k, "ss.fp"), nm);
+    llvm_tbaa_tag(backend, v, 0);
+    return v;
+  };
+  for (int i = 0; i < node->param_count; i++) {
+    if (node->parameters[i]->data_type != TYPE_ARRAY_INT) {
+      a.push_back(nat[i]);
+      continue;
+    }
+    LLVMValueRef v = nat[i];
+    adim(LLVMBuildICmp(backend->builder, LLVMIntEQ,
+                       LLVMBuildExtractValue(backend->builder, v, 0, "ss.tag"),
+                       LLVMConstInt(i32t, 4 /* VM_VAL_OBJ */, 0), "ss.isobj"),
+         "ss.ty");
+    LLVMValueRef o = llvm_extract_vm_val_ptr(backend, v);
+    LLVMValueRef ot = llvm_load_obj_type(
+        backend,
+        LLVMBuildStructGEP2(backend->builder, backend->obj_array_type, o, 0, "ss.otp"), "ss.ot");
+    adim(LLVMBuildICmp(backend->builder, LLVMIntEQ, ot,
+                       llvm_obj_type_const(backend, 1 /* OBJ_ARRAY */), "ss.isarr"),
+         "ss.ld");
+    LLVMValueRef id = alan(o, 5, backend->ptr_type, "ss.id");
+    // POZITIF KONTROL: `=genislik` 64-bit depoyu da `.s`ye sokar.
+    const char *sab = getenv("TULPAR_SABIT_SEKIL_SINAMA");
+    LLVMValueRef w = LLVMBuildICmp(backend->builder, LLVMIntEQ, alan(o, 6, i32t, "ss.eb"),
+                                   LLVMConstInt(i32t, 32, 0), "ss.is32");
+    if (sab && strcmp(sab, "genislik") == 0) w = LLVMConstInt(backend->bool_type, 1, 0);
+    adim(LLVMBuildAnd(backend->builder, LLVMBuildIsNotNull(backend->builder, id, "ss.ubox"), w,
+                      "ss.ok"),
+         "ss.go");
+    a.push_back(o);
+    a.push_back(id);
+    a.push_back(LLVMBuildZExt(backend->builder, alan(o, 2, i32t, "ss.cn"), backend->int_type,
+                              "ss.cn64"));
+  }
+  emit_boxed_fn_return(
+      backend, llvm_call_vmvalue_func(backend, sf, a.data(), (unsigned)a.size(), "ss.r"));
+  LLVMPositionBuilderAtEnd(backend->builder, b_gen);
+}
+
+// Dagitimdan sonra kalan GENEL govde: 32-bit depo `.s`ye gitti, sekil onbellegi
+// yalniz 64-bit depoyu kabul etsin (32-bit gelirse — iki diziden biri, yumusak
+// kip — erisim bekcili yola duser). Yapilmazsa her erisimde genislik dali
+// kaliyordu; dagitim eklenince LLVM onu dongu disina almayi birakti (olculdu:
+// 64-bit toplama 10,6 -> 16,0 ms).
+static void pin_general_width(LLVMBackend *backend, const NumPinPlan &pl) {
+  if (!pl.others) backend->shape_want32 = 0;
+}
+
+// Sabit sekilli govdeden cagri: `f(a, ...)` -> `t_f.s`. Kanit argumanlarin
+// turunu da dogruladi (dizi -> sabit sekilli dizi, sayi -> kesin sayi).
+// nullptr: ortada sabit sekilli govde yok / cagrilan dizi almiyor.
+static LLVMValueRef emit_pin_call(LLVMBackend *backend, ASTNode_C *node) {
+  if (!g_pin) return nullptr;
+  ASTNode_C *c = pin_callee(node->name, backend);
+  LLVMValueRef sf = pin_fn_of(backend, c);
+  if (!sf || c->param_count != node->argument_count) return nullptr;
+  const std::vector<char> *kinds = &pin_infos()[c].kinds;
+  std::vector<LLVMValueRef> a;
+  for (int i = 0; i < node->argument_count; i++) {
+    if (c->parameters[i]->data_type == TYPE_ARRAY_INT) {
+      const PinArr *p = pin_lookup(node->arguments[i]->name);
+      a.push_back(p->obj);
+      a.push_back(p->idata);
+      a.push_back(p->count);
+    } else if (!(*kinds)[i]) {
+      LLVMValueRef v = codegen_expression(backend, node->arguments[i]);
+      a.push_back(v ? v : llvm_vm_val_int(backend, 0));
+    } else {
+      TypedValue tv = codegen_typed_expr(backend, node->arguments[i]);
+      if ((*kinds)[i] == 1)
+        a.push_back(iv_int_of(backend, tv));
+      else if (!tv.boxed && tv.value &&
+               (tv.type == INFERRED_FLOAT || tv.type == INFERRED_INT))
+        a.push_back(num_to_double(backend, tv));
+      else
+        a.push_back(LLVMBuildBitCast(
+            backend->builder,
+            llvm_extract_vm_val_int(
+                backend, coerce_int_tag_to_float(backend, box_typed_value(backend, tv))),
+            backend->float_type, "ss.d"));
+    }
+  }
+  return llvm_call_vmvalue_func(backend, sf, a.data(), (unsigned)a.size(), "calls");
+}
+
 // `.n` govdesi: kutulu `.f` govdesiyle AYNI kod yolu (codegen_statement), tek
 // fark `int` parametrelerin native yuvada olmasi. (Govdenin ust duzeyindeki
 // `int i = lo;` gibi yerelleri de fonksiyon boyunca native yapmak denendi:
 // qsort'ta komut sayisi ve sure AYNI — dongu golgesi + SROA zaten ayni koda
 // iniyor. Gonderilmedi.)
+// `pin`: ayni govde `t_<ad>.s` icin (int[] parametreler sabit sekilli).
 static void emit_typed_entry_body(LLVMBackend *backend, ASTNode_C *node, LLVMValueRef nf,
-                                  const std::vector<char> &kinds) {
+                                  const std::vector<char> &kinds, bool pin = false) {
   LLVMValueRef prev_func = backend->current_function;
   LLVMBasicBlockRef prev_block = LLVMGetInsertBlock(backend->builder);
   const int prev_value_abi = backend->fn_value_abi;
@@ -20610,18 +20996,47 @@ static void emit_typed_entry_body(LLVMBackend *backend, ASTNode_C *node, LLVMVal
   const bool prev_entry_body = nst->entry_body;
   nst->entry_body = nst->planned.count(node) != 0;
 
-  for (int i = 0; i < node->param_count; i++) {
+  // Sekil bir kez burada sinanir; `.s` onu yazmacta tasir (emit_pin_dispatch).
+  // Dongusuz ve cagrisiz govdede sinav kazancindan pahali.
+  const int prev_want32 = backend->shape_want32;
+  if (!pin) {
+    LLVMValueRef sf = pin_fn_of(backend, node);
+    const NumPinPlan *pl = sf ? &pin_infos()[node].plan : nullptr;
+    if (sf && (pl->loops || !pl->calls.empty())) {
+      std::vector<LLVMValueRef> nat;
+      for (int i = 0; i < node->param_count; i++)
+        nat.push_back(typed_entry_param(backend, nf, i, kinds[i] != 0));
+      emit_pin_dispatch(backend, node, nf, sf, nat);
+      pin_general_width(backend, *pl);
+    }
+  }
+  std::vector<PinArr> pins;
+  std::vector<PinArr> *prev_pin = g_pin;
+  g_pin = pin ? &pins : nullptr;
+
+  for (int i = 0, ai = 0; i < node->param_count; i++, ai++) {
     ASTNode_C *p = node->parameters[i];
+    if (pin && p->data_type == TYPE_ARRAY_INT) {
+      PinArr pa{p->name, typed_entry_param(backend, nf, ai, true),
+                typed_entry_param(backend, nf, ai + 1, true),
+                typed_entry_param(backend, nf, ai + 2, true)};
+      ai += 2;
+      LLVMValueRef slot = llvm_build_alloca_at_entry(backend, backend->vm_value_type, p->name);
+      LLVMBuildStore(backend->builder, llvm_build_vm_val_obj(backend, pa.obj), slot);
+      add_local(backend, p->name, slot);
+      pins.push_back(pa);
+      continue;
+    }
     if (!p || !p->name) continue;
     if (kinds[i]) {
       LLVMValueRef slot = llvm_build_alloca_at_entry(
           backend, kinds[i] == 2 ? backend->float_type : backend->int_type, p->name);
-      LLVMBuildStore(backend->builder, typed_entry_param(backend, nf, i, true), slot);
+      LLVMBuildStore(backend->builder, typed_entry_param(backend, nf, ai, true), slot);
       add_local_typed(backend, p->name, nullptr,
                       kinds[i] == 2 ? INFERRED_FLOAT : INFERRED_INT, slot);
       continue;
     }
-    LLVMValueRef val = typed_entry_param(backend, nf, i, false);
+    LLVMValueRef val = typed_entry_param(backend, nf, ai, false);
     val = coerce_to_declared_num(backend, val, p->data_type);
     LLVMValueRef alloca = llvm_build_alloca_at_entry(backend, backend->vm_value_type, p->name);
     LLVMBuildStore(backend->builder, val, alloca);
@@ -20638,6 +21053,8 @@ static void emit_typed_entry_body(LLVMBackend *backend, ASTNode_C *node, LLVMVal
   if (!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(backend->builder)))
     emit_boxed_fn_return(backend, llvm_vm_val_int(backend, 0));
 
+  g_pin = prev_pin;
+  backend->shape_want32 = prev_want32;
   nst->entry_body = prev_entry_body;
   loop_envs_leave_frame(backend, fn_saved_loop_envs);
   backend->func_stack = stack_node.parent;
@@ -20657,6 +21074,7 @@ static void emit_typed_entry_body(LLVMBackend *backend, ASTNode_C *node, LLVMVal
 static LLVMValueRef emit_typed_entry_call(LLVMBackend *backend, ASTNode_C *node,
                                           LLVMValueRef ff) {
   LLVMValueRef nf = nullptr;
+  if (LLVMValueRef r = emit_pin_call(backend, node)) return r;
   const std::vector<char> *kinds = typed_entry_of(backend, node->name, &nf);
   if (!kinds || (int)kinds->size() != node->argument_count || !ff) return nullptr;
   const int n = node->argument_count;
@@ -20915,6 +21333,9 @@ void codegen_func_def(LLVMBackend *backend, ASTNode_C *node) {
       backend->fn_value_abi ? typed_entry_of(backend, node->name, &te_fn) : nullptr;
   if (te_kinds && te_fn && LLVMCountBasicBlocks(te_fn) == 0)
     emit_typed_entry_body(backend, node, te_fn, *te_kinds);
+  LLVMValueRef ss_fn = backend->fn_value_abi ? pin_fn_of(backend, node) : nullptr;
+  if (ss_fn && LLVMCountBasicBlocks(ss_fn) == 0)
+    emit_typed_entry_body(backend, node, ss_fn, pin_infos()[node].kinds, true);
   backend->current_function = func;
 
   LLVMBasicBlockRef entry = append_bb(backend, func, "entry");
@@ -21110,6 +21531,18 @@ void codegen_func_def(LLVMBackend *backend, ASTNode_C *node) {
     }
   }
 
+  const int fn_prev_want32 = backend->shape_want32;
+  // Sabit sekilli govde dagitimi (`.n`si olmayan fonksiyon; `.n` varsa sinav
+  // onun basinda).
+  if (ss_fn && !te_kinds) {
+    std::vector<LLVMValueRef> v;
+    for (int i = 0; i < node->param_count; i++)
+      v.push_back(LLVMBuildLoad2(backend->builder, backend->vm_value_type,
+                                 get_local(backend, node->parameters[i]->name), "ss.a"));
+    emit_pin_dispatch(backend, node, func, ss_fn, v);
+    pin_general_width(backend, pin_infos()[node].plan);
+  }
+
   // Yerel giris dagitimi: `int` parametrelerin hepsi (zorlamadan sonra) INT
   // ise `.n` — call() / fonksiyon degeri / adla arama da hizli govdeye iner.
   bool te_cold_body = false;
@@ -21148,6 +21581,7 @@ void codegen_func_def(LLVMBackend *backend, ASTNode_C *node) {
   g_te_cold = te_cold_body || prev_te_cold;
   codegen_statement(backend, node->body);
   g_te_cold = prev_te_cold;
+  backend->shape_want32 = fn_prev_want32;
 
   // Default return if missing
   if (!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(backend->builder))) {
@@ -21491,6 +21925,7 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
   iv_int_param_slots().clear();
   yerel_derin_onbellek().clear();  // D3 yerel: dugum adresleri derleme basina
   typed_entry_kinds().clear();
+  pin_infos().clear();
   tulpar_collect_int_array_decls(node, iv_hint_add, nullptr);
 
   // MAIN FUNCTION: int main() -> returns raw i32 (OS exit code)
