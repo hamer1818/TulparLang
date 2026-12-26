@@ -1,0 +1,27 @@
+// tests/async_struct.test.tpr'nin modulu: modulde tanimli struct + async.
+struct ModAs { int x; float y; }
+
+async func mas_topla(ModAs p) {
+    var f = () => p.x;
+    await sleep_async(1);
+    return f() * 10 + p.y;
+}
+
+async func mas_yap(int k): ModAs {
+    await sleep_async(1);
+    ModAs r = { x: k, y: 0.5 };
+    return r;
+}
+
+// Modul ICINDEN async cagri: `l` await'ten once kapsamdan cikiyor.
+func mas_basla(int k) {
+    ModAs l = { x: k, y: 1.5 };
+    return mas_topla(l);
+}
+
+func mas_isci(ModAs p): ModAs {
+    p.x = p.x + 1;
+    return p;
+}
+
+func mas_thread(ModAs p) { return thread_join(thread_create(mas_isci, p)); }
