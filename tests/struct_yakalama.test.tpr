@@ -1,0 +1,308 @@
+// Kapanisin yakaladigi STRUCT parametre / lambda parametresi / yerel (2026-12-26).
+//
+// Eskiden kutusuz struct parametre yakalama kontrolune ugramadan cercevenin
+// yiginina kaydediliyordu: lambda baska fonksiyonun alloca'sini okuyor, surec
+// SIGSEGV ile dusuyordu. Yakalanan struct YEREL ise string anahtarli nesneydi:
+// cokmuyor ama tipini kaybediyordu (alan zorlamasi, yontem, takma ad).
+//
+// Kural: yakalanan struct, yakalanmayanla AYNI davranir. Kutusuz struct
+// (int/float/bool alanli) DEGER, `str` alanli struct REFERANS (SPEC 8.1).
+import "test";
+
+struct P { int x; int y; }
+struct M { float f; bool b; int n; }
+struct C { i32 a; f32 c; i32 b; }
+struct K { str ad; int n; }
+
+func P.alan(): int { return self.x * self.y; }
+func P.kaydir(int d) { self.x = self.x + d; }
+func topla(P z): int { return z.x + z.y; }
+func boz(P z) { z.x = 999; }
+func boz_tipsiz(z) { z.x = 999; return z.x; }
+
+// ---- Okuma ------------------------------------------------------------------
+func oku(P p) { var f = () => p.x; return f(); }
+func oku_iki(P p, int k, P r): int { var f = (int z) => p.x * 100 + r.y * 10 + z + k; return f(1); }
+func okuyan(P p) { return () => p.x * 10 + p.y; }
+
+func run_okuma() {
+    P q = { x: 3, y: 4 };
+    assert_eq_int(oku(q), 3);
+    assert_eq_int(oku({ x: 8, y: 0 }), 8);
+    P r = { x: 5, y: 6 };
+    assert_eq_int(oku_iki(q, 2, r), 363);
+    // Fonksiyon dondukten sonra: her cagrinin kapanisi kendi struct'ini tutar.
+    var a = okuyan(q);
+    var b = okuyan(r);
+    q.x = 9;
+    assert_eq_int(a(), 34);
+    assert_eq_int(b(), 56);
+    assert_eq_int(call("oku", r), 5);
+}
+
+func icice(P p): int {
+    var dis = () => { var ic = () => { p.y = p.y + 1; return p.x + p.y; }; return ic(); };
+    dis();
+    return dis() * 100 + p.y;
+}
+func dongude(P p): int {
+    int t = 0;
+    for (int i = 0; i < 3; i++) { int j = i; var h = () => p.x + j; t = t + h(); }
+    return t;
+}
+func run_icice() {
+    P q = { x: 3, y: 4 };
+    assert_eq_int(icice(q), 906);
+    assert_eq_int(dongude(q), 12);
+    assert_eq_int(q.y, 4);
+}
+
+// ---- Yazma ------------------------------------------------------------------
+func yaz(P p): str {
+    var s = () => { p.x = 5; return 0; };
+    var r = () => p.x;
+    str o = "";
+    s(); o = o + toString(p.x) + " ";
+    p.x = 9; o = o + toString(r()) + " ";
+    p.x += 2; p.y++; o = o + toString(r()) + "," + toString(p.y) + " ";
+    p = { x: 1 }; o = o + toString(r()) + "," + toString(p.y) + " ";
+    var butun = () => { p = { x: 7, y: 8 }; return 0; };
+    butun(); o = o + toString(topla(p));
+    return o;
+}
+func run_yazma() {
+    P q = { x: 3, y: 4 };
+    assert_eq_str(yaz(q), "5 9 11,5 1,0 15");
+    assert_eq_int(q.x, 3);
+    assert_eq_int(q.y, 4);
+}
+
+// ---- Yakalanan == yakalanmayan ------------------------------------------------
+func ozet_yakalanmayan(P p, P r): str {
+    p.x = 2.9;
+    P c = p; c.x = 50;
+    P[] ps = [p]; push(ps, p); ps[0].x = 60;
+    var arr = [p]; json j = { q: p }; var v = p;
+    p.kaydir(5); boz(p); boz_tipsiz(p);
+    int m = match (p) { P { x: 2, y } => y, _ => -1 };
+    str o = toString(p) + p.alan() + topla(p) + (p == r) + (p == p) + m + ps[1].x;
+    p.x = 70;
+    o = o + arr[0].x + j.q.x + v.x;
+    p = ps[1]; o = o + p.x;
+    p = r; p.y = 1; o = o + r.y;
+    return o + toString(p);
+}
+func ozet_yakalanan(P p, P r): str {
+    var tut = () => p.x + r.x;
+    p.x = 2.9;
+    P c = p; c.x = 50;
+    P[] ps = [p]; push(ps, p); ps[0].x = 60;
+    var arr = [p]; json j = { q: p }; var v = p;
+    p.kaydir(5); boz(p); boz_tipsiz(p);
+    int m = match (p) { P { x: 2, y } => y, _ => -1 };
+    str o = toString(p) + p.alan() + topla(p) + (p == r) + (p == p) + m + ps[1].x;
+    p.x = 70;
+    o = o + arr[0].x + j.q.x + v.x;
+    p = ps[1]; o = o + p.x;
+    p = r; p.y = 1; o = o + r.y;
+    return o + toString(p);
+}
+func ozet_yerel(P gp, P gr): str {
+    P p = gp; P r = gr;
+    var tut = () => p.x + r.x;
+    p.x = 2.9;
+    P c = p; c.x = 50;
+    P[] ps = [p]; push(ps, p); ps[0].x = 60;
+    var arr = [p]; json j = { q: p }; var v = p;
+    p.kaydir(5); boz(p); boz_tipsiz(p);
+    int m = match (p) { P { x: 2, y } => y, _ => -1 };
+    str o = toString(p) + p.alan() + topla(p) + (p == r) + (p == p) + m + ps[1].x;
+    p.x = 70;
+    o = o + arr[0].x + j.q.x + v.x;
+    p = ps[1]; o = o + p.x;
+    p = r; p.y = 1; o = o + r.y;
+    return o + toString(p);
+}
+func run_ayni_davranis() {
+    P a = { x: 3, y: 4 };
+    P b = { x: 3, y: 9 };
+    str beklenen = ozet_yakalanmayan(a, b);
+    assert_eq_str(ozet_yakalanan(a, b), beklenen);
+    assert_eq_str(ozet_yerel(a, b), beklenen);
+    assert_eq_str(toString(a) + toString(b), "P { x: 3, y: 4 }P { x: 3, y: 9 }");
+}
+
+// Alan tipi korunur: float alana yazilan int yine float'tir (1 / 2 = 0.5).
+func tipler(M m): str {
+    var f = () => m.f / 2;
+    var g = () => m.b;
+    str o = toString(f()) + " " + toString(g()) + " ";
+    m.f = 1; m.b = false;
+    return o + toString(m.f / 2) + " " + toString(f()) + " " + toString(g()) + " " + m.n;
+}
+func kucuk(C c): str {
+    var f = () => c.a + c.b;
+    str o = toString(f()) + " " + toString(c.c) + " ";
+    c.a = 9; c.c = 2.5;
+    return o + toString(f()) + " " + toString(c.c);
+}
+func run_alan_tipleri() {
+    M m = { f: 3.0, b: true, n: 7 };
+    assert_eq_str(tipler(m), "1.5 true 0.5 0.5 false 7");
+    assert_eq_str(toString(m.b), "true");
+    C c = { a: 1, c: 1.5, b: 2 };
+    assert_eq_str(kucuk(c), "3 1.5 11 2.5");
+    assert_eq_int(c.a, 1);
+}
+
+// ---- Struct donusu ------------------------------------------------------------
+func degistir_don(P p): P { var s = () => { p.x = 7; return 0; }; s(); return p; }
+func run_donus() {
+    P a = { x: 1, y: 2 };
+    P b = degistir_don(a);
+    assert_eq_str(toString(a) + toString(b), "P { x: 1, y: 2 }P { x: 7, y: 2 }");
+}
+
+// ---- Lambda parametresi -------------------------------------------------------
+func run_lambda_parametresi() {
+    P q = { x: 3, y: 4 };
+    var yakalayan = (P p) => { var g = () => p.x; p.x = p.x + 1; return g(); };
+    assert_eq_int(yakalayan(q), 4);
+    assert_eq_int(q.x, 3);
+    var duz = (P p) => { p.x = p.x + 1; return p.x * 10 + p.alan(); };
+    assert_eq_int(duz(q), 56);
+    assert_eq_int(q.x, 3);
+    // Dizi elemani: arguman zaten kutulu, yine de kopya.
+    var arr = [q];
+    assert_eq_int(duz(arr[0]), 56);
+    assert_eq_int(yakalayan(arr[0]), 4);
+    assert_eq_int(arr[0].x, 3);
+}
+func run_lambda_yakalanan_arguman() {
+    // Cagiranin degiskeni de yakalanmis: yine degismez.
+    P q = { x: 3, y: 4 };
+    var bak = () => q.x;
+    var duz = (P p) => { p.x = p.x + 1; return p.x; };
+    assert_eq_int(duz(q), 4);
+    boz(q);
+    assert_eq_int(bak(), 3);
+    // Lambda icindeki lambdanin struct parametresi.
+    var dis = (P a) => { var ic = (P b) => () => a.x * 10 + b.x; return ic({ x: 6, y: 0 }); };
+    var son = dis(q);
+    assert_eq_int(son(), 36);
+}
+
+// ---- Yakalanan yerel ----------------------------------------------------------
+func run_yerel() {
+    P bos;
+    var f = () => bos.x + bos.y;
+    bos.x = 3;
+    assert_eq_int(f(), 3);
+    P a = { x: 1, y: 2 };
+    P b = a;
+    var g = () => a.x * 10 + b.x;
+    b.x = 9;
+    assert_eq_int(g(), 19);
+    a = b; a.x = 4;
+    assert_eq_int(g(), 49);
+    var fns = [];
+    for (int i = 0; i < 3; i++) { P d = { x: i, y: i }; push(fns, () => d.x); d.x = d.x + 10; }
+    var f0 = fns[0]; var f2 = fns[2];
+    assert_eq_int(f0() * 100 + f2(), 1012);
+    // Dongu basliginda bildirilen struct: her iterasyonun `h`si ayri (SPEC 5).
+    var hs = [];
+    for (P h = { x: 0, y: 0 }; h.x < 3; h.x++) { push(hs, () => h.x); }
+    var h0 = hs[0]; var h1 = hs[1]; var h2 = hs[2];
+    assert_eq_int(h0() * 100 + h1() * 10 + h2(), 12);
+    P[] ps = [{ x: 1, y: 2 }, { x: 5, y: 6 }];
+    var es = [];
+    for (e in ps) { push(es, () => e.x); }
+    var e0 = es[0]; var e1 = es[1];
+    assert_eq_int(e0() * 10 + e1(), 15);
+}
+
+// ---- try/catch, thread, kontrol noktasi ---------------------------------------
+func firlatan(P p): str {
+    var f = () => p.x;
+    str o = "";
+    try { p.x = 5; throw "e"; } catch (e) { o = o + p.x + f(); p.y = 8; }
+    return o + toString(p);
+}
+int thread_sonuc = 0;
+func isci(f) { thread_sonuc = f(); }
+func threadli(P p) {
+    var f = () => p.x * 10 + p.y;
+    var h = thread_create("isci", f);
+    thread_join(h);
+}
+func run_ortam() {
+    assert_eq_str(firlatan({ x: 1, y: 2 }), "55P { x: 5, y: 8 }");
+    threadli({ x: 1, y: 2 });
+    assert_eq_int(thread_sonuc, 12);
+    var fns = [];
+    int w = arena_save();
+    for (int i = 0; i < 2; i++) {
+        P d = { x: i, y: 7 };
+        push(fns, () => { d.y = d.y + 1; return d.x * 100 + d.y; });
+    }
+    arena_drop(w);
+    str cop = "";
+    for (int i = 0; i < 200; i++) { cop = cop + "COP"; }
+    var a = fns[0]; var b = fns[1];
+    a();
+    assert_eq_int(a(), 9);
+    assert_eq_int(b(), 108);
+}
+
+// ---- `str` alanli (kutulu) struct: referans -----------------------------------
+func kutulu(K k): str {
+    var f = () => k.ad;
+    var s = () => { k.ad = "z"; return 0; };
+    str o = f() + " ";
+    s(); o = o + k.ad + " ";
+    k.ad = "w"; k.n = k.n + 1;
+    return o + f() + " " + toString(k);
+}
+func run_kutulu() {
+    K q = { ad: "a", n: 1 };
+    assert_eq_str(kutulu(q), "a z w K { ad: \"w\", n: 2 }");
+    assert_eq_str(q.ad, "w");   // SPEC 8.1: kutulu struct referans tipi
+    var lam = (K k) => { var g = () => k.ad + "!"; return g(); };
+    assert_eq_str(lam(q), "w!");
+    var tut = () => q.n;
+    assert_eq_str(toString(q), "K { ad: \"w\", n: 2 }");
+    K bos;
+    var h = () => bos.ad;
+    bos.ad = "b";
+    assert_eq_str(h(), "b");
+}
+
+// ---- Omur: kalici kapanis, arena geri sarmasi ----------------------------------
+var kalici = 0;
+func kur(P p) { kalici = () => { p.x = p.x + 1; return p.x * 10 + p.y; }; }
+func run_omur() {
+    int isaret = arena_save();
+    P q = { x: 3, y: 4 };
+    kur(q);
+    arena_restore(isaret);
+    str cop = "";
+    for (int i = 0; i < 200; i++) { cop = cop + "COP"; }
+    assert_eq_int(kalici(), 44);
+    assert_eq_int(kalici(), 54);
+    assert_eq_int(len(cop), 600);
+}
+
+print("=== struct yakalama ===");
+test("okuma", "run_okuma");
+test("ic ice / dongu", "run_icice");
+test("yazma", "run_yazma");
+test("yakalanan == yakalanmayan", "run_ayni_davranis");
+test("alan tipleri", "run_alan_tipleri");
+test("struct donusu", "run_donus");
+test("lambda parametresi", "run_lambda_parametresi");
+test("lambda + yakalanan arguman", "run_lambda_yakalanan_arguman");
+test("yakalanan yerel", "run_yerel");
+test("str alanli struct", "run_kutulu");
+test("try / thread / kontrol noktasi", "run_ortam");
+test("omur", "run_omur");
+test_summary();
