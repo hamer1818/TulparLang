@@ -2827,3 +2827,10 @@ dala düşüyordu. `a == a` `false`, uyarı yok, çıkış 0. Aynı kural üç y
 işaretçisi beklediğinden 3. alandan sonrası yığın çöpüydü; `thread_create` işçiyi tek argümanla çağırdığından ikinci parametre
 çöp işaretçiydi (SIGSEGV). **Kural:** "eksik argümanı doldur" kodu parametrenin ABI'sine bakmalı, tek sabit yetmez.
 Kapı: `tests/struct_esitlik.test.tpr`. [[AOT Backend]]
+
+## 7ap. Kutulu değerin yükünü etikete bakmadan aritmetiğe sokma — `float` dizide `a[i]++` çöp (2026-12-26)
+`codegen_elem_step` okunan elemanın yükünü tamsayı sayıp bir artırıyordu: `float[] a = [1.5]; a[0]++` → `4609434218613702657`
+(1.5'in bit deseni + 1), uyarı yok. `a[i] += 1` doğruydu (`vm_binary_op`'tan geçer), o yüzden kimse görmedi.
+**Kural:** `llvm_extract_vm_val_int` yalnız etiket INT iken anlamlı; genel okuma sonucunda FLOAT dalı da olmalı.
+**Aynı turda:** import edilen modülün üst düzey kodu import satırında değil, ana programın **ilk** deyiminden önce koşar.
+"Bildirimden önce kim koşabilir?" kanıtı satır sırasına değil buna bakmalı. Kapı: `tests/sabit_dizi.sh`. [[AOT Backend]]

@@ -2,6 +2,7 @@
 #include "llvm_num_types.hpp"
 #include "../lexer/lexer.hpp"
 #include <cstring>
+#include <memory>
 #include <vector>
 
 static bool is_num(NumType t) {
@@ -759,6 +760,217 @@ void num_pin_plan(ASTNode_C *fn, const FnNumInfo &info, const NumEnv &outer,
                   ASTNode_C *(*callee)(const char *, void *),
                   int (*pure)(const char *, void *), void *ctx, NumPinPlan *out) {
   PinScan s{fn, info, outer, callee, pure, ctx, out, {}, {}};
+  s.run();
+}
+
+// ---------------------------------------------------------------------------
+// Sabit boylu global float dizisi — aciklama basliktaki dosyada.
+// ---------------------------------------------------------------------------
+static const char *access_base(ASTNode_C *a) {
+  if (!a || a->type != AST_ARRAY_ACCESS) return nullptr;
+  if (a->name && a->name[0]) return a->name;
+  return a->left && a->left->type == AST_IDENTIFIER ? a->left->name : nullptr;
+}
+
+struct StaticArrScan {
+  // Bss disinda (sifir olmayan) baslangic degeri ikilide yer tutar.
+  static const long long kMaxN = 1 << 19, kMaxInit = 4096;
+  ASTNode_C *program;
+  const NumForeign &foreign;
+  const NumEnv &outer;
+  bool (*captured)(ASTNode_C *, const char *, void *);
+  int (*pure)(const char *, void *);
+  void *ctx;
+  std::unordered_map<std::string, NumStaticArr> &cand;
+
+  struct Write { std::string arr; ASTNode_C *n; const FnNumInfo *info; };
+  std::vector<Write> writes;
+  std::vector<std::unique_ptr<FnNumInfo>> infos;
+  std::unordered_set<const ASTNode_C *> fine;   // izinli gecisler
+
+  bool is(const char *n) const { return n && cand.count(n) != 0; }
+  bool builtin(ASTNode_C *n) const {
+    NumType t;
+    return n->name && !n->receiver && !n->callee && !foreign.funcs.count(n->name) &&
+           outer.declared(n->name) == TYPE_UNKNOWN && !outer.user_call(n->name, &t);
+  }
+  static bool lit(ASTNode_C *n, double *v) {
+    if (n && n->type == AST_UNARY_OP && n->op == TOKEN_MINUS && n->left &&
+        n->left->type == AST_FLOAT_LITERAL) {
+      *v = -n->left->value.float_value;
+      return true;
+    }
+    if (!n || n->type != AST_FLOAT_LITERAL) return false;
+    *v = n->value.float_value;
+    return true;
+  }
+  bool shape(ASTNode_C *d, NumStaticArr *o) const {
+    ASTNode_C *r = d->right;
+    if (d->data_type != TYPE_ARRAY_FLOAT || d->is_thread_local || !r) return false;
+    o->decl = d;
+    if (r->type == AST_ARRAY_LITERAL) {
+      if (r->element_count < 1 || r->element_count > kMaxInit) return false;
+      o->n = r->element_count;
+      o->init.resize((size_t)o->n);
+      for (int i = 0; i < r->element_count; i++)
+        if (!lit(r->elements[i], &o->init[(size_t)i])) return false;
+      return true;
+    }
+    if (r->type != AST_FUNCTION_CALL || !r->name || strcmp(r->name, "array_fill") != 0 ||
+        !builtin(r) || r->argument_count != 2 || !r->arguments[0] ||
+        r->arguments[0]->type != AST_INT_LITERAL || !lit(r->arguments[1], &o->fill))
+      return false;
+    o->n = r->arguments[0]->value.int_value;
+    const bool zero = o->fill == 0.0 && !__builtin_signbit(o->fill);
+    return o->n >= 1 && o->n <= (zero ? kMaxN : kMaxInit);
+  }
+  // Bildirimden once kosan deyim kullanici koduna girebilir mi?
+  bool quiet(ASTNode_C *s) const {
+    if (!s || s->type == AST_FUNCTION_DECL || s->type == AST_TYPE_DECL) return true;
+    if (s->type == AST_IMPORT) return true;   // foreign.calls: run()
+    static const char *const k_ok[] = {"array_fill", "print", "toString", "env",
+                                       "clock_ms", "args", "range"};
+    bool good = true;
+    auto visit = [&](ASTNode_C *n) {
+      if (n->type == AST_FUNCTION_CALL &&
+          !(builtin(n) && (pure(n->name, ctx) || ONE_OF(n->name, k_ok))))
+        good = false;
+      return good;
+    };
+    walk_all(s, visit);
+    return good;
+  }
+
+  // Calisma zamani etiketi KESIN float / sayi mi? num_expr_type'tan siki:
+  // `float[]` elemani, `: float` donusu ve kutulu `float` parametre orada float
+  // sayilir ama dinamik cagriyla baska tur tasiyabilir.
+  bool strict(ASTNode_C *n, const LocalEnv &env, bool want_float) const {
+    if (!n) return false;
+    switch (n->type) {
+    case AST_FLOAT_LITERAL: return true;
+    case AST_INT_LITERAL:   return !want_float;
+    case AST_IDENTIFIER: {
+      const NumType t = n->name ? env.ident(n->name) : NUM_NONE;
+      return t == NUM_FLOAT || (!want_float && t == NUM_INT);
+    }
+    case AST_UNARY_OP:
+      return n->op == TOKEN_MINUS && strict(n->left, env, want_float);
+    case AST_TERNARY:
+      return strict(n->then_branch, env, want_float) &&
+             strict(n->else_branch, env, want_float);
+    case AST_BINARY_OP:
+      if (n->op != TOKEN_PLUS && n->op != TOKEN_MINUS && n->op != TOKEN_MULTIPLY &&
+          n->op != TOKEN_DIVIDE)
+        return false;
+      // `-` `*` `/` islenen ne olursa olsun SAYI verir (vm_binary_op: sayi
+      // olmayan cift -> int 0); yalniz `+` dizgi uretebilir. `x[i] + dt * v`
+      // boylece `float dt` parametresiyle de kesin float.
+      if (!want_float && n->op != TOKEN_PLUS) return true;
+      return strict(n->left, env, false) && strict(n->right, env, false) &&
+             (!want_float || strict(n->left, env, true) || strict(n->right, env, true));
+    case AST_ARRAY_ACCESS: {
+      if (n->index && n->index->type == AST_STRING_LITERAL) {   // kutusuz struct alani
+        const NumType t = num_expr_type(n, env);
+        return t == NUM_FLOAT || (!want_float && t == NUM_INT);
+      }
+      return is(access_base(n));
+    }
+    case AST_FUNCTION_CALL: {
+      if (!builtin(n) || env.declared(n->name) != TYPE_UNKNOWN) return false;
+      if (strcmp(n->name, "abs") == 0 || strcmp(n->name, "mod") == 0) return false;
+      const NumType t = builtin_type(n, env);
+      return t == NUM_FLOAT || (!want_float && t == NUM_INT);
+    }
+    default:
+      return false;
+    }
+  }
+
+  void scan(ASTNode_C *fn, bool lambda) {
+    infos.emplace_back(new FnNumInfo());
+    const FnNumInfo *info = infos.back().get();
+    num_analyze_function(fn, false, outer, captured, ctx, infos.back().get());
+    std::vector<ASTNode_C *> inner;
+    auto drop = [&](const char *nm) { cand.erase(nm); };
+    auto visit = [&](ASTNode_C *n) -> bool {
+      if (n->type == AST_ARRAY_ACCESS) {
+        const char *b = access_base(n);
+        if (is(b)) {
+          if (!n->index || n->index->type == AST_STRING_LITERAL) drop(b);
+          else fine.insert(n->name && n->name[0] ? n : n->left);
+        }
+      } else if (n->type == AST_ASSIGNMENT || n->type == AST_COMPOUND_ASSIGN ||
+                 n->type == AST_INCREMENT || n->type == AST_DECREMENT) {
+        const char *b = access_base(n->left);
+        if (is(b)) {
+          // Lambda: yakalanan ad ayni adli global sanilabilir (bkz. NumOuterEnv).
+          if (lambda) drop(b);
+          else writes.push_back({b, n, info});
+        }
+      } else if (n->type == AST_FUNCTION_CALL && builtin(n) &&
+                 (strcmp(n->name, "print") == 0 ||
+                  (n->argument_count == 1 && (strcmp(n->name, "len") == 0 ||
+                                              strcmp(n->name, "toString") == 0)))) {
+        for (int i = 0; i < n->argument_count; i++)   // yalniz okurlar
+          if (n->arguments[i] && n->arguments[i]->type == AST_IDENTIFIER)
+            fine.insert(n->arguments[i]);
+      }
+      if (is(n->catch_var)) drop(n->catch_var);
+      if (is(n->name) && !fine.count(n) && cand[n->name].decl != n) drop(n->name);
+      if (n != fn && (n->type == AST_FUNCTION_DECL || n->type == AST_LAMBDA)) {
+        inner.push_back(n);
+        return false;
+      }
+      return true;
+    };
+    walk_all(fn, visit);
+    for (ASTNode_C *c : inner) scan(c, lambda || c->type == AST_LAMBDA);
+  }
+
+  void run() {
+    // Modullerin ust duzey kodu ana programin BUTUN deyimlerinden once kosuyor;
+    // ana dosyanin fonksiyonuna girerse diziyi kurulmadan gorur.
+    if (foreign.calls) return;
+    // Bildirimden once anilan ad aday degil: dizi o anda henuz kurulmamisti.
+    std::unordered_set<std::string> seen;
+    auto note = [&](ASTNode_C *n) {
+      if (n->name) seen.insert(n->name);
+      return true;
+    };
+    for (int i = 0; i < program->statement_count; i++) {
+      ASTNode_C *s = program->statements[i];
+      if (s && s->type == AST_VARIABLE_DECL && s->name && !foreign.names.count(s->name) &&
+          !seen.count(s->name)) {
+        NumStaticArr a;
+        if (shape(s, &a)) cand.emplace(s->name, std::move(a));   // ikinci bildirim: scan dusurur
+      }
+      if (!quiet(s)) break;
+      if (s && s->type != AST_FUNCTION_DECL && s->type != AST_TYPE_DECL) walk_all(s, note);
+    }
+    if (cand.empty()) return;
+    scan(program, false);
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const Write &w : writes) {
+        if (!cand.count(w.arr)) continue;
+        LocalEnv env(*w.info, outer);
+        const bool good = w.n->type == AST_ASSIGNMENT ? strict(w.n->right, env, true)
+                          : w.n->type == AST_COMPOUND_ASSIGN &&
+                                w.n->op != TOKEN_MODULO_EQUAL && compound_to_binary(w.n->op)
+                              ? strict(w.n->right, env, false)
+                              : false;
+        if (!good) { cand.erase(w.arr); changed = true; }
+      }
+    }
+  }
+};
+
+void num_static_float_arrays(ASTNode_C *program,
+                             const NumForeign &foreign, const NumEnv &outer,
+                             bool (*is_captured)(ASTNode_C *, const char *, void *),
+                             int (*pure)(const char *, void *), void *ctx,
+                             std::unordered_map<std::string, NumStaticArr> *out) {
+  StaticArrScan s{program, foreign, outer, is_captured, pure, ctx, *out, {}, {}, {}};
   s.run();
 }
 

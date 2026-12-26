@@ -1,0 +1,134 @@
+import "test";
+
+// SABIT BOYLU GLOBAL FLOAT DIZISI (2026-12-26): ust duzeyde sabit boyla kurulan
+// ve her kullanimi `x[e]` / kesin-float yazma / len / print olan `float[]`
+// LLVM global'inde duruyor. Anlam genel diziyle AYNI olmali; asagida hem
+// sabit yola giren hem kanittan DUSEN diziler var. Yapiyi ve pozitif kontrolu
+// tests/sabit_dizi.sh olcer.
+float[] s_a = array_fill(6, 0.0);
+float[] s_d = array_fill(4, 1.5);
+float[] s_n = array_fill(3, -0.0);
+float[] s_l = [0.5, -2.0, 1e3];
+float[] s_thr = array_fill(4, 0.0);
+float[] s_oob = array_fill(5, 7.0);
+// kanittan dusenler
+float[] d_int = array_fill(3, 0.0);
+float[] d_push = array_fill(2, 1.0);
+float[] d_arg = array_fill(3, 1.0);
+float[] d_alias = array_fill(3, 1.0);
+float[] d_yeni = array_fill(3, 1.0);
+float[] d_forin = [1.0, 2.0, 3.0];
+float[] d_golge = array_fill(3, 1.0);
+float[] d_dinamik = array_fill(3, 0.0);
+float[] d_lambda = array_fill(3, 0.0);
+float[] d_artir = array_fill(2, 1.0);
+
+func esit(json a, json b) {
+    assert(toString(a) == toString(b), toString(a) + " != " + toString(b));
+}
+func ekle(float d, int i) { s_a[i] = s_a[i] + d * 2.0; }
+func topla(): float { float t = 0.0; for (int i = 0; i < len(s_a); i++) { t += s_a[i]; } return t; }
+func yan(): float { s_a[0] = 100.0; return 1.0; }
+func yanidx(): int { s_a[1] = 9.0; return 2; }
+func oku(int i): float { return s_oob[i]; }
+func yaz(int i, float v) { s_oob[i] = 0.0 + v * 1.0; }
+func isci(json arg) { for (int i = 0; i < 4; i++) { s_thr[i] = s_thr[i] + 1.5; } }
+func boz(float[] p) { p[0] = 42.0; }
+func golgeli(): float { float[] d_golge = [9.0]; d_golge[0] = 8.0; return d_golge[0]; }
+func dinamik(float v) { d_dinamik[0] = v; }
+
+func t_oku_yaz() {
+    s_a[0] = 1.0; s_a[1] = 2.5; s_a[5] = -3.0;
+    esit(s_a[0] + s_a[1] + s_a[5], 0.5);
+    esit(typeof(s_a[2]), "float");
+    ekle(3.0, 2);
+    esit(s_a[2], 6.0);
+    esit(topla(), 6.5);
+    esit(len(s_a), 6);
+    esit(s_d[3], 1.5);
+    esit(1.0 / s_n[0] < 0.0, true);
+    esit(s_l[1] * s_l[2], -2000.0);
+    esit(toString(s_l), "[0.5, -2, 1000]");
+}
+func t_bilesik() {
+    s_d[0] += 1; s_d[1] -= 0.5; s_d[2] *= 4; s_d[3] /= 0.5;
+    esit(toString(s_d), "[2.5, 1, 6, 3]");
+    s_d[0] /= 0;
+    esit(s_d[0] > 1e300, true);
+    esit(typeof(s_d[1]), "float");
+}
+func t_sira() {
+    // deger/indeks/eski deger sirasi genel yolla ayni kalmali
+    s_a[0] = 1.0; s_a[1] = 1.0; s_a[2] = 1.0;
+    s_a[0] += yan() * 1.0;
+    float bir = s_a[0];
+    s_a[0] = 1.0;
+    s_a[0] = s_a[0] + yan() * 1.0;
+    float iki = s_a[0];
+    s_a[yanidx()] = s_a[1] + 1.0;
+    esit(bir, 2.0);
+    esit(iki, 2.0);
+    esit(s_a[1], 9.0);
+    esit(s_a[2], 2.0);
+}
+func hata(int i, bool yazma): str {
+    try {
+        if (yazma) { yaz(i, 3.0); } else { float v = oku(i); }
+        return "hata yok";
+    } catch (e) { return "hata"; }
+    return "";
+}
+func t_sinir() {
+    esit(hata(4, false), "hata yok");
+    esit(hata(5, false), "hata");
+    esit(hata(-1, false), "hata");
+    esit(hata(9000000000, false), "hata");
+    esit(hata(0, true), "hata yok");
+    esit(hata(5, true), "hata");
+    esit(hata(-1, true), "hata");
+    esit(toString(s_oob), "[3, 7, 7, 7, 7]");
+}
+func t_ondalik_indeks() {
+    s_oob[1.9] = 4.0;
+    esit(s_oob[1], 4.0);
+    esit(s_oob[min(1, 3)], 4.0);
+}
+func t_thread() {
+    int t = thread_create(isci, 0);
+    thread_join(t);
+    isci(0);
+    esit(toString(s_thr), "[3, 3, 3, 3]");
+}
+func t_dusen() {
+    d_int[0] = 1;
+    esit(typeof(d_int[0]), "int");
+    push(d_push, 3.0);
+    esit(len(d_push), 3);
+    boz(d_arg);
+    esit(d_arg[0], 42.0);
+    var b = d_alias; b[1] = 5.0;
+    esit(d_alias[1], 5.0);
+    d_yeni = [4.0];
+    esit(len(d_yeni), 1);
+    float t = 0.0;
+    for (v in d_forin) { t += v; }
+    esit(t, 6.0);
+    esit(golgeli(), 8.0);
+    esit(d_golge[0], 1.0);
+    call("dinamik", "metin");
+    esit(toString(d_dinamik[0]), "metin");
+    var f = (int i) => { d_lambda[i] = 2.0; };
+    f(1);
+    esit(d_lambda[1], 2.0);
+    d_artir[0]++;
+    esit(toString(d_artir[0]), "2");
+}
+
+test("okuma/yazma", "t_oku_yaz");
+test("bilesik atama", "t_bilesik");
+test("degerlendirme sirasi", "t_sira");
+test("sinir disi", "t_sinir");
+test("ondalik indeks", "t_ondalik_indeks");
+test("thread", "t_thread");
+test("kanittan dusenler", "t_dusen");
+test_summary();

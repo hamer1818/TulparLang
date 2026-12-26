@@ -1759,6 +1759,7 @@ TPREOF
     kapi_kuyruk "yerel giris noktasi (t_<ad>.n) bozuk!" bash tests/yerel_giris.sh ./tulpar
     kapi_kuyruk "sabit sekilli govde (t_<ad>.s) bozuk!" bash tests/sabit_sekil.sh ./tulpar
     kapi_kuyruk "sayi dizileri kutusuz baslamiyor!" bash tests/sayi_dizisi.sh ./tulpar
+    kapi_kuyruk "sabit boylu global float dizisi bozuk!" bash tests/sabit_dizi.sh ./tulpar
 
     # STRUCT `var` KACIS ANALIZI (K064): kacmayan `var q = mk()` ayirmasiz,
     # kacan kutulu; analiz kapaliyken ayirma gorulmeli (pozitif kontrol).

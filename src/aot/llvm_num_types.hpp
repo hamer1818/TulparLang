@@ -117,6 +117,36 @@ void num_pin_plan(ASTNode_C *fn, const FnNumInfo &info, const NumEnv &outer,
                   int (*pure)(const char *name, void *ctx), void *ctx,
                   NumPinPlan *out);
 
+// SABIT BOYLU GLOBAL FLOAT DIZISI (2026-12-26). `float[] x = array_fill(5, 0.0);`
+// ya da `float[] k = [0.5, 1.0];` ust duzeyde bir kez kuruluyor ve programin
+// HER kullanimi `x[e]` okumasi, KESIN float deger yazan `x[e] = v` / `op=`, ya da
+// len/print/toString argumani ise dizinin deposu hic degisemez: C'nin `static
+// double x[5]`i gibi durur (codegen: adres ve boy derleme zamani sabiti).
+// Baska her kullanim (atama, push, fonksiyona/kapanisa gecme, for-in, ayni adli
+// yerel...) adi dusurur.
+struct NumStaticArr {
+  ASTNode_C *decl = nullptr;
+  long long n = 0;
+  double fill = 0.0;          // init bossa butun elemanlar
+  std::vector<double> init;   // literal
+};
+struct NumForeign {
+  std::unordered_set<std::string> names;   // import edilen modullerde gecen her ad
+  std::unordered_set<std::string> funcs;   // modullerin tanimladigi fonksiyonlar
+  bool calls = false;   // bir modulun ust duzey kodu saf olmayan cagri yapiyor
+                        // (ana dosyanin fonksiyonuna girebilir)
+};
+// `pure`: diziye
+// dokunamayan ve kullanici kodu cagirmayan yerlesik mi (bildirimden ONCEKI
+// deyimlerde yalniz bunlara izin var).
+void num_static_float_arrays(ASTNode_C *program,
+                             const NumForeign &foreign,
+                             const NumEnv &outer,
+                             bool (*is_captured)(ASTNode_C *fn, const char *name,
+                                                 void *ctx),
+                             int (*pure)(const char *name, void *ctx), void *ctx,
+                             std::unordered_map<std::string, NumStaticArr> *out);
+
 // `name` bir dongunun (kosulu, artimi ve govdesi) icinde geciyor mu — ya da
 // dongulu bir govdede bir yerele aktariliyor mu (`int i = lo;`)?
 bool num_used_in_loop(ASTNode_C *body, const char *name);
