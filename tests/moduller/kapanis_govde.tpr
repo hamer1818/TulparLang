@@ -1,0 +1,63 @@
+// tests/modul_kapanis.test.tpr: modulun fonksiyonlari, ust duzey donguleri ve
+// ust duzey bloklari kapanis uretir. Ad secimi bilincli: `z`, `ortak`, `c`
+// ana dosyada da yakalanan ya da global olan adlar.
+import "kapanis_alt.tpr";
+
+// Ana dosyanin yakalanan blok yereli `ortak` ile ayni adli modul GLOBAL'i.
+int ortak = 9;
+func ortak_oku(): int { return ortak; }
+
+func sayac() {
+    int c = 5;
+    return () => { c = c + 1; return c; };
+}
+
+func paylasan() {
+    int n = 0;
+    return [() => { n = n + 1; return n; }, () => n];
+}
+
+func ic_ice(int p, str s) {
+    return (q) => {
+        return () => { p = p + q; return s + toString(p); };
+    };
+}
+
+func dongulu() {
+    var r = [];
+    for (int i = 0; i < 2; i++) { push(r, () => i); }
+    for (x in [10, 20]) { int y = x + 1; push(r, () => x + y); }
+    int w = 0;
+    while (w < 2) { int v = w * 7; push(r, () => v); w = w + 1; }
+    return r;
+}
+
+var for_fs = [];
+for (int zz = 7; zz < 9; zz++) { push(for_fs, () => zz); }
+
+var forin_fs = [];
+for (int i = 0; i < 2; i++) {
+    for (ad in ["a", "b"]) { push(forin_fs, () => ad + toString(i)); }
+}
+
+var while_fs = [];
+int tur = 0;
+while (tur < 2) { int v = tur * 3; push(while_fs, () => v); tur = tur + 1; }
+
+var blok_fs = [];
+if (true) {
+    int z = 4;
+    str t = "blok";
+    push(blok_fs, () => z);
+    push(blok_fs, () => { z = z + 1; return z; });
+    if (true) { float u = 1.5; push(blok_fs, () => t + toString(u)); }
+    push(blok_fs, () => { return () => z * 100; });
+}
+
+// Blok yereli donguden once bildirildi: PAYLASILIR; `i` iterasyonun kendisinin.
+var karma_fs = [];
+if (true) {
+    int taban = 50;
+    for (int i = 0; i < 2; i++) { push(karma_fs, () => taban + i); }
+    taban = 60;
+}

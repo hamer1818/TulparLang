@@ -39,6 +39,9 @@ tags: [component, backend, llvm]
   Lambda/fonksiyon gövdesine girerken dış çerçevenin döngü ortamları gizlenir
   (`loop_envs_enter_frame`). `for-in` değişkeni yakalanıyorsa indirgeme onu
   gövdede bildirir (atama yerine). Karar: [[Decisions]].
+- **Modül kendi çerçevesidir** (2026-12-26): analiz import edilen her modül AST'si için
+  `AST_IMPORT` kodgeninde koşar; modülün üst düzey blok yerelleri main'in değil modülün
+  ortam dizisindedir (anahtar: modülün program düğümü). [[Tuzaklar#7aj]]
 - Yakalanan değişkende `++`/`--` ortam yuvasından geçer
   (`codegen_captured_step`) — 2026-11-26'ya dek derleme hatasıydı.
 

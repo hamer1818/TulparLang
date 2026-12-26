@@ -1,0 +1,115 @@
+// Import edilen modulde uretilen kapanislar (2026-12-26, Tuzaklar 7aj).
+//
+// Yakalama analizi yalniz ana programin AST'si icin kosuyordu: modulun
+// kapanislari hicbir sey yakalamiyor, sessizce `null` donuyordu (yazanlar
+// cokuyordu). Kural: modulde yazilan kapanis ana dosyadakiyle ayni degeri verir.
+//
+// Ana dosya bilerek modullerle AYNI ADLI degiskenleri yakaliyor (`z`, `ortak`):
+// modulun ust duzey deyimleri main'in icine uretiliyor, yuvalar ana programin
+// tablosundan okunursa iki dosyanin degiskenleri karisir.
+// Pozitif kontrol: onceki derleyicide paket KIRMIZI.
+import "test";
+import "moduller/kapanis_govde.tpr";
+import "moduller/kapanis_takma.tpr" as km;
+
+var ana_fs = [];
+if (true) {
+    int ortak = 1;
+    int z = 2;
+    push(ana_fs, () => ortak);
+    push(ana_fs, () => { z = z + 1; return z; });
+}
+
+func run_fonksiyon_ici() {
+    var a = sayac();
+    var b = sayac();
+    assert_eq_int(a(), 6);
+    assert_eq_int(a(), 7);
+    assert_eq_int(b(), 6);
+
+    var p = paylasan();
+    var art = p[0];
+    var oku = p[1];
+    art();
+    art();
+    assert_eq_int(oku(), 2);
+
+    var d = ic_ice(3, "p");
+    var h = d(4);
+    assert_eq_str(h(), "p7");
+    assert_eq_str(h(), "p11");
+}
+
+func run_fonksiyon_dongusu() {
+    var r = dongulu();
+    var beklenen = [0, 1, 21, 41, 0, 7];
+    assert_eq_int(len(r), len(beklenen));
+    for (int k = 0; k < len(r); k++) { var f = r[k]; assert_eq_int(f(), beklenen[k]); }
+}
+
+func run_ust_duzey_dongu() {
+    var f0 = for_fs[0]; var f1 = for_fs[1];
+    assert_eq_int(f0(), 7);
+    assert_eq_int(f1(), 8);
+
+    var beklenen = ["a0", "b0", "a1", "b1"];
+    for (int k = 0; k < 4; k++) { var f = forin_fs[k]; assert_eq_str(f(), beklenen[k]); }
+
+    var w0 = while_fs[0]; var w1 = while_fs[1];
+    assert_eq_int(w0(), 0);
+    assert_eq_int(w1(), 3);
+}
+
+func run_ust_duzey_blok() {
+    var oku = blok_fs[0]; var art = blok_fs[1]; var ic = blok_fs[2]; var kat2 = blok_fs[3];
+    assert_eq_int(oku(), 4);
+    assert_eq_int(art(), 5);
+    assert_eq_int(oku(), 5);
+    assert_eq_str(ic(), "blok1.5");
+    var en_ic = kat2();
+    assert_eq_int(en_ic(), 500);
+
+    var k0 = karma_fs[0]; var k1 = karma_fs[1];
+    assert_eq_int(k0(), 60);
+    assert_eq_int(k1(), 61);
+}
+
+func run_ic_ice_import() {
+    var oku = alt_fs[0]; var art = alt_fs[1]; var d0 = alt_fs[2]; var d1 = alt_fs[3];
+    assert_eq_int(oku(), 300);
+    assert_eq_int(art(), 301);
+    assert_eq_int(oku(), 301);
+    assert_eq_int(d0(), 31);
+    assert_eq_int(d1(), 32);
+    var s = alt_sayac();
+    s();
+    assert_eq_int(s(), 32);
+}
+
+func run_takma_ad() {
+    var c = km.carpan(3);
+    assert_eq_int(c(2), 23);
+    var s = km.sayac();
+    assert_eq_int(s(), 71);
+    assert_eq_int(s(), 72);
+    var f = takma_fs[0];
+    assert_eq_int(f(), 710);
+}
+
+func run_ana_dosyayla_ayni_ad() {
+    assert_eq_int(ortak_oku(), 9);
+    assert_eq_int(ortak, 9);
+    var o = ana_fs[0]; var z = ana_fs[1];
+    assert_eq_int(o(), 1);
+    assert_eq_int(z(), 3);
+    assert_eq_int(z(), 4);
+}
+
+test("fonksiyon icindeki yakalama", "run_fonksiyon_ici");
+test("fonksiyon icindeki dongu", "run_fonksiyon_dongusu");
+test("ust duzey dongu", "run_ust_duzey_dongu");
+test("ust duzey blok", "run_ust_duzey_blok");
+test("ic ice import", "run_ic_ice_import");
+test("takma adli import", "run_takma_ad");
+test("ana dosyayla ayni adli degiskenler", "run_ana_dosyayla_ayni_ad");
+test_summary();
