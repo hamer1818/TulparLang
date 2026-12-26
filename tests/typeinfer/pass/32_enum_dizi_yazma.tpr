@@ -1,0 +1,90 @@
+// 40_enum_dizi_yazma'nin pozitif ikizi (K027): `Renk[]`e yazma denetleniyor,
+// ama dogru ya da turu bilinemeyen yazmaya tani YOK.
+enum Renk { A, B, C }
+enum Sekil { KARE, DAIRE }
+
+// Ayni enum: bildirim, atama, eleman, push (iki yazimi da), arguman, donus.
+Renk[] rs = [Renk.A, Renk.B];
+Renk[] kopya = rs;
+rs = [Renk.C, Renk.B];
+rs = kopya;
+rs[0] = Renk.C;
+rs[1] = rs[0];
+rs[1] = rs[0] - 1;
+push(rs, Renk.A);
+rs.push(kopya[0]);
+func ilk(Renk[] ps): Renk { return ps[0]; }
+func uret(): Renk[] { return [Renk.B]; }
+func gecir(Renk[] ps): Renk[] { ps[0] = Renk.B; return ps; }
+rs = uret();
+rs = gecir(rs);
+rs = true ? rs : uret();
+print(ilk(rs) + ilk([Renk.C]));
+
+// Bos literal ve baslaticisiz bildirim: sabit boyun dolgu sifirlari `int[]`
+// yazimi sayilmaz.
+Renk[] bos = [];
+Renk[] baslaticisiz;
+Renk[3] sabit;
+bos = [];
+push(bos, Renk.A);
+push(baslaticisiz, Renk.B);
+sabit[2] = Renk.C;
+func bosalt(): Renk[] { return []; }
+func yerel(): int { Renk[2] s; s[0] = Renk.B; return s[0] + length(bosalt()); }
+print(length(bos) + length(baslaticisiz) + sabit[2] + yerel());
+
+// `Renk[]` -> `int[]` serbest (enum -> int gibi); sonrasinda duz int de yazilir.
+int[] sayilar = rs;
+sayilar = uret();
+func topla(int[] xs): int { return xs[0]; }
+func duzlestir(Renk[] ps): int[] { return ps; }
+print(topla(rs) + topla(duzlestir(rs)));
+int[] ayri = [1];
+ayri[0] = Renk.B;
+push(ayri, Sekil.DAIRE);
+push(ayri, 7);
+
+// Tipi dinamik deger (json / var parametre / array).
+json dj = 1;
+json djs = [0, 1];
+array ham = [0, 1];
+func tipsiz(x, xs) {
+    Renk[] a = xs;
+    a[0] = x;
+    push(a, x);
+    return a[0];
+}
+Renk[] d1 = djs;
+Renk[] d2 = ham;
+Renk[] d3 = [Renk.A, dj];
+Renk[] d4 = array_fill(3, Renk.B);
+d1 = djs;
+d2[0] = dj;
+push(d2, dj);
+d4[0] = djs[1];
+print(tipsiz(1, [0]) + length(d1) + length(d2) + length(d3) + length(d4));
+
+// Etiketi bilinmeyen dizi ("?[]"): tuple alani, bostan baslayan `var`.
+func ikili(): (Renk[], int) { return [Renk.C], 1; }
+var tup = ikili();
+Renk[] t1 = tup._0;
+var biriken = [];
+push(biriken, Renk.A);
+Renk[] t2 = biriken;
+Renk[] t3, int n3 = ikili();
+print(length(t1) + length(t2) + t3[0] + n3);
+
+// Lambdanin `return`u cevreleyen fonksiyonun enum donusuyle denetlenmez.
+func cevre(): Renk[] {
+    var f = () => { return [1, 2]; };
+    var g = () => { return 5; };
+    print(length(f()) + g());
+    return [Renk.A];
+}
+func cevre2(): Renk {
+    var g = () => { return 5; };
+    print(g());
+    return Renk.A;
+}
+print(length(cevre()) + cevre2());

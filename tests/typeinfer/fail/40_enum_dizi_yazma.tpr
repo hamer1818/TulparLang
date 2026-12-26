@@ -1,0 +1,59 @@
+// Beklenen: `Renk[]`e YAZMA da nominal (K027). Bildirilen `Renk[]`e
+// guveniliyor, yazilan deger denetlenmiyordu: `Renk[] rs = [1, 2];` tanisiz
+// geciyor, sonra `Renk t = rs[0]` de sessiz kaliyordu (pozitif ikizi pass/32).
+
+// EXPECT: [typecheck]
+// EXPECT: Type mismatch in declaration of 'b_literal': expected enum Renk[], got arrayInt
+// EXPECT: Type mismatch in declaration of 'b_karisik': expected enum Renk[], got arrayInt
+// EXPECT: Type mismatch in declaration of 'b_duz': expected enum Renk[], got arrayInt
+// EXPECT: Type mismatch in declaration of 'b_aralik': expected enum Renk[], got arrayInt
+// EXPECT: Type mismatch in declaration of 'b_sabit': expected enum Renk[], got arrayInt
+// EXPECT: Type mismatch in declaration of 'b_baska': expected enum Renk[], got enum Sekil[]
+// EXPECT: Type mismatch in declaration of 'b_baska_literal': expected enum Renk[], got enum Sekil[]
+// EXPECT: Type mismatch in declaration of 'b_yerel': expected enum Renk[], got enum Sekil[]
+// EXPECT: Type mismatch in assignment to 'rs': expected enum Renk[], got arrayInt
+// EXPECT: Type mismatch in assignment to 'rs': expected enum Renk[], got enum Sekil[]
+// EXPECT: Element type mismatch: array holds enum Renk, assigned int at line 44
+// EXPECT: Element type mismatch: array holds enum Renk, assigned enum Sekil at line 45
+// EXPECT: Element type mismatch: array holds enum Renk, assigned int at line 46
+// EXPECT: Argument 2 of 'push': expected enum Renk, got int at line 47
+// EXPECT: Argument 2 of 'push': expected enum Renk, got enum Sekil at line 48
+// EXPECT: Argument 2 of 'push': expected enum Renk, got int at line 49
+// EXPECT: Argument 1 of 'al': expected enum Renk[], got arrayInt
+// EXPECT: Argument 1 of 'al': expected enum Renk[], got enum Sekil[]
+// EXPECT: Return type mismatch in 'don_duz': expected enum Renk[], got arrayInt
+// EXPECT: Return type mismatch in 'don_baska': expected enum Renk[], got enum Sekil[]
+
+enum Renk { A, B }
+enum Sekil { KARE, DAIRE }
+
+int[] sayilar = [0, 1];
+Sekil[] sekiller = [Sekil.KARE, Sekil.DAIRE];
+
+Renk[] b_literal = [1, 2];
+Renk[] b_karisik = [Renk.A, 1];
+Renk[] b_duz = sayilar;
+Renk[] b_aralik = range(3);
+Renk[2] b_sabit = [0, 1];
+Renk[] b_baska = sekiller;
+Renk[] b_baska_literal = [Sekil.KARE];
+
+Renk[] rs = [Renk.A, Renk.B];
+rs = [1, 2];
+rs = sekiller;
+rs[0] = 5;
+rs[0] = Sekil.KARE;
+rs[1] = sayilar[0];
+push(rs, 5);
+push(rs, sekiller[0]);
+rs.push(6);
+
+func al(Renk[] ps): int { return ps[0]; }
+func don_duz(): Renk[] { return [1]; }
+func don_baska(Sekil[] ss): Renk[] { return ss; }
+func yerel() { Renk[] b_yerel = sekiller; print(b_yerel[0]); }
+print(al(sayilar));
+print(al(sekiller));
+don_duz();
+don_baska(sekiller);
+yerel();

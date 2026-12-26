@@ -13,6 +13,15 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — enum dizisine yanlış değer yazmak tanısız geçiyordu
+
+- `Renk[] rs = [1, 2];`, `Renk[] rs = sekiller;` (`Sekil[]`), aynı değerlerin atanması, argüman olarak verilmesi ya da
+  döndürülmesi, `rs[0] = 5;`, `rs[0] = Sekil.KARE;` ve `push(rs, 5);` artık raporlanır (`expected enum Renk[], got
+  arrayInt`, `array holds enum Renk, assigned int`). `--strict` kullanan ve bunları yapan program artık derlenmez.
+- `Renk[]` → `int[]` serbest kalır; boş literale, enum'u bilinemeyen diziye ve tipi dinamik (`json`, `var`, `array`)
+  değere tanı verilmez.
+- Enum döndüren fonksiyonun içindeki lambdanın `return 5;`i yanlışlıkla fonksiyonun dönüş tipiyle denetleniyordu; düzeldi.
+
 ### Düzeltildi — tip denetleyicisi blok kapsamını izliyor
 
 - İçteki bildirim (`if (s > 0) { int gz = 1; }`, `for (int gz = 0; ...)`, fonksiyon parametresi) kapsam bitince dıştaki

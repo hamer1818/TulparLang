@@ -119,6 +119,11 @@ static bool is_enum_array_tag(const std::string &tag) {
   return tag.size() > 2 && tag.compare(tag.size() - 2, 2, "[]") == 0;
 }
 
+// Dizi etiketinden eleman etiketi: "Renk[]" -> "Renk", "?[]" -> "?", digeri "".
+static std::string enum_elem_tag(const std::string &tag) {
+  return is_enum_array_tag(tag) ? tag.substr(0, tag.size() - 2) : "";
+}
+
 // Bildirilen tip + ayristiricinin enum adi -> etiket.
 static std::string enum_tag(DataType type, const std::optional<std::string> &name) {
   if (!name) return "";
@@ -232,8 +237,7 @@ static std::string enum_name_of(TypeInferContext *ctx, const ASTNode *expr) {
     size_t fi = 0;
     if (const StructTypeInfo *st = tuple_field_of(ctx, expr, &fi))
       return unknown_enum_tag(st->field_types[fi]);
-    const std::string tag = enum_name_of(ctx, acc->object.get());
-    return is_enum_array_tag(tag) ? tag.substr(0, tag.size() - 2) : "";
+    return enum_elem_tag(enum_name_of(ctx, acc->object.get()));
   }
   if (const auto *un = as_node<UnaryOp>(expr)) {
     if (un->op != TOKEN_AWAIT) return "";
@@ -381,12 +385,15 @@ static std::string resolve_call_name(TypeInferContext *ctx, const FunctionCall *
 
 // true: `want` enum'lu bir yuvaya (tip `got`, enum adi `got_enum`) yazilamaz.
 static bool enum_mismatch(const std::string &want, DataType got, const std::string &got_enum) {
-  if (want.empty() || want == kEnumBelirsiz || got_enum == kEnumBelirsiz) return false;
-  // Dizinin kendisi (`Renk[]` yuvasi / degeri) burada denetlenmiyor: tip
-  // uyusmazligini genel denetim soyler.
-  if (is_enum_array_tag(want) || is_enum_array_tag(got_enum)) return false;
-  if (!got_enum.empty()) return got_enum != want;
-  return got == TYPE_INT;
+  if (want.empty() || want[0] == kEnumBelirsiz[0]) return false;
+  const bool want_array = is_enum_array_tag(want);
+  // Etiketsiz deger: yalniz duz int (dizi yuvasinda duz int[]) reddedilir.
+  // Tipi dinamik (json / array / bilinmeyen) deger ve `[]` buradan gecer.
+  if (got_enum.empty()) return got == (want_array ? TYPE_ARRAY_INT : TYPE_INT);
+  if (got_enum[0] == kEnumBelirsiz[0]) return false;
+  // Skaler <-> dizi: tip uyusmazligini genel denetim soyler.
+  if (want_array != is_enum_array_tag(got_enum)) return false;
+  return got_enum != want;
 }
 
 static std::string enum_label(DataType t, const std::string &e);
@@ -730,7 +737,10 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
     auto old_symbols = ctx->symbols;
     auto old_enums = ctx->enum_symbols;
     auto old_ret = ctx->current_return_type;
+    // Lambdanin `return`u cevreleyen fonksiyonun donusu degildir.
+    const std::string old_ret_enum = ctx->current_return_enum;
     ctx->current_return_type = TYPE_UNKNOWN;
+    ctx->current_return_enum.clear();
     for (const auto &param : lam->parameters) {
       TypeSymbol sym = { param.type, param.custom_type, true, false };
       ctx->symbols[param.name] = sym;
@@ -746,6 +756,7 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
     ctx->symbols = old_symbols;
     ctx->enum_symbols = old_enums;
     ctx->current_return_type = old_ret;
+    ctx->current_return_enum = old_ret_enum;
     return TYPE_UNKNOWN;
   }
 
@@ -1245,15 +1256,20 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
             report_future_misuse(ctx, w, call->loc.line);
             continue;
           }
-          // K027: enum parametre.
-          {
-            auto pe = ctx->fn_param_enum.find(effective_name);
-            if (pe != ctx->fn_param_enum.end() && i < (int)pe->second.size() &&
-                i < (int)arg_nodes.size()) {
+          // K027: enum parametre. Yerlesik `push(rs, v)`de v'nin beklenen
+          // enum'u dizinin elemanindan gelir.
+          if (i < (int)arg_nodes.size()) {
+            std::string pe;
+            auto it = ctx->fn_param_enum.find(effective_name);
+            if (it != ctx->fn_param_enum.end() && i < (int)it->second.size())
+              pe = it->second[i];
+            else if (i == 1 && effective_name == "push" && !ctx->user_functions.count("push"))
+              pe = enum_elem_tag(enum_name_of(ctx, arg_nodes[0]));
+            if (!pe.empty()) {
               const std::string ae = enum_name_of(ctx, arg_nodes[i]);
-              if (enum_mismatch(pe->second[i], arg_type, ae)) {
+              if (enum_mismatch(pe, arg_type, ae)) {
                 report_error(ctx, "Argument %d of '%s': expected enum %s, got %s at line %d",
-                             i + 1, call->name.c_str(), pe->second[i].c_str(),
+                             i + 1, call->name.c_str(), pe.c_str(),
                              enum_label(arg_type, ae).c_str(), call->loc.line);
                 continue;
               }
@@ -1533,10 +1549,11 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
         }
       } else if (decl->enum_type) {
         // K027: nominal enum (bkz. enum_mismatch).
+        const std::string want = enum_tag(declared_type, decl->enum_type);
         const std::string ie = enum_name_of(ctx, decl->initializer.get());
-        if (enum_mismatch(*decl->enum_type, init_type, ie)) {
+        if (enum_mismatch(want, init_type, ie)) {
           report_error(ctx, "Type mismatch in declaration of '%s': expected enum %s, got %s at line %d",
-                       decl->name.c_str(), decl->enum_type->c_str(),
+                       decl->name.c_str(), want.c_str(),
                        enum_label(init_type, ie).c_str(), decl->loc.line);
         }
       }
@@ -1635,6 +1652,15 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
                        "Element type mismatch: array holds %s, assigned %s at line %d",
                        datatype_to_string(want), datatype_to_string(got),
                        assign->loc.line);
+        } else {
+          // K027: `rs[0] = 5;` / `rs[0] = Sekil.KARE;` (rs `Renk[]`).
+          const std::string we = enum_name_of(ctx, assign->target.get());
+          const std::string ge = enum_name_of(ctx, assign->value.get());
+          if (enum_mismatch(we, got, ge)) {
+            report_error(ctx,
+                         "Element type mismatch: array holds enum %s, assigned %s at line %d",
+                         we.c_str(), enum_label(got, ge).c_str(), assign->loc.line);
+          }
         }
       }
       infer_expr(ctx, assign->value.get());
