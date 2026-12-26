@@ -39,6 +39,10 @@ tags: [component, backend, llvm]
   Lambda/fonksiyon gövdesine girerken dış çerçevenin döngü ortamları gizlenir
   (`loop_envs_enter_frame`). `for-in` değişkeni yakalanıyorsa indirgeme onu
   gövdede bildirir (atama yerine). Karar: [[Decisions]].
+- **Yakalanan kutusuz struct (2026-12-26):** ortam yuvası bir `ObjStruct` tutar, alanları `st->llvm_type`
+  yerleşiminde (`emit_captured_struct_new`). `get_local` o alanlara işaretçi üretir; böylece tipli struct yolları
+  (alan, atama, yöntem, `==`, `match`, argüman) alloca'daki struct'la ortak. `LocalVar::value` boş,
+  `struct_type_name` dolu (`captured_struct_var`). Kutulu struct (`str` alanlı) yuvada sıradan nesnedir.
 - Yakalanan değişkende `++`/`--` ortam yuvasından geçer
   (`codegen_captured_step`) — 2026-11-26'ya dek derleme hatasıydı.
 

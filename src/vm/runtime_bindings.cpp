@@ -2026,6 +2026,13 @@ static_assert(offsetof(ObjArray, items_) == 16, "ObjArray::items_ @16 olmali (32
 static_assert(offsetof(ObjArray, idata) == 20, "ObjArray::idata @20 olmali (32-bit)");
 static_assert(offsetof(ObjArray, elem_bits) == 24, "ObjArray::elem_bits @24 olmali (32-bit)");
 #endif
+// Yakalanan struct'in alanlarina codegen dogrudan erisir (llvm_backend.cpp
+// emit_obj_struct_fields_ptr).
+#if UINTPTR_MAX > 0xFFFFFFFFu
+static_assert(offsetof(ObjStruct, fields) == 24, "ObjStruct::fields @24 olmali");
+#else
+static_assert(offsetof(ObjStruct, fields) == 16, "ObjStruct::fields @16 olmali (32-bit)");
+#endif
 // Codegen ayni sabiti kullanir (llvm_backend.cpp kArrElemF64).
 static_assert(ARR_ELEM_F64 == -64, "ARR_ELEM_F64 codegen'deki kArrElemF64 ile ayni olmali");
 static_assert(ARR_ELEM_STR == -8, "ARR_ELEM_STR codegen'deki kArrElemStr ile ayni olmali");

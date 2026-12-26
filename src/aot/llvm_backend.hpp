@@ -29,6 +29,8 @@ typedef struct {
   // native LLVM struct type, this points at the registered StructTypeEntry's
   // name so field access can resolve fields against the layout. NULL for
   // regular VMValue locals (the historical default path).
+  // Kapanisin yakaladigi struct'ta `value` bos: depo ortam yuvasindaki
+  // ObjStruct'tir ve get_local onun alanlarina isaretci uretir.
   char *struct_type_name;
   // Tipli STRUCT DIZISI yereli (`Dusman[] d`, P1.1): eleman struct'inin adi.
   // Degerin kendisi siradan bir VMValue yuvasi (OBJ_STRUCT_ARRAY tutamaci);
@@ -837,7 +839,7 @@ void add_local_typed(LLVMBackend *backend, const char *name, LLVMValueRef val,
                      InferredType type, LLVMValueRef native_val);
 LLVMValueRef get_local(LLVMBackend *backend, const char *name);
 LocalVar *get_local_var(LLVMBackend *backend, const char *name);
-void add_local_captured(LLVMBackend *backend, const char *name, LLVMValueRef env_ptr, int slot_index, struct ASTNode_C *decl_func);
+void add_local_captured(LLVMBackend *backend, const char *name, LLVMValueRef env_ptr, int slot_index, struct ASTNode_C *decl_func, const char *struct_name = nullptr);
 InferredType get_local_type(LLVMBackend *backend, const char *name);
 LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node);
 LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node);

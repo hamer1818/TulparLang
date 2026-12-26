@@ -13,6 +13,17 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — struct parametreyi yakalayan kapanış süreci çökertiyordu
+
+- `func t(P p) { var f = () => p.x; print(f()); }` SIGSEGV (139) ile düşüyor ya da sessizce `0` veriyordu: `int`/`float`/
+  `bool` alanlı struct parametre yakalanmıyor, kapanış başka fonksiyonun yığınını okuyordu.
+- Yakalanan struct (parametre, lambda parametresi, yerel) artık yakalanmayanla aynı davranır. Yakalanan **yerelde** bunlar
+  yanlıştı: `P b = a` ve `a = b` kopya değil takma addı; `v.a = 1; v.a / 2` (float alan) `0` veriyordu; `P p;` yazınca
+  çöküyordu; yöntem çağrısı (`p.alan()`) ve `P[]`'ye ekleme derlenmiyordu; `print(p)` tip adını yazmıyordu.
+- `(P p) => ...` lambda parametresi, adlı fonksiyondaki gibi **kopyadır**: gövdede `p.x = ...` yazmak dizi elemanını ya da
+  çağıranın yakalanmış değişkenini artık değiştirmez. `str`/dizi alanlı struct referans kalır (SPEC §8.1).
+- Kapı: `tests/struct_yakalama.test.tpr`.
+
 ### Düzeltildi — tip denetleyicisi blok kapsamını izliyor
 
 - İçteki bildirim (`if (s > 0) { int gz = 1; }`, `for (int gz = 0; ...)`, fonksiyon parametresi) kapsam bitince dıştaki
