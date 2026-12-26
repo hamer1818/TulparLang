@@ -49,6 +49,14 @@ tag still works;
   Bildiriminden önce okunan global (blok kapandıktan sonra ya da `{ int x = x + 1; }` içinde de) hâlâ raporlanır.
   Üretilen kod değişmedi.
 
+### Düzeltildi — import edilen modüldeki kapanışlar yakalama yapmıyordu
+
+- Modülde yazılan kapanış, yakaladığı değişkeni sessizce `null` okuyordu; ona yazan kapanış ya da üst düzey blokta
+  üretilen kapanış programı çökertebiliyordu. Artık fonksiyon içinde, üst düzey döngüde ve üst düzey blokta ana
+  dosyadakiyle aynı sonucu verir; iç içe ve takma adlı (`as`) import'larda da.
+- Modülün değişkenleri, ana dosyada yakalanan aynı adlı blok yereliyle karışmaz.
+- Kapı: `tests/modul_kapanis.test.tpr`.
+
 ### Düzeltildi — tip denetleyicisi blok kapsamını izliyor
 
 - İçteki bildirim (`if (s > 0) { int gz = 1; }`, `for (int gz = 0; ...)`, fonksiyon parametresi) kapsam bitince dıştaki

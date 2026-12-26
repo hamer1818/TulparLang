@@ -2781,3 +2781,16 @@ ad → yuva olduğu için gölge, dıştaki değişkenin yuvasına yazıyordu.
 `enter_scope` ya da bağlama biçimi (`add_local`) eklenirse çözücüde de eklenmeli; ayrışırlarsa lambda yine yabancı alloca okur.
 **Ders:** "şu biçim doğru çalışıyor" gözlemi geçersiz IR'de kanıt değildir; aynı biçimi iki kez yan yana koy.
 Kapı `tests/golge_yakalama.test.tpr`. [[AOT Backend]]
+
+## 7al. Ana programa koşan her analiz modül AST'sine de koşmalı — modülde kapanış hep `null` (2026-12-26)
+Yakalama analizi `llvm_backend_compile`'ın başında yalnız ana programın AST'sini geziyordu. Modül AST'leri `AST_IMPORT`
+kodgeninde işleniyor, `cd->slots`'ta hiç kayıtları yoktu: kapanış başka LLVM fonksiyonunun alloca'sını okuyup tanısız `null`
+dönüyor, yazan kapanış çöküyordu. Kapanış testlerinin hepsi tek dosyaydı, o yüzden yeşildi (modül struct'ları ile aynı sınıf,
+[[Tuzaklar#7e]]). Analizi modülde çağırmak tek başına **yetmez**: modülün üst düzey deyimleri main'in LLVM fonksiyonuna
+üretilir ama yuvaları **modül düğümüyle** anahtarlıdır. `AST_IMPORT` bu yüzden modül süresince `current_function_node`'u
+modüle (ve sayı yuvası kanıtının `NumState::root`'unu da) çevirir, modülün blok yerelleri için ayrı ortam dizisi kurar (`current_env_ptr`), `func_stack` ile döngü ortamlarını
+boşaltır ve sonunda hepsini geri koyar. Sabotaj: düğüm ana programda bırakılınca paket SIGSEGV veriyor. Analiz imzalardan
+(Pass 0.15) **önce** koşmalı, çünkü yerel giriş seçimi yuvalara bakıyor. Yan kazanç: int döngü sürümleme (`iv_try_version`)
+modülün üst düzey döngüsünü artık modülün kendi gövdesine göre kanıtlıyor, ana programınkine göre değil.
+**Kural:** `llvm_backend_compile`'ın başına ana program AST'si için bir ön geçiş eklerken sor: modül de aynısını istiyor mu?
+Testini iki dosyayla yaz ve iki dosyada **aynı adı** kullan. Kapı: `tests/modul_kapanis.test.tpr`. [[Testing]]

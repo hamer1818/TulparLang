@@ -1,0 +1,14 @@
+// tests/modul_kapanis.test.tpr: ic ice import edilen modul. Yakalanan ust
+// duzey blok yereli `z`, ust modulde ve ana dosyada da var (ayri degiskenler).
+var alt_fs = [];
+if (true) {
+    int z = 300;
+    push(alt_fs, () => z);
+    push(alt_fs, () => { z = z + 1; return z; });
+}
+for (z in [31, 32]) { push(alt_fs, () => z); }
+
+func alt_sayac() {
+    int c = 30;
+    return () => { c = c + 1; return c; };
+}

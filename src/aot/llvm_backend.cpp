@@ -18560,6 +18560,42 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
         backend->source_text = imod->source.c_str();
         backend->source_filename = imod->diag_file.c_str();
 
+        // MODUL KENDI CERCEVESI (Tuzaklar 7al, 2026-12-26). Yakalama analizi
+        // yalniz ana programin AST'si icin kosuyordu: modulun hicbir
+        // fonksiyonunda / ust duzey blogunda yuva yoktu, kapanislar sessizce
+        // `null` okuyordu. Modul basina bir kez kosar (yukaridaki `islenen`
+        // tekillestirmesi: bir modulun kodu bir kez uretilir) ve imzalardan
+        // (Pass 0.15) ONCE, cunku yerel giris secimi yuvalara bakiyor.
+        //
+        // Ust duzey deyimler main'in LLVM fonksiyonuna uretiliyor ama yuvalari
+        // MODUL dugumuyle anahtarli; current_function_node da modul olmali.
+        // Ana program dugumu kalsaydi modulun `z`si, ana dosyanin yakalanan
+        // ayni adli blok yerelinin yuvasini alirdi. Lambda zinciri modulde
+        // biter (func_stack / dongu ortamlari ice aktaranindir).
+        CaptureResolver((CaptureData *)backend->capture_data).run(module_ast);
+        struct ModulCercevesi {
+          LLVMBackend *b;
+          ASTNode_C *fn;
+          LLVMValueRef env;
+          FuncStackNode *stack;
+          void *loops;
+          ASTNode_C *num_root;
+          ~ModulCercevesi() {
+            num_state(b)->root = num_root;
+            loop_envs_leave_frame(b, loops);
+            b->func_stack = stack;
+            b->current_env_ptr = env;
+            b->current_function_node = fn;
+          }
+        } modul_cercevesi{backend, backend->current_function_node,
+                          backend->current_env_ptr, backend->func_stack,
+                          loop_envs_enter_frame(backend),
+                          num_state(backend)->root};
+        num_state(backend)->root = module_ast;  // sayi yuvasi kaniti da
+        backend->current_function_node = module_ast;
+        backend->current_env_ptr = nullptr;
+        backend->func_stack = nullptr;
+
         // Pass 0.1: Pre-scan for Global Variables (Forward Declaration).
         // Ana programla AYNI kural (predeclare_top_level_global): tipli int,
         // tipli struct (`Vec3 g`) ve struct dizisi (`D[] ds`) globalleri
@@ -18645,6 +18681,12 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
             selfrec_finish(backend, fn, rec);
           }
         }
+
+        // Modulun yakalanan ust duzey BLOK yerellerinin ortami (main'inkinin
+        // modul karsiligi; dongulerinki loop_env_push ile ayri kurulur).
+        if (const int nslots = loop_env_table_size(backend, module_ast))
+          backend->current_env_ptr =
+              emit_new_env(backend, LLVMConstNull(backend->ptr_type), nslots);
 
         // Pass 2: Execute top-level statements in current scope (skip funcs and imports)
         for (int i = 0; i < module_ast->statement_count; i++) {
