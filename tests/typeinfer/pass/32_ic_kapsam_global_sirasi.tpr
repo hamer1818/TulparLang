@@ -1,0 +1,23 @@
+// Ayni adli global DAHA ASAGIDA bildirilmis olsa da, acik bir ic kapsamin
+// yereli o global degildir: "NOT YET INITIALISED" denetimi yalniz ada
+// bakiyordu ve asagidaki dogru programi --strict altinda reddediyordu
+// (olculdu 2026-12-25; program 0 1 5 basiyordu).
+for (int i = 0; i < 2; i++) { print(i); }
+int i = 5;
+print(i);
+
+if (i == 5) {
+    int toplam = 7;
+    if (toplam > 0) { print(toplam + 1); }   // dis blogun yereli, ic bloktan
+}
+int toplam = 9;
+print(toplam);
+
+int n = 0;
+while (n < 1) {
+    int kare = n + 3;
+    print(kare);
+    n = n + 1;
+}
+int kare = 16;
+print(kare);
