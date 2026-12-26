@@ -2817,3 +2817,13 @@ async 16 baytlık sonuç yuvasının dışına yazdı (SIGSEGV).
 çıkıyorsa bu sınıftır.
 **Kural:** bir ABI uyuşmazlığını bir çağrı yolunda düzeltince aynı sembolü alan öbür yolları ara (`"t_%s"`).
 `tests/async_struct.test.tpr`. [[AOT Backend]] [[Async Runtime]]
+
+## 7ao. Runtime'da "bilmediğim tür" dalı sessiz bir cevap vermemeli — struct `==` hep false (2026-12-26)
+`vm_binary_op`'un `==` dalı int/float/bool/dizgiyi karşılaştırıp gerisine `false` diyordu; kutusuz struct da kutulanıp aynı
+dala düşüyordu. `a == a` `false`, uyarı yok, çıkış 0. Aynı kural üç yerde kopya duruyordu (`==`, `!=`, `vm_values_equal`).
+**Düzeltme:** kutusuz çift codegen'de alan alan (`emit_struct_equality`), gerisi `struct_values_equal`. İç alanlar kimlikle değil
+**içerikle** karşılaştırılır: global'e atama/thread/async derin kopya çıkardığı için kimlik aynı değere "farklı" derdi.
+**Aynı turda iki ABI dolgusu:** eksik argümana her zaman 16 baytlık kutulu 0 veriliyordu, struct parametresi yerleşim
+işaretçisi beklediğinden 3. alandan sonrası yığın çöpüydü; `thread_create` işçiyi tek argümanla çağırdığından ikinci parametre
+çöp işaretçiydi (SIGSEGV). **Kural:** "eksik argümanı doldur" kodu parametrenin ABI'sine bakmalı, tek sabit yetmez.
+Kapı: `tests/struct_esitlik.test.tpr`. [[AOT Backend]]

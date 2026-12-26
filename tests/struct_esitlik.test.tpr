@@ -1,0 +1,119 @@
+// Struct `==` / `!=`, eksik struct argumani, cok parametreli thread iscisi
+// (2026-12-26). Ucu de sessizdi: `a == a` false, `f(1)`in struct'i yigin copu,
+// iki parametreli isci SIGSEGV.
+import "test";
+
+struct U { int a; int b; }
+struct V { int a; int b; }
+struct F { float x; bool b; int n; float y; int z; }
+struct K { f32 x; i32 i; bool b; }
+struct S { str ad; int n; }
+struct O { str ad; S ic; int[] xs; U[] us; json j; }
+
+func esit(U p, U q): bool { return p == q; }
+func esit_dinamik(p, q) { return p == q; }
+func esit_s(S p, S q) { return p == q; }
+func yap(int a, int b): U { U u = { a: a, b: b }; return u; }
+async func yap_async(int a): U { await sleep_async(1); U u = { a: a, b: 2 }; return u; }
+func o_yap(int son): O {
+    O o = { ad: "o", ic: { ad: "i", n: 1 }, xs: [1, 2, son], us: [{ a: 1, b: 2 }], j: {"k": [1, {"z": null}]} };
+    return o;
+}
+
+struct Dort { int a; int b; int c; int d; }
+func dort(int k, Dort u): int { return k * 10000 + u.a * 1000 + u.b * 100 + u.c * 10 + u.d; }
+func iki_struct(Dort u, F f): float { u.d = u.d + 5; return u.a + u.d + f.x + f.y; }
+func yigini_kirlet(int n): int { int[] d = []; for (int i = 0; i < 40; i++) { push(d, n + i); } return d[n % 40]; }
+
+func iki(a, b) { return [a, b]; }
+func uc(a, b, c) { b = 1; return [a, b, c]; }
+func iki_int(int a, int b): int { return a * 10 + b; }
+func tek_int(int a): int { return a + 1; }
+func struct_isci(U u, int k, U v) { return u.a * 100 + v.a * 10 + v.b; }
+func sifir() { return 7; }
+
+test("kutusuz struct: yerel, parametre, cagri, literal", () => {
+    U a = { a: 1, b: 2 }; U b = { a: 1, b: 2 }; U c = { a: 1, b: 3 };
+    assert(a == a, "a==a"); assert(a == b, "a==b"); assert(!(a == c), "a==c");
+    assert(!(a != b), "a!=b"); assert(a != c, "a!=c");
+    assert(esit(a, b), "param"); assert(!esit(a, c), "param farkli");
+    assert(yap(1, 2) == a, "cagri"); assert(yap(1, 2) == yap(1, 2), "iki cagri");
+    assert(a == { b: 2, a: 1 }, "literal"); assert({ a: 1, b: 3 } == c, "literal sol");
+    assert({ a: 1 } != a, "eksik alan 0");
+    assert_eq_str(toString(a == b), "true");
+    b.b = 9; assert(a != b, "yazmadan sonra");
+});
+
+test("kutusuz struct: dizi elemani, pop, dinamik, kapanis, await", () => {
+    U[] d = [{ a: 1, b: 2 }, { a: 1, b: 2 }, { a: 5, b: 6 }];
+    assert(d[0] == d[1], "eleman"); assert(d[0] != d[2], "eleman farkli");
+    U son = { a: 5, b: 6 };
+    assert(d[2] == pop(d), "sol deger pop'tan once okunur");
+    assert_eq_int(len(d), 2);
+    var v = d[0]; var w = [son, son];
+    assert(v == d[1], "var"); assert(d[1] == v, "var sag"); assert(v != son, "var farkli");
+    assert(w[0] == w[1], "tipsiz dizi"); assert(w[0] == son, "tipsiz eleman");
+    assert(esit_dinamik(d[0], d[1]), "tipsiz parametre"); assert(!esit_dinamik(son, d[0]), "tipsiz farkli");
+    var f = () => son == w[1]; assert(f(), "yakalanan"); son.a = 0; assert(!f(), "yakalanan yazildi");
+    U z = { a: 3, b: 2 };
+    assert(await yap_async(3) == z, "await");
+});
+
+test("float ve bool alan, kucuk alanli struct", () => {
+    F a = { x: 0.1, b: true, n: 1, y: -0.0, z: 3 }; F b = a; b.y = 0.0;
+    assert(a == b, "-0.0 == 0.0"); b.b = false; assert(a != b, "bool alan");
+    F n = a; n.x = sqrt(-1.0);
+    assert(n != n, "NaN hicbir seye esit degil"); assert(!(n == n), "NaN ==");
+    var nv = n; assert(!(nv == nv), "kutulu NaN");
+    K k = { x: 0.1, i: 7, b: true }; K l = { x: 0.1, i: 7, b: true };
+    assert(k == l, "f32/i32"); l.i = 8; assert(k != l, "i32 farkli");
+    K[] ks = [k, l]; assert(ks[0] == k && ks[1] == l && ks[0] != ks[1], "f32 dizi");
+});
+
+test("str / dizi / ic ice alanli struct icerikle karsilastirilir", () => {
+    S a = { ad: "p" + toString(1), n: 1 }; S b = { ad: "p1", n: 1 }; S c = { ad: "p2", n: 1 };
+    assert(a == a && a == b && a != c && !(a == c), "str alanli"); assert(esit_s(a, b), "param");
+    S bos; S sifirli; assert(bos == sifirli, "bos"); bos.n = 0; assert(bos == sifirli, "yazilmamis alan 0 okunur");
+    array sd = [a, c]; assert(sd[0] == b && sd[1] != b, "dizide");
+    assert(o_yap(3) == o_yap(3), "derin"); assert(o_yap(3) != o_yap(4), "derin dizi farki");
+    O x = o_yap(3); O y = o_yap(3);
+    y.j["k"][1]["z"] = 1; assert(x != y, "json alani farki");
+    json dongu = {}; dongu["ben"] = dongu; x.j = dongu; y = x; assert(x == y, "dongusel deger");
+});
+
+test("tip farki ve json", () => {
+    U u = { a: 1, b: 2 }; V v = { a: 1, b: 2 };
+    assert(!esit_dinamik(v, u) && esit_dinamik(v, v), "baska struct tipi");
+    json j = {"b": 2, "a": 1}; assert(u == j, "ayni anahtarli json"); j["c"] = 1; assert(u != j, "fazla anahtar");
+    assert(!esit_dinamik(v, null) && !esit_dinamik(v, 1) && !esit_dinamik("x", v), "struct olmayan");
+});
+
+test("contains / indexOf struct arar", () => {
+    U a = { a: 1, b: 2 }; U b = { a: 3, b: 4 }; U yok = { a: 9, b: 9 };
+    U[] d = [a, b]; var w = [a, b]; S s = { ad: "x", n: 1 }; var sd = [s];
+    assert(contains(d, b) && !contains(d, yok), "struct dizisi"); assert_eq_int(indexOf(d, b), 1);
+    assert(contains(w, b) && !contains(w, yok), "tipsiz dizi"); assert_eq_int(indexOf(w, yok), -1);
+    assert(contains(sd, { ad: "x", n: 1 }), "str alanli");
+});
+
+test("eksik struct argumani sifir struct", () => {
+    yigini_kirlet(7);
+    assert_eq_int(dort(1), 10000);
+    Dort q = { a: 1, b: 2, c: 3, d: 4 };
+    yigini_kirlet(9);
+    assert_eq_float(iki_struct(q), 10.0);
+    assert_eq_float(iki_struct(), 5.0);
+    assert_eq_int(dort(1), 10000);
+});
+
+test("cok parametreli thread iscisi", () => {
+    json r = thread_join(thread_create(iki, 5)); assert_eq_str(toString(r), "[5, null]");
+    json u = thread_join(thread_create(uc, "x")); assert_eq_str(toString(u), "[\"x\", 1, null]");
+    assert_eq_int(thread_join(thread_create(iki_int, 4)), 40);
+    assert_eq_int(thread_join(thread_create("tek_int", 4)), 5);
+    U p = { a: 3, b: 1 };
+    assert_eq_int(thread_join(thread_create(struct_isci, p)), 300);
+    assert_eq_int(thread_join(thread_create(sifir, 0)), 7);
+});
+
+test_summary();

@@ -3071,6 +3071,9 @@ void aot_stringbuilder_free(StringBuilder *sb) {
   free(sb);
 }
 
+// Struct `==` (asagida, vm_values_equal'in yaninda).
+static bool struct_values_equal(VMValue a, VMValue b);
+
 // Helper for binary operations with mixed types
 // Corresponds to BINARY_OP macro in vm.c
 void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
@@ -3330,7 +3333,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
       // null equals only null (not 0, "" or false). Until 2026-11-25 this fell
       // through to false, so `x == null` was false even for `json x = null`
       // and a NULL column could not be tested at all.
-      *result = VM_BOOL(IS_VOID(a) && IS_VOID(b));
+      *result = VM_BOOL((IS_VOID(a) && IS_VOID(b)) || struct_values_equal(a, b));
       return;
     }
     }
@@ -3360,7 +3363,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
         ObjString *s2 = AS_STRING(b);
         eq = strcmp(s1->chars, s2->chars) == 0;
       } else {
-        eq = IS_VOID(a) && IS_VOID(b); // same rule as == above
+        eq = (IS_VOID(a) && IS_VOID(b)) || struct_values_equal(a, b); // same rule as == above
       }
       break;
     }
@@ -11758,8 +11761,131 @@ static bool vm_values_equal(VMValue a, VMValue b) {
   default:
     if (IS_STRING(a) && IS_STRING(b))
       return strcmp(AS_STRING(a)->chars, AS_STRING(b)->chars) == 0;
-    return IS_VOID(a) && IS_VOID(b);
+    return (IS_VOID(a) && IS_VOID(b)) || struct_values_equal(a, b);
   }
+}
+
+// ---- Struct esitligi (2026-12-26, SPEC 8.1) ---------------------------------
+// Iki struct degeri: AYNI tip ve butun alanlari esit. 2026-12-26'ya kadar
+// `a == a` bile false'tu (vm_binary_op nesneyi hic karsilastirmiyordu, uyari da
+// yoktu). Iki taraf da kutusuzsa codegen alanlari yerinde karsilastirir
+// (emit_struct_equality); burasi kutulu bicimler: `str`/dizi alanli struct,
+// `var`/json'daki struct, contains / indexOf.
+//
+// Struct'in ICINDEKI dizi/nesne alani icerigiyle karsilastirilir: global'e
+// atama, thread ve async sinirlari derin KOPYA cikarir, kimlik karsilastirmasi
+// ayni degerin kopyasina "farkli" derdi. Duz json/dizinin kendi `==`i SPEC'te
+// tanimsiz (Ek A) ve burada degismedi: en az bir taraf ad etiketli olmali.
+struct EqYolu { const Obj *a, *b; const EqYolu *ust; int derinlik; };
+static bool eq_icerik(VMValue a, VMValue b, const EqYolu *ust);
+
+// Alan yoksa okuma 0 verir (`S s; s.n`) — esitlik de oyle gorur.
+static VMValue eq_alan(const ObjObject *o, const char *ad, int tahmin) {
+  int at = tahmin;
+  if (at >= o->count || !o->keys[at] || strcmp(o->keys[at]->chars, ad) != 0)
+    at = obj_find(o, ad);
+  return at >= 0 ? o->values[at] : VM_INT(0);
+}
+
+static bool eq_nesne(const ObjObject *a, const ObjObject *b, const EqYolu *yol) {
+  if (a->obj.struct_tag && b->obj.struct_tag && a->obj.struct_tag != b->obj.struct_tag)
+    return false;
+  // Iki duz json nesnesinde (struct'in json alani) eksik anahtar "0" DEGIL.
+  if (!a->obj.struct_tag && !b->obj.struct_tag) {
+    if (a->count != b->count) return false;
+    for (int i = 0; i < a->count; i++)
+      if (a->keys[i] && obj_find(b, a->keys[i]->chars) < 0) return false;
+  }
+  for (int i = 0; i < a->count; i++)
+    if (a->keys[i] && !eq_icerik(a->values[i], eq_alan(b, a->keys[i]->chars, i), yol))
+      return false;
+  for (int i = 0; i < b->count; i++)
+    if (b->keys[i] && obj_find(a, b->keys[i]->chars) < 0 &&
+        !eq_icerik(b->values[i], VM_INT(0), yol))
+      return false;
+  return true;
+}
+
+// Struct dizisinin elemani ile kutulu struct (ayirmadan).
+static bool eq_eleman_nesne(const ObjStructArray *a, int i, const ObjObject *o,
+                            const EqYolu *yol) {
+  if (o->obj.struct_tag) {
+    const char *tn = aot_struct_tag_name(o->obj.struct_tag);
+    if (!tn || !a->type_name || strcmp(tn, a->type_name) != 0) return false;
+  }
+  const char *e = sarr_elem_at(a, i);
+  for (int f = 0; f < a->field_count; f++)
+    if (!eq_icerik(sarr_field_value(a, e, f), eq_alan(o, a->field_names[f], f), yol))
+      return false;
+  for (int k = 0; k < o->count; k++) {
+    bool var = !o->keys[k];
+    for (int f = 0; f < a->field_count && !var; f++)
+      var = strcmp(a->field_names[f], o->keys[k]->chars) == 0;
+    if (!var && !eq_icerik(o->values[k], VM_INT(0), yol)) return false;
+  }
+  return true;
+}
+
+static bool eq_icerik(VMValue a, VMValue b, const EqYolu *ust) {
+  if (!IS_OBJ(a) || !IS_OBJ(b) || IS_STRING(a) || IS_STRING(b)) return vm_values_equal(a, b);
+  const Obj *oa = AS_OBJ(a), *ob = AS_OBJ(b);
+  // Dongusel deger: karsilastirilmakta olan cift yeniden gorulurse esit say
+  // (fark varsa baska bir alanda bulunur).
+  for (const EqYolu *y = ust; y; y = y->ust)
+    if (y->a == oa && y->b == ob) return true;
+  EqYolu yol = {oa, ob, ust, ust ? ust->derinlik + 1 : 0};
+  if (yol.derinlik > 256) {  // coroutine yigini 128-256 KB
+    aot_runtime_error(tulpar::i18n::tr_en(
+        "Calisma Zamani Hatasi: struct karsilastirmasi cok derin (256 kat)",
+        "Runtime Error: struct comparison is nested too deeply (256 levels)"));
+    return false;
+  }
+  if (IS_OBJECT(a) && IS_OBJECT(b)) return eq_nesne(AS_OBJECT(a), AS_OBJECT(b), &yol);
+  if (IS_ARRAY(a) && IS_ARRAY(b)) {
+    ObjArray *x = AS_ARRAY(a), *y = AS_ARRAY(b);
+    if (x->count != y->count) return false;
+    for (int i = 0; i < x->count; i++)
+      if (!eq_icerik(arr_get(x, i), arr_get(y, i), &yol)) return false;
+    return true;
+  }
+  if (IS_STRUCT_ARRAY(a) && IS_STRUCT_ARRAY(b)) {
+    const ObjStructArray *x = AS_STRUCT_ARRAY(a), *y = AS_STRUCT_ARRAY(b);
+    if (x->count != y->count || x->field_count != y->field_count || !x->type_name ||
+        !y->type_name || strcmp(x->type_name, y->type_name) != 0)
+      return false;
+    for (int i = 0; i < x->count; i++)
+      for (int f = 0; f < x->field_count; f++)
+        if (!vm_values_equal(sarr_field_value(x, sarr_elem_at(x, i), f),
+                             sarr_field_value(y, sarr_elem_at(y, i), f)))
+          return false;
+    return true;
+  }
+  if (IS_STRUCT_ARRAY(b)) { VMValue t = a; a = b; b = t; }
+  if (IS_STRUCT_ARRAY(a) && IS_ARRAY(b)) {
+    const ObjStructArray *x = AS_STRUCT_ARRAY(a);
+    ObjArray *y = AS_ARRAY(b);
+    if (x->count != y->count) return false;
+    for (int i = 0; i < x->count; i++) {
+      VMValue v = arr_get(y, i);
+      if (!IS_OBJECT(v) || !eq_eleman_nesne(x, i, AS_OBJECT(v), &yol)) return false;
+    }
+    return true;
+  }
+  return oa == ob;  // kapanis, promise, fonksiyon: kimlik
+}
+
+static bool __attribute__((noinline)) struct_values_equal(VMValue a, VMValue b) {
+  if (!IS_OBJECT(a) || !IS_OBJECT(b)) return false;
+  if (!AS_OBJ(a)->struct_tag && !AS_OBJ(b)->struct_tag) return false;
+  return eq_icerik(a, b, nullptr);
+}
+
+// contains / indexOf: `P[]` icinde struct arama; yoksa -1.
+static int sarr_index_of(const ObjStructArray *a, VMValue igne) {
+  if (IS_OBJECT(igne))
+    for (int i = 0; i < a->count; i++)
+      if (eq_eleman_nesne(a, i, AS_OBJECT(igne), nullptr)) return i;
+  return -1;
 }
 
 // contains(haystack, needle): substring test for a string haystack, element
@@ -11772,6 +11898,8 @@ VMValue aot_string_contains(VMValue haystack, VMValue needle) {
       if (vm_values_equal(arr_get(arr, i), needle)) return VM_BOOL(1);
     return VM_BOOL(0);
   }
+  if (IS_STRUCT_ARRAY(haystack))
+    return VM_BOOL(sarr_index_of(AS_STRUCT_ARRAY(haystack), needle) >= 0);
   // Nesnede "bu anahtar var mi". Eskiden sessizce hep false donuyordu.
   if (IS_OBJECT(haystack) && IS_STRING(needle))
     return VM_BOOL(obj_find(AS_OBJECT(haystack), AS_STRING(needle)->chars) >= 0);
@@ -11831,6 +11959,8 @@ VMValue aot_string_index_of(VMValue haystack, VMValue needle) {
       if (vm_values_equal(arr_get(arr, i), needle)) return VM_INT(i);
     return VM_INT(-1);
   }
+  if (IS_STRUCT_ARRAY(haystack))
+    return VM_INT(sarr_index_of(AS_STRUCT_ARRAY(haystack), needle));
   if (!IS_STRING(haystack) || !IS_STRING(needle))
     return VM_INT(-1);
   ObjString *h = AS_STRING(haystack);
