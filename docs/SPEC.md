@@ -580,6 +580,24 @@ print(c[0]);
   serbest kalır (sonra okumak Kural 2.1 gereği tanımsız); drop anında **bekleyen** promise
   kalıcıya terfi eder (`mem_stats()["promoted_promises"]` sayar). Global'e yazılan promise
   kopyalanmaz, kalıcı olur. Kontrol noktası dışında kurulan promise ölümsüzdür.
+- Değer tipi struct (bölüm 8.1) async parametresi ve `thread_create` argümanı olarak da **çağrı
+  anında** kopyalanır: coroutine askıdayken çağıranın yazması gövdeye, gövdeninki çağırana yansımaz.
+
+```tpr
+struct P { int x; int y; }
+async func kaydir(P p, int d): P {
+    await sleep_async(1);
+    p.x = p.x + d;
+    return p;
+}
+P a = { x: 3, y: 4 };
+var pr = kaydir(a, 10);
+a.x = 99;
+P b = await pr;
+print(b.x, b.y, a.x);
+// cikti:
+// 13 4 99
+```
 
 ```tpr
 func kare(n) { return n * n; }

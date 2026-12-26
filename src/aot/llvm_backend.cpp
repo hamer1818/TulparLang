@@ -2865,6 +2865,7 @@ void llvm_backend_destroy(LLVMBackend *backend) {
       free(backend->functions[i].param_struct_names);
     }
     free(backend->functions[i].return_struct_name);
+    free(backend->functions[i].async_return_struct_name);
   }
   if (backend->capture_data) {
     delete static_cast<CaptureData*>(backend->capture_data);
@@ -2910,6 +2911,7 @@ void register_function(LLVMBackend *backend, const char *name,
   backend->functions[backend->function_count].param_struct_names = nullptr;
   backend->functions[backend->function_count].param_count = 0;
   backend->functions[backend->function_count].return_struct_name = nullptr;
+  backend->functions[backend->function_count].async_return_struct_name = nullptr;
   backend->functions[backend->function_count].is_async = 0;
   backend->function_count++;
 }
@@ -2935,6 +2937,8 @@ static void set_function_struct_info(LLVMBackend *backend,
     }
     free(fe->return_struct_name);
     fe->return_struct_name = nullptr;
+    free(fe->async_return_struct_name);
+    fe->async_return_struct_name = nullptr;
     fe->param_count = node->param_count;
     if (node->param_count > 0) {
       fe->param_struct_names = static_cast<char **>(
@@ -2951,7 +2955,11 @@ static void set_function_struct_info(LLVMBackend *backend,
     }
     if (node->return_type == TYPE_CUSTOM && node->return_custom_type) {
       if (find_struct_type(backend, node->return_custom_type)) {
-        fe->return_struct_name = my_strdup(node->return_custom_type);
+        // Async cagri struct degil PROMISE verir: tipi `return_struct_name`e
+        // yazmak cagri yerlerine (`var pr = mk()`, `gather(mk(a), ..)`) sonucu
+        // yerel struct sandirirdi.
+        (node->is_async ? fe->async_return_struct_name : fe->return_struct_name) =
+            my_strdup(node->return_custom_type);
       }
     }
     return;
@@ -3594,6 +3602,18 @@ static void emit_unpack_boxed_struct_into(LLVMBackend *backend,
                  LLVMGlobalGetValueType(backend->func_aot_struct_unpack_typed),
                  backend->func_aot_struct_unpack_typed, ua, 5, "");
   if (st->compact) struct_slots_to_native(backend, st, target, dst);
+}
+
+// `t_<ad>`in void(VMValue *sonuc, VMValue *a0, ...) sozlesmesiyle cagrilabilir
+// bicimi: kutusuz struct parametre/donus varsa `tc_<ad>`, yoksa kendisi.
+// Fonksiyonu ADIYLA/isaretcisiyle calistiran her yol (kayit defteri, async,
+// thread_create) `t_<ad>`i buradan alir.
+static LLVMValueRef struct_abi_call_wrapper(LLVMBackend *backend, const char *fname,
+                                            LLVMValueRef target);
+static LLVMValueRef boxed_entry_of(LLVMBackend *backend, const char *fname,
+                                   LLVMValueRef target) {
+  LLVMValueRef w = target ? struct_abi_call_wrapper(backend, fname, target) : nullptr;
+  return w ? w : target;
 }
 
 // ---- Yakalanan kutusuz struct (2026-12-26) ----------------------------------
@@ -4471,6 +4491,24 @@ static void emit_sarr_remove(LLVMBackend *backend, ASTNode_C *n, LLVMValueRef ds
                  backend->func_aot_sarr_remove_at, args, 3, "");
 }
 
+// `await mk(..)` ve `mk` kutusuz struct donduren async fonksiyon: o struct
+// (hicbir sey uretilmez). Promise degiskende tutuluyorsa tip bilinmez.
+static StructTypeEntry *await_call_struct_type(LLVMBackend *backend, ASTNode_C *n) {
+  if (!n || n->type != AST_AWAIT || !n->left || n->left->type != AST_FUNCTION_CALL ||
+      !n->left->name)
+    return nullptr;
+  if (n->left->receiver) resolve_call_receiver(backend, n->left);
+  for (int i = 0; i < backend->function_count; i++) {
+    const FunctionEntry &f = backend->functions[i];
+    if (!f.name || strcmp(f.name, n->left->name) != 0) continue;
+    StructTypeEntry *st = f.async_return_struct_name
+                              ? find_struct_type(backend, f.async_return_struct_name)
+                              : nullptr;
+    return st && struct_is_trivially_unboxable(st) ? st : nullptr;
+  }
+  return nullptr;
+}
+
 // Struct DEGERI veren ifadeyi yerlesim isaretcisine indir (kopyalanacak
 // kaynak): tipli yerel -> alloca'si; struct donen cagri -> gecici + ipucu;
 // nesne literali -> gecici + alan yazimi; struct dizisi elemani -> eleman
@@ -4511,6 +4549,16 @@ static LLVMValueRef codegen_struct_expr_ptr(LLVMBackend *backend, ASTNode_C *arg
     backend->pending_struct_result_name = nullptr;
     return tmp;
   }
+  // `await mk(..)`: promise sonucu kutulu tasir, geciciye ac.
+  if (arg->type == AST_AWAIT) {
+    StructTypeEntry *ast = await_call_struct_type(backend, arg);
+    if (!ast || strcmp(ast->name, st->name) != 0) return nullptr;
+    LLVMValueRef boxed = codegen_expression(backend, arg);
+    LLVMValueRef tmp = llvm_build_alloca_at_entry(backend, st->llvm_type, "sarr.src.await");
+    LLVMBuildStore(backend->builder, LLVMConstNull(st->llvm_type), tmp);
+    emit_unpack_boxed_struct_into(backend, boxed, st, tmp);
+    return tmp;
+  }
   if (arg->type == AST_OBJECT_LITERAL) {
     for (int k = 0; k < arg->object_count; k++) {
       if (struct_type_field_index(st, arg->object_keys[k]) < 0) return nullptr;
@@ -4534,7 +4582,8 @@ static LLVMValueRef codegen_struct_expr_ptr(LLVMBackend *backend, ASTNode_C *arg
 }
 
 // Ifade kutusuz bir struct DEGERI mi (degerlendirmeden)? Tipli yerel, struct
-// donduren kullanici cagrisi, struct dizisi elemani, `pop(d)`/`remove_at`.
+// donduren kullanici cagrisi, struct dizisi elemani, `pop(d)`/`remove_at`,
+// `await` edilen struct donuslu async cagri.
 // Yalniz tamamen kutusuzlar (int/bool/float alanli). nullptr = degil.
 static StructTypeEntry *struct_expr_type(LLVMBackend *backend, ASTNode_C *arg) {
   if (!arg) return nullptr;
@@ -4555,6 +4604,8 @@ static StructTypeEntry *struct_expr_type(LLVMBackend *backend, ASTNode_C *arg) {
              arg->index && arg->index->type != AST_STRING_LITERAL) {
     const char *en = sarr_elem_of_ident(backend, arg->left);
     if (en && get_local(backend, arg->left->name)) st = find_struct_type(backend, en);
+  } else if (arg->type == AST_AWAIT) {
+    st = await_call_struct_type(backend, arg);
   }
   return (st && struct_is_trivially_unboxable(st)) ? st : nullptr;
 }
@@ -14372,7 +14423,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
             backend->had_error = 1;
           }
         }
-        if (func) func_ptr = func;
+        if (func) func_ptr = boxed_entry_of(backend, raw, func);
         if (!func && !backend->had_error) {
           fprintf(stderr, tulpar::i18n::tr_en(
               "Hata: thread_create(): '%s' adinda bir fonksiyon yok\n",
@@ -15247,46 +15298,41 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     }
 
     // Async call: spawn a coroutine and yield its promise. The callee uses the
-    // boxed `void t_<name>(ret*, args*)` ABI (forced in the predeclare pass),
-    // which is exactly what the engine's call_user_fn expects — so we hand
-    // aot_async_spawn the function pointer plus a flat VMValue arg array.
+    // boxed `void t_<name>(ret*, args*)` ABI (forced in the predeclare pass)
+    // and the engine calls it with a flat VMValue array, so an unboxed struct
+    // param/return needs the same `tc_<name>` wrapper call() uses.
     if (node->name) {
-      bool callee_async = false;
-      for (int i = 0; i < backend->function_count; i++) {
-        if (backend->functions[i].name &&
-            strcmp(backend->functions[i].name, node->name) == 0) {
-          callee_async = backend->functions[i].is_async != 0;
-          break;
-        }
-      }
-      if (callee_async) {
+      const FunctionEntry *callee = nullptr;
+      for (int i = 0; i < backend->function_count && !callee; i++)
+        if (backend->functions[i].name && strcmp(backend->functions[i].name, node->name) == 0)
+          callee = &backend->functions[i];
+      if (callee && callee->is_async) {
         char async_fn[256];
         snprintf(async_fn, sizeof(async_fn), "t_%s", node->name);
-        LLVMValueRef afn = LLVMGetNamedFunction(backend->module, async_fn);
-        LLVMValueRef args_ptr_void;
-        if (node->argument_count > 0) {
-          LLVMTypeRef arr_type =
-              LLVMArrayType(backend->vm_value_type, node->argument_count);
-          LLVMValueRef arr =
-              llvm_build_alloca_at_entry(backend, arr_type, "async_args");
-          for (int i = 0; i < node->argument_count; i++) {
-            LLVMValueRef av = codegen_expression(backend, node->arguments[i]);
+        LLVMValueRef afn = boxed_entry_of(
+            backend, node->name, LLVMGetNamedFunction(backend->module, async_fn));
+        // Motor tam `argc` isaretci geciriyor: eksik arguman dogrudan cagridaki
+        // gibi 0 ile dolar (yoksa govde cop bir isaretci okur), fazlasi
+        // hesaplanir ama gecmez.
+        const int given = node->argument_count;
+        const int argc = (int)LLVMCountParams(afn) - 1;
+        const int cap = given > argc ? given : argc;
+        LLVMValueRef args_ptr = LLVMConstPointerNull(backend->ptr_type);
+        if (cap > 0) {
+          LLVMTypeRef arr_type = LLVMArrayType(backend->vm_value_type, (unsigned)cap);
+          args_ptr = llvm_build_alloca_at_entry(backend, arr_type, "async_args");
+          for (int i = 0; i < cap; i++) {
+            LLVMValueRef av = i < given ? codegen_expression(backend, node->arguments[i])
+                                        : llvm_vm_val_int(backend, 0);
             LLVMValueRef idx[] = {LLVMConstInt(backend->int32_type, 0, 0),
-                                  LLVMConstInt(backend->int32_type, i, 0)};
-            LLVMValueRef ep = LLVMBuildGEP2(backend->builder, arr_type, arr, idx,
+                                  LLVMConstInt(backend->int32_type, (unsigned)i, 0)};
+            LLVMValueRef ep = LLVMBuildGEP2(backend->builder, arr_type, args_ptr, idx,
                                             2, "async_arg_ep");
             LLVMBuildStore(backend->builder, av, ep);
           }
-          args_ptr_void =
-              LLVMBuildBitCast(backend->builder, arr, backend->ptr_type, "async_args_void");
-        } else {
-          args_ptr_void = LLVMConstPointerNull(backend->ptr_type);
         }
-        LLVMValueRef fn_void =
-            LLVMBuildBitCast(backend->builder, afn, backend->ptr_type, "async_fn_void");
         LLVMValueRef spawn_args[] = {
-            fn_void, args_ptr_void,
-            LLVMConstInt(backend->int32_type, node->argument_count, 0)};
+            afn, args_ptr, LLVMConstInt(backend->int32_type, (unsigned)argc, 0)};
         LLVMValueRef promise_ptr = LLVMBuildCall2(
             backend->builder,
             LLVMGlobalGetValueType(backend->func_aot_async_spawn),
@@ -16721,7 +16767,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       const char *rs = nullptr;
       for (int i = 0; i < backend->function_count; i++) {
         if (backend->functions[i].name && strcmp(backend->functions[i].name, node->right->name) == 0) {
-          rs = backend->functions[i].is_async ? nullptr : backend->functions[i].return_struct_name;
+          rs = backend->functions[i].return_struct_name;
           break;
         }
       }
@@ -16775,9 +16821,16 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       case AST_ARRAY_ACCESS:
       case AST_IDENTIFIER:
       case AST_FUNCTION_CALL:
+      case AST_AWAIT:
+      case AST_TERNARY:
+      case AST_MATCH:
         init_is_heap_unpack = true;
         break;
       default:
+        // Ust duzeyde depo struct YERLESIMLI global: kutulu yola dusmek 16
+        // baytlik VMValue'yu alanlarin ustune yazardi (`P z = await mk()` ve
+        // `P z = c ? a : b` icin x = etiket, y = isaretci; olculdu 2026-12-26).
+        init_is_heap_unpack = at_top_level_scope(backend);
         break;
       }
     }
@@ -20727,7 +20780,8 @@ void codegen_func_def(LLVMBackend *backend, ASTNode_C *node) {
   for (int i = 0; i < backend->function_count; i++) {
     if (strcmp(backend->functions[i].name, node->name) == 0) {
       backend->current_function_returns_struct =
-          backend->functions[i].return_struct_name;
+          backend->functions[i].is_async ? backend->functions[i].async_return_struct_name
+                                         : backend->functions[i].return_struct_name;
       break;
     }
   }
@@ -21136,6 +21190,10 @@ static LLVMValueRef native_boxed_wrapper(LLVMBackend *backend, const char *fname
 // yolu), struct donusunu kutular (dogrudan cagrinin genel baglam bicimi,
 // K198). Dogrudan cagrilar sarmalayiciyi GORMEZ — yerel yol ayni kalir.
 // Uyan bir `t_<ad>` icin nullptr (kayit dogrudan onu kullanir).
+//
+// AYNI sozlesmeyle cagiran obur iki yol da — async baslatma (coroutine motoru)
+// ve thread_create — buradan gecer: boxed_entry_of. 2026-12-26'ya kadar ikisi
+// `t_<ad>`i dogrudan aliyordu ve ayni copu okuyordu (Tuzaklar 7an).
 static LLVMValueRef struct_abi_call_wrapper(LLVMBackend *backend,
                                             const char *fname,
                                             LLVMValueRef target) {
@@ -21143,9 +21201,9 @@ static LLVMValueRef struct_abi_call_wrapper(LLVMBackend *backend,
   for (int i = 0; i < backend->function_count && !fe; i++)
     if (backend->functions[i].name && strcmp(backend->functions[i].name, fname) == 0)
       fe = &backend->functions[i];
-  if (!fe || fe->is_async) return nullptr;
-  StructTypeEntry *rst =
-      fe->return_struct_name ? find_struct_type(backend, fe->return_struct_name) : nullptr;
+  if (!fe) return nullptr;
+  const char *rn = fe->is_async ? fe->async_return_struct_name : fe->return_struct_name;
+  StructTypeEntry *rst = rn ? find_struct_type(backend, rn) : nullptr;
   if (rst && !struct_is_trivially_unboxable(rst)) rst = nullptr;
   const unsigned pc = LLVMCountParams(target);
   if (pc == 0) return nullptr;
@@ -21495,8 +21553,9 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
       if (!target) {
         target = native_boxed_wrapper(backend, fname);
         native_target = target != nullptr;
-      } else if (LLVMValueRef w = struct_abi_call_wrapper(backend, fname, target))
-        target = w;  // kutusuz struct parametre/donus: tc_<ad>
+      } else {
+        target = boxed_entry_of(backend, fname, target);
+      }
       if (!target) continue; // not emitted; not a call() target
       // Arity = user param count: the boxed signature is
       // void(VMValue* result, [VMValue* arg0, ...]), so subtract the result ptr.

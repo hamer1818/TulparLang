@@ -84,6 +84,10 @@ typedef struct {
   // Caller allocates a typed-struct alloca and passes its pointer as
   // the result_ptr; callee writes into it via memcpy on return.
   char *return_struct_name;
+  // Async fonksiyonun bildirilen struct donusu. Cagri promise verdigi icin
+  // `return_struct_name` async'te hep null; bunu yalniz govde ve `tc_<ad>`
+  // sarmalayicisi okur.
+  char *async_return_struct_name;
   // 1 when declared `async`: a call site spawns it as a coroutine and yields
   // a promise instead of calling it directly. See codegen FUNCTION_CALL.
   int is_async;

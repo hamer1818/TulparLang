@@ -2804,3 +2804,16 @@ derleme hatası (`p.alan()`, `push(P[], p)`) ve sessiz yanlış (`v.a = 1; v.a /
 **Kural:** bir değişkenin deposunu taşırken statik tip kaydını da taşı. **Test:** aynı gövdeyi yakalayan ve yakalamayan iki
 fonksiyonda koşup çıktıları **birbiriyle** karşılaştır; yalnız `f()`'e bakan test temsil farkını görmez.
 `tests/struct_yakalama.test.tpr`. [[AOT Backend]]
+
+## 7an. Aynı fonksiyonu çağıran her dinamik yol aynı giriş noktasını kullanmalı — async struct parametresi çöp (2026-12-26)
+Kutusuz struct alan/döndüren `t_<ad>`, struct yuvasında **yerel yerleşim işaretçisi** bekler. Onu `VMValue*` dizisiyle çağıran
+üç yol var: `call()`/kayıt defteri, coroutine motoru, `thread_create`. 2026-09-28'de yalnız `call()` `tc_<ad>` sarmalayıcısına
+geçirilmişti; sarmalayıcı async'i **bilerek** atlıyordu. Kalan ikisi aynı çöpü okumaya devam etti (çıkış kodu 0), struct dönen
+async 16 baytlık sonuç yuvasının dışına yazdı (SIGSEGV).
+**Düzeltme:** `boxed_entry_of(ad, t_<ad>)` — dinamik giriş noktası tek yerden alınır. Async'in struct dönüş tipi ayrı alanda
+(`async_return_struct_name`): çağrı promise verir, `return_struct_name` okuyan on yer onu struct sanıyordu.
+**İkinci hata aynı belirtiyle:** `P z = <ifade>` bildirimi yalnız üç ifade türünü kutudan açıyordu; izin listesinin dışı
+(`await`, ternary, `match`) üst düzeyde `VMValue`'yu struct yerleşimli global'in **üstüne** yazıyordu. `x` hep `4` (etiket)
+çıkıyorsa bu sınıftır.
+**Kural:** bir ABI uyuşmazlığını bir çağrı yolunda düzeltince aynı sembolü alan öbür yolları ara (`"t_%s"`).
+`tests/async_struct.test.tpr`. [[AOT Backend]] [[Async Runtime]]

@@ -13,6 +13,16 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — `async` fonksiyon ve `thread_create` işçisinde struct parametre/dönüş
+
+- `async func t(P p)` parametreyi **çöp** okuyordu (`3` yerine `139938624438276`), hata vermeden 0 koduyla çıkarak; işçisi struct
+  alan `thread_create(isci, p)` de öyle. Yalnız `int`/`float`/`bool` alanlı struct'lar etkileniyordu.
+- `async func mk(): P` sonucu bozuyordu: `await` sonrası alan okuma hatası, 4 alanlı struct'ta SIGSEGV.
+- `P[] d = [await mk()]`, `push(d, await mk())` artık derlenir; `await mk()` sonucunun struct tipi biliniyor.
+- Üst düzeyde `P z = await ...`, `P z = kosul ? a : b`, `P z = match ...` alanlara çöp yazıyordu.
+- Async çağrıda eksik argüman, doğrudan çağrıdaki gibi `0` (çöp işaretçi okunuyordu).
+- Kapı: `tests/async_struct.test.tpr`.
+
 ### Düzeltildi — `for-in` ve `try`/`catch`/`finally` gövdeleri tip denetiminde
 
 - Denetleyici bu gövdeleri hiç gezmiyordu: `for (x in a) { int n = "s"; }` uyarısız geçiyordu. Artık düz blok gibi

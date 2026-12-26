@@ -1,0 +1,253 @@
+// Kutusuz struct (yalniz int/float/bool alanli) `async` fonksiyonun ve
+// `thread_create` iscisinin parametresi/donusu olunca (2026-12-26, Tuzaklar 7an).
+//
+// Coroutine motoru ve thread girisi fonksiyonu kutulu `VMValue*` dizisiyle
+// cagirir; `t_<ad>` ise o yuvada yerel struct isaretcisi bekliyordu: parametre
+// COP okuyordu (cikis kodu 0), struct donusu sonuc yuvasini bozuyordu (3+
+// alanda SIGSEGV). Beklenen degerler sabit: cop deger rastgele tutmaz.
+// Calistir (depo kokunden): ./tulpar tests/async_struct.test.tpr
+import "test";
+import "tests/moduller/async_struct_modul.tpr";
+
+struct Nk { int x; int y; }
+struct Kr { float a; bool b; int c; }
+struct Dort { int a; int b; int c; int d; }
+struct Kc { i32 a; f32 b; bool c; int d; }
+struct Yz { str ad; int n; }
+
+async func oku(Nk p) { return p.x * 100 + p.y; }
+
+async func bekle_oku(Nk p, int ms) {
+    await sleep_async(ms);
+    p.y = p.y + 10;
+    await sleep_async(1);
+    return p.x * 100 + p.y;
+}
+
+func bir_kapsamda(int k) {
+    Nk l = { x: k, y: k + 1 };
+    var pr = bekle_oku(l, 3);
+    l.x = 77;
+    return pr;
+}
+
+func parametre_okunur() {
+    Nk q = { x: 3, y: 4 };
+    assert_eq_int(await oku(q), 304);
+    assert_eq_int(await bekle_oku(q, 1), 314);
+}
+
+func cagiran_degismez_ve_kopya() {
+    Nk q = { x: 3, y: 4 };
+    var pr = bekle_oku(q, 3);
+    q.x = 99;                       // coroutine askidayken
+    assert_eq_int(await pr, 314);
+    assert_eq_int(q.x, 99);
+    assert_eq_int(q.y, 4);          // govdedeki yazma cagirana sizmaz
+}
+
+func cagiran_kapsami_biter() {
+    var a = bir_kapsamda(3);
+    var b = bir_kapsamda(5);
+    assert_eq_int(await a, 314);
+    assert_eq_int(await b, 516);
+}
+
+func es_zamanli_coroutineler() {
+    json l = [];
+    Nk q = { x: 0, y: 0 };
+    for (int i = 0; i < 6; i++) {
+        q.x = i;
+        q.y = i + 1;
+        push(l, bekle_oku(q, 7 - i));   // son baslayan once biter
+    }
+    for (int j = 0; j < 6; j++) { assert_eq_int(await l[j], j * 100 + j + 11); }
+}
+
+async func karisik(int i, Nk p, float f, str s, Kr g, bool b) {
+    await sleep_async(1);
+    return t"{i} {p.x} {p.y} {f} {s} {g.a} {g.b} {g.c} {b}";
+}
+
+func karisik_parametreler() {
+    Nk q = { x: 3, y: 4 };
+    Kr g = { a: 1.5, b: true, c: 7 };
+    assert_eq_str(await karisik(1, q, 2.5, "yaz", g, false), "1 3 4 2.5 yaz 1.5 true 7 false");
+}
+
+async func mk_nk(int k): Nk {
+    await sleep_async(1);
+    return { x: k, y: k * 2 };
+}
+
+func arguman_bicimleri() {
+    Nk[] d = [];
+    push(d, { x: 8, y: 9 });
+    assert_eq_int(await oku({ x: 1, y: 2 }), 102);
+    assert_eq_int(await oku(d[0]), 809);
+    assert_eq_int(await oku(await mk_nk(5)), 510);
+    Nk q = { x: 6, y: 7 };
+    assert_eq_int(await q.oku(), 607);
+}
+
+async func kucuk_ikile(Kc k): Kc {
+    await sleep_async(1);
+    k.a = k.a * 2;
+    k.b = k.b * 2;
+    k.d = 0 - k.d;
+    return k;
+}
+
+func kucuk_alanli() {
+    Kc k = { a: 21, b: 1.25, c: true, d: 5000000000 };
+    Kc r = await kucuk_ikile(k);
+    assert_eq_str(t"{r.a} {r.b} {r.c} {r.d}", "42 2.5 true -5000000000");
+    assert_eq_str(t"{k.a} {k.b} {k.d}", "21 1.25 5000000000");
+}
+
+async func yz_oku(Yz s): Yz {
+    await sleep_async(1);
+    Yz r = { ad: s.ad + "!", n: s.n + 1 };
+    return r;
+}
+
+func str_alanli() {
+    Yz s = { ad: "ali", n: 5 };
+    Yz r = await yz_oku(s);
+    assert_eq_str(r.ad, "ali!");
+    assert_eq_int(r.n, 6);
+}
+
+async func mk4(int k): Dort {
+    await sleep_async(1);
+    Dort r = { a: k, b: k + 1, c: k + 2, d: k + 3 };
+    return r;
+}
+async func ust4(int k): Dort { return await mk4(k); }
+async func donussuz(int k): Dort {
+    if (k > 0) { return { a: 1, b: 1, c: 1, d: 1 }; }
+}
+
+func struct_donus() {
+    Dort z = await mk4(4);
+    assert_eq_int(z.a * 1000 + z.b * 100 + z.c * 10 + z.d, 4567);
+    var pr = mk4(1);                // promise degiskende
+    Dort y = await pr;
+    assert_eq_int(y.d, 4);
+    var v = await mk4(2);           // tipsiz
+    assert_eq_int(v.d, 5);
+    z = await ust4(6);              // yeniden atama + zincir
+    assert_eq_int(z.d, 9);
+    assert_eq_int((await mk4(3)).b, 4);
+    Dort s = await donussuz(0);
+    assert_eq_int(s.a + s.b + s.c + s.d, 0);
+}
+
+func struct_donus_statik_tip() {
+    Nk q = await mk_nk(7);
+    assert_eq_str(toString(q.x / 2.0), "3.5");
+    Nk[] d = [await mk_nk(1)];
+    push(d, await mk_nk(2));
+    d[0] = await mk_nk(9);
+    assert_eq_int(d[0].y * 10 + d[1].y, 184);
+    var l = await gather(mk_nk(1), mk_nk(2));
+    assert_eq_int(l[0].y + l[1].y, 6);
+    mk_nk(3);                       // sonucu beklenmeyen
+}
+
+async func yakalar(Nk p) {
+    var al = () => p.x;
+    var yaz = (int v) => { p.x = v; return 0; };
+    await sleep_async(2);
+    yaz(42);
+    p.y = p.y + 1;
+    return al() * 100 + p.y;
+}
+
+func kapanis_yakalar() {
+    Nk q = { x: 3, y: 4 };
+    assert_eq_int(await yakalar(q), 4205);
+    assert_eq_int(q.x, 3);
+}
+
+async func firlatan(Nk p): Nk {
+    if (p.x == 3) { throw "uc"; }
+    return p;
+}
+
+func firlatma() {
+    Nk q = { x: 3, y: 4 };
+    str yakalanan = "";
+    try { Nk r = await firlatan(q); yakalanan = "yok"; } catch (e) { yakalanan = toString(e); }
+    assert_eq_str(yakalanan, "uc");
+}
+
+async func iki(int a, int b) { return a * 10 + b; }
+
+func eksik_arguman_sifir() { assert_eq_int(await iki(7), 70); }
+
+func modulde_async() {
+    ModAs q = { x: 3, y: 0.25 };
+    assert_eq_str(toString(await mas_topla(q)), "30.25");
+    assert_eq_str(toString(await mas_basla(2)), "21.5");
+    ModAs z = await mas_yap(6);
+    assert_eq_str(t"{z.x} {z.y}", "6 0.5");
+    assert_eq_int(mas_thread(q).x, 4);
+    assert_eq_int(q.x, 3);
+}
+
+func isci(Dort u): Dort {
+    u.a = u.a * 2;
+    return u;
+}
+func isci_oku(Nk p) { return p.x * 100 + p.y; }
+
+func thread_iscisi() {
+    Dort u = { a: 4, b: 2, c: 3, d: 9 };
+    Nk q = { x: 3, y: 4 };
+    var s = thread_join(thread_create(isci, u));
+    assert_eq_int(s.a * 10 + s.d, 89);
+    assert_eq_int(u.a, 4);
+    assert_eq_int(thread_join(thread_create("isci_oku", q)), 304);
+}
+
+func adla_cagri() {
+    Nk q = { x: 3, y: 4 };
+    assert_eq_int(await call("oku", q), 304);
+}
+
+// Ust duzey bildirimin deposu struct yerlesimli bir global: kutulu deger onun
+// USTUNE yaziliyordu (x = VMValue etiketi). await disinda ternary/match de.
+Nk g_a = { x: 1, y: 2 };
+Nk g_b = { x: 3, y: 4 };
+int g_k = 1;
+Nk g_await = await mk_nk(5);
+Nk g_uclu = g_k > 0 ? g_a : g_b;
+Nk g_eslesme = match (g_k) { 2 => g_a, _ => g_b };
+g_uclu.x = 50;
+
+func ust_duzey_bildirim() {
+    assert_eq_int(g_await.x * 100 + g_await.y, 510);
+    assert_eq_int(g_uclu.x * 100 + g_uclu.y, 5002);
+    assert_eq_int(g_eslesme.x * 100 + g_eslesme.y, 304);
+    assert_eq_int(g_a.x, 1);
+}
+
+test("parametre okunur (await oncesi/sonrasi)", "parametre_okunur");
+test("cagiran degismez, askidayken kopya", "cagiran_degismez_ve_kopya");
+test("cagiranin kapsami bitse de", "cagiran_kapsami_biter");
+test("es zamanli coroutine'ler", "es_zamanli_coroutineler");
+test("karisik parametreler", "karisik_parametreler");
+test("literal / eleman / cagri / yontem argumani", "arguman_bicimleri");
+test("i32/f32 alanli struct", "kucuk_alanli");
+test("str alanli struct", "str_alanli");
+test("struct donus", "struct_donus");
+test("struct donus: statik tip", "struct_donus_statik_tip");
+test("kapanis parametreyi yakalar", "kapanis_yakalar");
+test("throw", "firlatma");
+test("eksik arguman 0", "eksik_arguman_sifir");
+test("modulde tanimli async + thread", "modulde_async");
+test("thread_create iscisi", "thread_iscisi");
+test("adla cagri", "adla_cagri");
+test("ust duzey struct bildirimi", "ust_duzey_bildirim");
+test_summary();
