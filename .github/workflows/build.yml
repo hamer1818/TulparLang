@@ -991,6 +991,20 @@ jobs:
           exit $rc
         timeout-minutes: 12
 
+      # ONDALIK AYRACI (2026-12-26). Runner en-US: hata orada gorunmez. Bolge ayari yalniz bu adimda tr-TR yapilir;
+      # TULPAR_VIRGUL_ZORUNLU=1 ayrac gercekten virgul degilse kapiyi dusurur (olcmeden yesil olmasin).
+      - name: Ondalik ayraci kapisi (tr-TR)
+        if: needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
+        timeout-minutes: 3
+        env:
+          TULPAR_VIRGUL_ZORUNLU: '1'
+        run: |
+          eski="$(powershell -NoProfile -Command '(Get-Culture).Name' | tr -d '\r')"
+          trap 'powershell -NoProfile -Command "Set-Culture $eski"' EXIT
+          powershell -NoProfile -Command 'Set-Culture tr-TR'
+          tul=./tulpar.exe; [ -x "$tul" ] || tul=./build-windows/tulpar.exe
+          bash tests/ondalik_ayraci.sh "$tul"
+
       - name: Kaynak izi (Windows ornekler + suitler)
         if: always() && needs.detect-docs-only.outputs.docs_only != 'true' && steps.reuse.outputs.reused != 'true'
         timeout-minutes: 2

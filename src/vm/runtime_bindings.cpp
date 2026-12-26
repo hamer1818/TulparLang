@@ -895,6 +895,9 @@ void aot_runtime_init(void) {
   initialized = 1;
 
   setlocale(LC_ALL, ".UTF8");
+  // Ondalik ayrac her zaman nokta: Turkce Windows'ta toFloat("2.75") 2,
+  // print(9.5) "9,5" veriyordu (src/main.cpp'deki esiyle ayni sebep).
+  setlocale(LC_NUMERIC, "C");
 
 #if PLATFORM_WINDOWS
   // Make the console speak UTF-8 so box-drawing, emoji, and Turkish

@@ -13,6 +13,14 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — Windows'ta ondalık ayracı virgül olan bölge ayarı
+
+- Türkçe Windows'ta (ayraç virgül) ondalık sabitler sessizce kesiliyordu: `0.35` → `0`, `9.5` → `9`, `1.0e-3` → `1`.
+  Derleme hata vermiyordu; o makinede derlenen Android APK'leri de etkileniyordu. Çalışma zamanında `toFloat("2.75")` 2,
+  `print(9.5)` ise `9,5` veriyordu. Artık ayraç bölge ayarından bağımsız olarak nokta.
+- Etkilenen bir makinede daha önce derlenmiş programları yeniden derleyin.
+- Kapı: `tests/ondalik_ayraci.sh`; Windows CI'ı onu `tr-TR` bölge ayarıyla da koşar.
+
 ### Hızlandı — `push`, `[5, 3]`, `range` ve `fromJson` ile kurulan sayı dizileri
 
 - Bu diziler artık eleman başına 16 yerine 4 bayt (32 bite sığan int) ya da 8 bayt (büyük int, float) tutuyor ve
