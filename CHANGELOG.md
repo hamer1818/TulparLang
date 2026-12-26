@@ -23,6 +23,13 @@ tag still works;
 - Async çağrıda eksik argüman, doğrudan çağrıdaki gibi `0` (çöp işaretçi okunuyordu).
 - Kapı: `tests/async_struct.test.tpr`.
 
+### Düzeltildi — `for-in` ve `try`/`catch`/`finally` gövdeleri tip denetiminde
+
+- Denetleyici bu gövdeleri hiç gezmiyordu: `for (x in a) { int n = "s"; }` uyarısız geçiyordu. Artık düz blok gibi
+  denetleniyor; `--strict` ile derlenen bir programda yeni hatalar görünebilir. Üretilen kod değişmedi.
+- Döngü değişkeni dizinin eleman tipini taşıyor (`["a"]` → `str`, `var` ile aynı kural: sonradan başka tipte değer
+  atamak uyarıdır); eleman tipi bilinmiyorsa ve `catch` değişkeninde tip yok, denetim de yok.
+
 ### Düzeltildi — struct parametreyi yakalayan kapanış süreci çökertiyordu
 
 - `func t(P p) { var f = () => p.x; print(f()); }` SIGSEGV (139) ile düşüyor ya da sessizce `0` veriyordu: `int`/`float`/
