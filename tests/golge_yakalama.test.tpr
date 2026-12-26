@@ -1,0 +1,172 @@
+// Yakalama + golgeleme: ayni adli iki bildirim iki AYRI degiskendir ve
+// kapanis en icteki gorunen bildirimi yakalar (2026-12-25).
+//
+// Eskiden yakalama analizi ADLA calisiyordu:
+//   * ust duzeyde global'le ayni adli dongu degiskeni / blok yereli hic
+//     yakalanmiyordu -> kapanis main'in yigin yuvasini okuyordu (`null null`,
+//     kimi bicimde cokme, blokta sansla dogru);
+//   * fonksiyonda ayni adli bildirimler tek yuvayi paylasiyordu -> icteki
+//     distakini eziyordu.
+// Ust duzey bicimler bilerek fonksiyon DISINDA (hata yalniz orada cikiyordu);
+// sonuclari asagidaki testler karsilastirir.
+import "test";
+
+func goster(json fns): str {
+    str out = "";
+    for (int k = 0; k < len(fns); k++) { var f = fns[k]; out = out + toString(f()) + " "; }
+    return out;
+}
+
+// ---- Ust duzey: a ve b global -------------------------------------------------
+var a = 1;
+str b = "g";
+
+var u_forin = [];
+for (a in [7, 8]) { push(u_forin, () => a); }
+
+var u_for = [];
+for (int a = 7; a < 9; a++) { push(u_for, () => a); }
+
+var u_blok = [];
+if (true) { int a = 70; push(u_blok, () => a); a = 71; }
+if (true) { int a = 80; push(u_blok, () => a); }
+push(u_blok, () => a);
+
+var u_govde = [];
+for (int i = 0; i < 2; i++) {
+    push(u_govde, () => a);
+    int a = i + 7;
+    push(u_govde, () => a);
+    str b = "l" + toString(i);
+    push(u_govde, () => b);
+}
+int n = 0;
+while (n < 2) { int a = n + 20; push(u_govde, () => a); n = n + 1; }
+
+var u_icice = [];
+for (int a = 7; a < 9; a++) {
+    for (int b = 0; b < 2; b++) { push(u_icice, () => a * 10 + b); }
+    push(u_icice, () => b);
+}
+
+var u_cagri = [];
+var cg = () => 1;
+for (int i = 0; i < 2; i++) { var cg = () => i + 10; push(u_cagri, () => cg()); }
+push(u_cagri, () => cg());
+
+var u_try = [];
+try { int a = 5; push(u_try, () => a); throw "E"; }
+catch (b) { push(u_try, () => b); }
+finally { int a = 6; push(u_try, () => a); }
+push(u_try, () => b);
+
+int golge_a = a;   // golgeler global'e yazmadi
+var golge_b = b;
+
+// Global'in kendisini okuyan / yazan kapanislar: yakalama yok, tek degisken.
+int sayac = 1;
+var u_global = [];
+for (int i = 0; i < 2; i++) { push(u_global, () => { sayac = sayac + 1; return sayac; }); }
+push(u_global, () => sayac * 100);
+for (int sayac = 50; sayac < 51; sayac++) { push(u_global, () => sayac); }
+sayac = 10;
+
+func run_ust_forin() { assert_eq_str(goster(u_forin), "7 8 "); }
+func run_ust_for() { assert_eq_str(goster(u_for), "7 8 "); }
+func run_ust_blok() { assert_eq_str(goster(u_blok), "71 80 1 "); }
+func run_ust_govde() { assert_eq_str(goster(u_govde), "1 7 l0 1 8 l1 20 21 "); }
+func run_ust_icice() { assert_eq_str(goster(u_icice), "70 71 g 80 81 g "); }
+func run_ust_cagri() { assert_eq_str(goster(u_cagri), "10 11 1 "); }
+func run_ust_try() { assert_eq_str(goster(u_try), "5 E 6 g "); }
+func run_global_ezilmez() {
+    assert_eq_int(golge_a, 1);
+    assert_eq_str(golge_b, "g");
+}
+func run_global_yakalanmaz() {
+    assert_eq_str(goster(u_global), "11 12 1200 50 ");
+    assert_eq_int(sayac, 12);
+}
+
+// ---- Ayni kurallar fonksiyon icinde -------------------------------------------
+func run_fonksiyonda_golge() {
+    var fns = [];
+    int a = 1;
+    push(fns, () => a);
+    for (int a = 7; a < 9; a++) { push(fns, () => a); }
+    if (true) { int a = 70; push(fns, () => a); }
+    if (true) { int a = 80; push(fns, () => a); }
+    for (a in [3, 4]) { push(fns, () => a); }
+    push(fns, () => a);
+    assert_eq_str(goster(fns), "1 7 8 70 80 3 4 1 ");
+    assert_eq_int(a, 1);
+}
+
+func param_golge(int p): str {
+    var fns = [];
+    push(fns, () => p);
+    if (true) { int p = 4; push(fns, () => p); }
+    push(fns, () => p);
+    return goster(fns);
+}
+func run_parametre_golge() { assert_eq_str(param_golge(1), "1 4 1 "); }
+
+// Ayni kapsamda ikinci `int x` ayni degiskendir.
+func run_ayni_kapsamda_yeniden() {
+    var fns = [];
+    int x = 1;
+    push(fns, () => x);
+    int x = 2;
+    push(fns, () => x);
+    assert_eq_str(goster(fns), "2 2 ");
+}
+
+func run_catch_match_baglamasi() {
+    var fns = [];
+    str e = "dis";
+    int m = 1;
+    push(fns, () => e);
+    try { throw "E1"; } catch (e) { push(fns, () => e); }
+    push(fns, () => e);
+    var f = match [3, 4] { [m, k] => () => m * 10 + k, _ => () => 0 };
+    push(fns, f);
+    push(fns, () => m);
+    assert_eq_str(goster(fns), "dis E1 dis 34 1 ");
+    assert_eq_str(e, "dis");
+}
+
+func run_forin_kendi_adi() {
+    var xs = [1, 2];
+    str out = "";
+    for (xs in xs) { out = out + toString(xs) + " "; }
+    assert_eq_str(out, "1 2 ");
+}
+
+// Yalniz YAZAN kapanis da yakalar; yakalanan degiskende bilesik atama.
+func run_yazan_kapanis() {
+    int y = 1;
+    var yaz = () => { y = 5; return 0; };
+    yaz();
+    assert_eq_int(y, 5);
+    var art = () => { y += 3; return 0; };
+    art();
+    y *= 2;
+    assert_eq_int(y, 16);
+}
+
+print("=== golgeleme + yakalama ===");
+test("ust duzey for-in", "run_ust_forin");
+test("ust duzey for", "run_ust_for");
+test("ust duzey blok yereli", "run_ust_blok");
+test("ust duzey dongu govdesi", "run_ust_govde");
+test("ust duzey ic ice donguler", "run_ust_icice");
+test("ust duzey kapanis cagrisi", "run_ust_cagri");
+test("ust duzey try/catch/finally", "run_ust_try");
+test("golge global'i ezmez", "run_global_ezilmez");
+test("global'i okuyan/yazan kapanis yakalamaz", "run_global_yakalanmaz");
+test("fonksiyonda golge", "run_fonksiyonda_golge");
+test("parametre golgesi", "run_parametre_golge");
+test("ayni kapsamda yeniden bildirim", "run_ayni_kapsamda_yeniden");
+test("catch / match baglamasi", "run_catch_match_baglamasi");
+test("for (xs in xs)", "run_forin_kendi_adi");
+test("yalniz yazan kapanis, += ", "run_yazan_kapanis");
+test_summary();

@@ -69,8 +69,13 @@ int bad = 0;
 for (int i = 1; i < n; i = i + 1) { if (a[i - 1] > a[i]) { bad = bad + 1; } }
 print(toString(a[0]) + " " + toString(a[n - 1]) + " " + toString(bad));
 TPREOF
-karar qs '^\[iver\] satir 5: 3 golge, 1 bildirim, [0-9]+ okuma, 1 dizi' var \
-    "qsort'un bolme dongusu golgeleniyor (i, j, p + t, a okumalari)"
+# i, j, p artik native yuvada doguyor (llvm_num_types.cpp): golge gerekmiyor,
+# surum (kesin INT okumalar) duruyor. Golgenin kendisi yuvalar kapaliyken olculur.
+karar qs '^\[iver\] satir 5: 0 golge, 1 bildirim, [0-9]+ okuma, 1 dizi' var \
+    "qsort'un bolme dongusu surumde, native yereller golgesiz (t, a okumalari)"
+KARAR_ENV=TULPAR_NO_SAYI_YUVASI=1 karar qs \
+    '^\[iver\] satir 5: 3 golge, 1 bildirim, [0-9]+ okuma, 1 dizi' var \
+    "qsort'un bolme dongusu golgeleniyor (i, j, p + t, a okumalari; sayi yuvalari kapali)"
 
 cat > "$TMP/mm.tpr" <<'TPREOF'
 func carp(int[] a, int[] b, int[] c, int n) {

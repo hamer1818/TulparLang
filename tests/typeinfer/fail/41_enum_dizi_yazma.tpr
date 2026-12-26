@@ -19,15 +19,18 @@
 // EXPECT: Argument 1 of 'boya': expected enum Renk[], got enum Sekil[]
 // EXPECT: Return type mismatch in 'kotu_int': expected enum Renk[], got arrayInt
 // EXPECT: Return type mismatch in 'kotu_enum': expected enum Renk[], got enum Sekil[]
-// EXPECT: Element type mismatch: array holds enum Renk, assigned int at line 62
-// EXPECT: Element type mismatch: array holds enum Renk, assigned enum Sekil at line 63
-// EXPECT: Element type mismatch: array holds enum Renk, assigned int at line 64
 // EXPECT: Element type mismatch: array holds enum Renk, assigned int at line 65
 // EXPECT: Element type mismatch: array holds enum Renk, assigned enum Sekil at line 66
-// EXPECT: Argument 2 of 'push': expected enum Renk, got int at line 67
-// EXPECT: Argument 2 of 'push': expected enum Renk, got enum Sekil at line 68
-// EXPECT: Argument 2 of 'push': expected enum Renk, got int at line 69
+// EXPECT: Element type mismatch: array holds enum Renk, assigned int at line 67
+// EXPECT: Element type mismatch: array holds enum Renk, assigned int at line 68
+// EXPECT: Element type mismatch: array holds enum Renk, assigned enum Sekil at line 69
 // EXPECT: Argument 2 of 'push': expected enum Renk, got int at line 70
+// EXPECT: Argument 2 of 'push': expected enum Renk, got enum Sekil at line 71
+// EXPECT: Argument 2 of 'push': expected enum Renk, got int at line 72
+// EXPECT: Argument 2 of 'push': expected enum Renk, got int at line 73
+// EXPECT: Element type mismatch: array holds enum Renk, assigned enum Sekil at line 76
+// EXPECT: Argument 2 of 'push': expected enum Renk, got int at line 77
+// EXPECT: Element type mismatch: array holds enum Renk, assigned int at line 78
 
 enum Renk { A, B }
 enum Sekil { KARE, DAIRE }
@@ -70,3 +73,6 @@ rs.push(5);
 push(vs, sayilar[0]);
 print(length(kotu_int()) + length(kotu_enum(sekiller)));
 govde(sekiller);
+for (s in sekiller) { rs[0] = s; }
+for (n in sayilar) { push(rs, n); }
+for (i in range(2)) { rs[0] = i; }

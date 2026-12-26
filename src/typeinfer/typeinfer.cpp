@@ -120,6 +120,11 @@ static bool is_enum_array_tag(const std::string &tag) {
   return tag.size() > 2 && tag.compare(tag.size() - 2, 2, "[]") == 0;
 }
 
+// Dizi etiketi -> eleman etiketi ("Renk[]" -> "Renk", "?[]" -> "?").
+static std::string enum_elem_tag(const std::string &tag) {
+  return is_enum_array_tag(tag) ? tag.substr(0, tag.size() - 2) : "";
+}
+
 // Bildirilen tip + ayristiricinin enum adi -> etiket.
 static std::string enum_tag(DataType type, const std::optional<std::string> &name) {
   if (!name) return "";
@@ -246,8 +251,7 @@ static std::string enum_name_of(TypeInferContext *ctx, const ASTNode *expr) {
     size_t fi = 0;
     if (const StructTypeInfo *st = tuple_field_of(ctx, expr, &fi))
       return unknown_enum_tag(st->field_types[fi]);
-    const std::string tag = enum_name_of(ctx, acc->object.get());
-    return is_enum_array_tag(tag) ? tag.substr(0, tag.size() - 2) : "";
+    return enum_elem_tag(enum_name_of(ctx, acc->object.get()));
   }
   if (const auto *un = as_node<UnaryOp>(expr)) {
     if (un->op != TOKEN_AWAIT) return "";
@@ -537,8 +541,8 @@ static bool expr_is_function_ref(TypeInferContext *ctx, const ASTNode *expr) {
 // degiskene icerden yapilan etki (`move`, future atamasi) kapsamdan sonra da
 // gecerlidir.
 //
-// for-in ve try/catch govdeleri infer_stmt'te gezilmiyor, yani oradan sizacak
-// tip yok; gezilmeye baslanirsa dongu/catch degiskeni de bir ScopeGuard ister.
+// for-in dongu degiskeni ve catch degiskeni VariableDecl DEGIL: infer_stmt'teki
+// dallari onlari declare_implicit ile kendi ScopeGuard'larinda bildirir.
 template <typename Map>
 static auto find_entry(const Map &map, const std::string &name) {
   auto it = map.find(name);
@@ -587,6 +591,16 @@ public:
 private:
   TypeInferContext *ctx_;
 };
+
+// Bildirim dugumu olmayan degisken (for-in, catch): ayni adli dis degiskenin
+// future/enum izi de bu ada tasinmaz.
+static void declare_implicit(TypeInferContext *ctx, const std::string &name, DataType type,
+                             const std::string &enum_tag) {
+  declare_in_scope(ctx, name);
+  typeinfer_add_symbol(ctx, name.c_str(), type);
+  ctx->future_symbols.erase(name);
+  set_symbol_enum(ctx, name, enum_tag);
+}
 
 static bool symbol_is_moved(TypeInferContext *ctx, const std::string &name) {
   auto it = ctx->symbols.find(name);
@@ -1163,7 +1177,7 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
     if (effective_name == "push" && !ctx->user_functions.count("push") && arg_nodes.size() == 2) {
       const std::string at = enum_name_of(ctx, arg_nodes[0]);
       if (is_enum_array_tag(at)) {
-        const std::string want = at.substr(0, at.size() - 2);
+        const std::string want = enum_elem_tag(at);
         const std::string ve = enum_name_of(ctx, arg_nodes[1]);
         if (enum_mismatch(want, arg_types[1], ve))
           report_error(ctx, "Argument %d of '%s': expected enum %s, got %s at line %d", 2,
@@ -1914,6 +1928,29 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
     }
     infer_stmt(ctx, for_stmt->increment.get());
     infer_stmt(ctx, for_stmt->body.get());
+    return;
+  }
+
+  // Eskiden bu iki dugum en alttaki ifade yoluna dusuyordu ve govdeleri HIC
+  // denetlenmiyordu: `for (x in a) { int n = "s"; }` tanisiz geciyordu.
+  if (const auto *for_in = as_node<ForInLoop>(stmt)) {
+    // Dizi, dongu degiskeni bildirilmeden ONCE cikarilir (dis kapsamin adlari).
+    const DataType elem = generic_elem_of(infer_expr(ctx, for_in->iterable.get()));
+    const std::string elem_enum = enum_elem_tag(enum_name_of(ctx, for_in->iterable.get()));
+    ScopeGuard scope(ctx);
+    declare_implicit(ctx, for_in->variable, elem, elem_enum);   // tipsiz dizi -> UNKNOWN
+    infer_stmt(ctx, for_in->body.get());
+    return;
+  }
+
+  if (const auto *tc = as_node<TryCatch>(stmt)) {
+    infer_stmt(ctx, tc->try_block.get());
+    {
+      ScopeGuard scope(ctx);   // catch degiskeni yalniz catch govdesinde
+      if (!tc->catch_var.empty()) declare_implicit(ctx, tc->catch_var, TYPE_UNKNOWN, "");
+      infer_stmt(ctx, tc->catch_block.get());
+    }
+    infer_stmt(ctx, tc->finally_block.get());
     return;
   }
 

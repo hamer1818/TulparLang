@@ -240,10 +240,18 @@ irw_derle() {
 }
 irw_derle irw.out "SD_X=1"
 irw_derle irw_yok.out "TULPAR_NO_SVER_WHILE=1"
-if grep -q 'sver_golge_cikis' "$TMP/irw.out.pre.ll" 2>/dev/null &&
-   grep -qE 'sv\.ep' "$TMP/irw.out.ll" 2>/dev/null; then
-    gecti "IR (while): kanitli erisim (sv.ep) + native golge cikisi (sver_golge_cikis) var"
-else dustu "IR (while): sv.ep / sver_golge_cikis YOK"; fi
+# Dongu degiskeni artik cogunlukla native yuvada DOGUYOR (llvm_num_types.cpp):
+# golge yalniz `i` kutulu kaldiginda gerekiyor. Iki bicim de olculuyor:
+# varsayilan (golgesiz) ve sayi yuvalari kapali (golge kurulmali).
+if grep -qE 'sv\.ep' "$TMP/irw.out.ll" 2>/dev/null &&
+   ! grep -q 'sver_golge_cikis' "$TMP/irw.out.pre.ll" 2>/dev/null; then
+    gecti "IR (while): kanitli erisim (sv.ep) var, native 'i' golge istemiyor"
+else dustu "IR (while): sv.ep yok ya da native 'i' icin gereksiz golge"; fi
+irw_derle irw_kutulu.out "TULPAR_NO_SAYI_YUVASI=1"
+if grep -q 'sver_golge_cikis' "$TMP/irw_kutulu.out.pre.ll" 2>/dev/null &&
+   grep -qE 'sv\.ep' "$TMP/irw_kutulu.out.ll" 2>/dev/null; then
+    gecti "IR (while, kutulu i): kanitli erisim (sv.ep) + native golge cikisi (sver_golge_cikis) var"
+else dustu "IR (while, kutulu i): sv.ep / sver_golge_cikis YOK"; fi
 # (Programin `for`lari da surumleniyor: sv.ep SAYISI karsilastirilir.)
 n_ep=$(grep -c 'sv\.ep' "$TMP/irw.out.ll" 2>/dev/null); n_ep0=$(grep -c 'sv\.ep' "$TMP/irw_yok.out.ll" 2>/dev/null)
 if grep -q 'sver_golge_cikis' "$TMP/irw_yok.out.pre.ll" 2>/dev/null || [ "${n_ep:-0}" -le "${n_ep0:-0}" ]; then
@@ -262,7 +270,10 @@ else dustu "struct_dizi_while.test.tpr rc=$rc: $(tail -3 <<< "$o")"; fi
 o=$(sw TULPAR_NO_SVER_WHILE=1); rc=$?
 if [ "$rc" -eq 0 ] && grep -q "Fail: 0" <<< "$o"; then gecti "struct_dizi_while.test.tpr while surumu KAPALIYKEN de geciyor"
 else dustu "struct_dizi_while.test.tpr (TULPAR_NO_SVER_WHILE=1) rc=$rc: $(tail -3 <<< "$o")"; fi
-o=$(sw TULPAR_SVER_WHILE_SINAMA=golge); rc=$?
+o=$(sw TULPAR_NO_SAYI_YUVASI=1); rc=$?
+if [ "$rc" -eq 0 ] && grep -q "Fail: 0" <<< "$o"; then gecti "struct_dizi_while.test.tpr golgeli yolda (kutulu i) da geciyor"
+else dustu "struct_dizi_while.test.tpr (TULPAR_NO_SAYI_YUVASI=1) rc=$rc: $(tail -3 <<< "$o")"; fi
+o=$(sw TULPAR_NO_SAYI_YUVASI=1 TULPAR_SVER_WHILE_SINAMA=golge); rc=$?
 if [ "$rc" -ne 0 ] && ! grep -q "Fail: 0" <<< "$o"; then
     gecti "sabotaj (golge geri yazilmiyor) anlam paketini kirmiziya ceviriyor ($(grep -c 'FAIL' <<< "$o") test)"
 else dustu "sabotaj YAKALANMADI — anlam paketi golgenin geri yazmasini olcmuyor"; fi

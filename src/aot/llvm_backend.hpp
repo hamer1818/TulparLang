@@ -29,6 +29,8 @@ typedef struct {
   // native LLVM struct type, this points at the registered StructTypeEntry's
   // name so field access can resolve fields against the layout. NULL for
   // regular VMValue locals (the historical default path).
+  // Kapanisin yakaladigi struct'ta `value` bos: depo ortam yuvasindaki
+  // ObjStruct'tir ve get_local onun alanlarina isaretci uretir.
   char *struct_type_name;
   // Tipli STRUCT DIZISI yereli (`Dusman[] d`, P1.1): eleman struct'inin adi.
   // Degerin kendisi siradan bir VMValue yuvasi (OBJ_STRUCT_ARRAY tutamaci);
@@ -42,6 +44,9 @@ typedef struct {
   // yerelin bildirildigi kontrol noktasi derinligi (i32 alloca). NULL: bariyer
   // yok (skaler, yakalanan ya da fonksiyon nokta acmiyor).
   LLVMValueRef derin_yuva;
+  // Kaynaktaki bildirim tipi (DataType + 1; 0 = bilinmiyor). Ayni ad ic
+  // blokta ve disarida farkli tipteyse hangisinin gecerli oldugunu bu soyler.
+  int decl_type_p1;
 } LocalVar;
 
 typedef struct FuncStackNode {
@@ -716,6 +721,7 @@ typedef struct {
   // ("HATA (lib/router.tpr:245): ..."). May be null for stdin/embedded input.
   const char *source_filename;
   void *capture_data;
+  void *num_state;   // NumState (llvm_backend.cpp): statik sayi tipleri
   // Bu cercevede (fonksiyon/lambda govdesi) acik dongu ortamlari — RFC C1
   // dongu basina ortam. std::vector<LoopEnvEntry>*; nullptr = yok. Lambda /
   // fonksiyon govdesine girerken saklanip bosaltilir (baska LLVM fonksiyonu).
@@ -837,7 +843,7 @@ void add_local_typed(LLVMBackend *backend, const char *name, LLVMValueRef val,
                      InferredType type, LLVMValueRef native_val);
 LLVMValueRef get_local(LLVMBackend *backend, const char *name);
 LocalVar *get_local_var(LLVMBackend *backend, const char *name);
-void add_local_captured(LLVMBackend *backend, const char *name, LLVMValueRef env_ptr, int slot_index, struct ASTNode_C *decl_func);
+void add_local_captured(LLVMBackend *backend, const char *name, LLVMValueRef env_ptr, int slot_index, struct ASTNode_C *decl_func, const char *struct_name = nullptr);
 InferredType get_local_type(LLVMBackend *backend, const char *name);
 LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node);
 LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node);

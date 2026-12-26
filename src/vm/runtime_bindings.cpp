@@ -2026,6 +2026,13 @@ static_assert(offsetof(ObjArray, items_) == 16, "ObjArray::items_ @16 olmali (32
 static_assert(offsetof(ObjArray, idata) == 20, "ObjArray::idata @20 olmali (32-bit)");
 static_assert(offsetof(ObjArray, elem_bits) == 24, "ObjArray::elem_bits @24 olmali (32-bit)");
 #endif
+// Yakalanan struct'in alanlarina codegen dogrudan erisir (llvm_backend.cpp
+// emit_obj_struct_fields_ptr).
+#if UINTPTR_MAX > 0xFFFFFFFFu
+static_assert(offsetof(ObjStruct, fields) == 24, "ObjStruct::fields @24 olmali");
+#else
+static_assert(offsetof(ObjStruct, fields) == 16, "ObjStruct::fields @16 olmali (32-bit)");
+#endif
 // Codegen ayni sabiti kullanir (llvm_backend.cpp kArrElemF64).
 static_assert(ARR_ELEM_F64 == -64, "ARR_ELEM_F64 codegen'deki kArrElemF64 ile ayni olmali");
 static_assert(ARR_ELEM_STR == -8, "ARR_ELEM_STR codegen'deki kArrElemStr ile ayni olmali");
@@ -2200,6 +2207,23 @@ ObjString *aot_intern_string(const char *chars, int length) {
   str->chars[length] = '\0';
   str->hash = 0;
   return str;
+}
+
+// `s[i]` ve `chr()` icin ortak, degismez tek karakterlik dizgiler: her cagrida
+// arena'dan yeni dizgi ayrilmiyor. Paylasmak guvenli — dizgiler degismez ve
+// bunlar kalici (yazma bariyeri kopyalamaz), sabit literallerle ayni omur.
+static ObjString *tek_karakter_dizgisi(unsigned char c) {
+  struct Tablo {
+    ObjString *d[256];
+    Tablo() {
+      for (int i = 0; i < 256; i++) {
+        char k = (char)i;
+        d[i] = aot_intern_string(&k, 1);
+      }
+    }
+  };
+  static Tablo t;
+  return t.d[c] ? t.d[c] : aot_allocate_string((const char *)&c, 1);
 }
 
 // persist(value) -> value
@@ -4015,7 +4039,7 @@ VMValue vm_get_element(VMValue target, VMValue index) {
       int idx = idx_doyur(AS_INT(index));
       if (idx < 0 || idx >= str->length)
         return VM_OBJ(aot_allocate_string("", 0));
-      return VM_OBJ(aot_allocate_string(&str->chars[idx], 1));
+      return VM_OBJ((Obj *)tek_karakter_dizgisi((unsigned char)str->chars[idx]));
     }
   } else if (IS_STRUCT_ARRAY(target)) {
     // Tipli struct dizisi TIPSIZ baglamdan okunuyor (P1.1): `array` parametre,
@@ -7686,10 +7710,7 @@ VMValue aot_chr(VMValue c_val) {
   if (!IS_INT(c_val)) return VM_OBJ((Obj *)aot_allocate_string("", 0));
   int64_t c = AS_INT(c_val);
   if (c < 0 || c > 255) return VM_OBJ((Obj *)aot_allocate_string("", 0));
-  char buf[2];
-  buf[0] = (char)(unsigned char)c;
-  buf[1] = 0;
-  return VM_OBJ((Obj *)aot_allocate_string(buf, 1));
+  return VM_OBJ((Obj *)tek_karakter_dizgisi((unsigned char)c));
 }
 
 VMValue aot_chr_ptr(VMValue *a) {
@@ -11751,6 +11772,9 @@ VMValue aot_string_contains(VMValue haystack, VMValue needle) {
       if (vm_values_equal(arr_get(arr, i), needle)) return VM_BOOL(1);
     return VM_BOOL(0);
   }
+  // Nesnede "bu anahtar var mi". Eskiden sessizce hep false donuyordu.
+  if (IS_OBJECT(haystack) && IS_STRING(needle))
+    return VM_BOOL(obj_find(AS_OBJECT(haystack), AS_STRING(needle)->chars) >= 0);
   if (!IS_STRING(haystack) || !IS_STRING(needle))
     return VM_BOOL(0);
   ObjString *h = AS_STRING(haystack);

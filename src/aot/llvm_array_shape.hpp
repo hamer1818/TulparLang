@@ -178,6 +178,7 @@ extern "C" void tulpar_collect_float_array_decls(ASTNode_C *root,
 enum TulparIvClass {
   TIV_NONE = 0,   // dongu basinda gorunmuyor
   TIV_NATIVE,     // native int yuvasi (her zaman INT)
+  TIV_NATIVE_YEREL, // ayni, ama fonksiyonun KENDI yereli/parametresi (sayi yuvasi)
   TIV_CAND,       // bu fonksiyonun kutulu `int` yereli/parametresi (golge adayi)
   TIV_ARR,        // `int[]` ipuclu kutulu degisken (depo sinavi adayi)
   TIV_BOXED,      // baska kutulu deger (bir diziye takma ad olabilir)

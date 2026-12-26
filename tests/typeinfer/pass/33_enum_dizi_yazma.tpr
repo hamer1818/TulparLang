@@ -107,3 +107,10 @@ dolgu[2] = Renk.C;
 Renk dolgu_ilk = dolgu[0];
 func yerel_dolgu(): int { Renk[2] s; s[0] = Renk.B; return s[0]; }
 print(length(baslaticisiz) + dolgu[2] + dolgu_ilk + yerel_dolgu());
+
+// for-in degiskeni dizinin eleman enum'unu tasir.
+Renk[] hedef = [Renk.A];
+for (r in [Renk.B, Renk.C]) { hedef[0] = r; hedef[0] += 0; }
+for (r in uret()) { push(hedef, r); }
+for (d in djs) { hedef[0] = d; push(hedef, d); }
+print(length(hedef));
