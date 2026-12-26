@@ -1,5 +1,5 @@
 // pass/30_for_in_try_govdesi'nin negatif ikizi. Bu govdeler infer_stmt'te hic
-// gezilmiyordu: asagidaki on iki hatanin onu tanisiz geciyordu.
+// gezilmiyordu: asagidaki on dort hatanin on ikisi tanisiz geciyordu.
 func bildirimler() {
     for (x in [1]) { int a = "s"; print(a); }
     try { int b = "s"; print(b); }
@@ -20,6 +20,11 @@ enum Renk { KIRMIZI, YESIL }
 enum Sekil { DAIRE, KARE }
 func baska_enum(Sekil[] ss) { for (s in ss) { Renk r = s; print(r); } }
 func duz_int(int[] ns) { for (n in ns) { Renk r = n; print(r); } }
+// Dizi ifadesi ve finally dis kapsamdadir: ayni ad, henuz baslatilmamis global.
+for (gec in [gec + 1]) { print(gec); }
+int gec = 5;
+try { throw 1; } catch (son) { print(son); } finally { print(son); }
+int son = 9;
 
 bildirimler();
 // EXPECT: Type mismatch in declaration of 'a': expected int, got str at line 4
@@ -34,3 +39,8 @@ bildirimler();
 // EXPECT: Return type mismatch in function 'finallyde': expected int, got str at line 17
 // EXPECT: Type mismatch in declaration of 'r': expected enum Renk, got enum Sekil at line 21
 // EXPECT: Type mismatch in declaration of 'r': expected enum Renk, got int at line 22
+// EXPECT: 'gec' is NOT YET INITIALISED here (declared at line 25)
+// EXPECT: move the declaration above this use at line 24
+// EXPECT: 'son' is NOT YET INITIALISED here (declared at line 27)
+// EXPECT: move the declaration above this use at line 26
+// EXPECT: 14 errors (strict mode)
