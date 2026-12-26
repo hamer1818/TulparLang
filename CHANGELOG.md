@@ -134,6 +134,14 @@ tag still works;
   yöntem yazımı, jenerik ve `await` boyunca izleniyor. `int[]` elemanı ve başka enum'un dizisinden okunan değer hâlâ
   reddedilir; ikincisi artık gerçek adı söyler (`got enum Sekil`). Adı bilinemeyen elemana tanı verilmez.
 
+### Eklendi — enum dizisine yazma denetleniyor
+
+- `Renk[]`e başka enum ya da düz `int` yazmak artık uyarıdır (`--strict` ile hata): `Renk[] rs = [1, 2]`,
+  `rs = sekiller`, argüman ve dönüş, `rs[0] = 5`, `rs[0] *= 2`, `push(rs, 5)` / `rs.push(5)`. Eskiden hepsi sessizdi ve
+  sonraki `Renk t = rs[0]` de susuyordu. Boş literal, tipi dinamik (`json`, `array`) değer ve `Renk[]` → `int[]`
+  serbest. Üretilen kod değişmedi.
+- Lambda içindeki `return` artık saran fonksiyonun enum dönüş tipine göre denetlenmiyor (sahte uyarıydı).
+
 ### Düzeltildi — Android kiti NDK 27/28/29'da linklenmiyordu
 
 - v3.48.1 ve v3.49.0'ın Android kiti (`tulpar update --android`) CI koşucusunun en yeni NDK'sıyla
