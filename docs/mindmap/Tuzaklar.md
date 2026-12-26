@@ -2794,3 +2794,13 @@ boşaltır ve sonunda hepsini geri koyar. Sabotaj: düğüm ana programda bırak
 modülün üst düzey döngüsünü artık modülün kendi gövdesine göre kanıtlıyor, ana programınkine göre değil.
 **Kural:** `llvm_backend_compile`'ın başına ana program AST'si için bir ön geçiş eklerken sor: modül de aynısını istiyor mu?
 Testini iki dosyayla yaz ve iki dosyada **aynı adı** kullan. Kapı: `tests/modul_kapanis.test.tpr`. [[Testing]]
+
+## 7am. Depoyu değiştirip statik tipi düşürmek: "çökmüyor" ≠ "aynı davranıyor" (2026-12-26)
+Kutusuz struct parametre, parametre döngüsünde yakalama kontrolünden **önce** `continue` ediyordu; lambda başka fonksiyonun
+alloca'sını okuyup SIGSEGV veriyordu (optimize edilen biçimlerde sessiz `0`). Örnek alınacak "doğru çalışan" yakalanan **yerel** ise
+string anahtarlı nesneydi: `f()` doğru, ama değişken artık struct değildi. Parametreyi de ona çevirmek çökmeyi giderip yerine
+derleme hatası (`p.alan()`, `push(P[], p)`) ve sessiz yanlış (`v.a = 1; v.a / 2` → 0, `P b = a` takma ad) koyuyordu.
+**Düzeltme:** depo değişir (ortamda `ObjStruct`), yerleşim ve statik tip değişmez; tek kapı `get_local`.
+**Kural:** bir değişkenin deposunu taşırken statik tip kaydını da taşı. **Test:** aynı gövdeyi yakalayan ve yakalamayan iki
+fonksiyonda koşup çıktıları **birbiriyle** karşılaştır; yalnız `f()`'e bakan test temsil farkını görmez.
+`tests/struct_yakalama.test.tpr`. [[AOT Backend]]

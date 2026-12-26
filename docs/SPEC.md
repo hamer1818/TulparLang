@@ -312,6 +312,21 @@ print(match {"x": 3, "y": 4} { {x, y} => x * x + y * y, _ => 0 });
   paylaşılır.
 - Kapanış, yazıldığı yerde görünen **en içteki** bildirimi yakalar (2026-12-25): iç bloktaki ya da
   döngüdeki aynı adlı bildirim ayrı bir değişkendir, dıştakini (global'i de) ne ezer ne onunla karışır.
+- Yakalama değişkeni paylaştırır, tipin değer/referans davranışını (8.1) değiştirmez: yakalanan kutusuz
+  struct yine değerdir; parametre (lambda parametresi de) çağıranın struct'ının kopyasıdır.
+
+```tpr
+struct Nokta { int x; int y; }
+func kur(Nokta p) { return () => { p.x = p.x + 1; return p.x; }; }
+Nokta n = { x: 3, y: 4 };
+var artir = kur(n);
+print(artir(), artir(), n.x);
+var sifirla = (Nokta p) => { p.x = 0; return p; };
+print(sifirla(n), n.x);
+// cikti:
+// 4 5 3
+// Nokta { x: 0, y: 4 } 3
+```
 
 ```tpr
 func uygula(fn, x) { return call(fn, x); }

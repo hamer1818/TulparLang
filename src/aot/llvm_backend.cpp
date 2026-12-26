@@ -3192,6 +3192,11 @@ void add_local_struct(LLVMBackend *backend, const char *name,
   }
 }
 
+// Deposu ortam yuvasindaki ObjStruct olan degisken (yakalanan kutusuz struct).
+static bool captured_struct_var(const LocalVar *v) {
+  return v && v->is_captured == 1 && v->struct_type_name && !v->value;
+}
+
 const char *get_local_struct_type(LLVMBackend *backend, const char *name) {
   Scope *s = backend->current_scope;
   while (s) {
@@ -3589,6 +3594,137 @@ static void emit_unpack_boxed_struct_into(LLVMBackend *backend,
                  LLVMGlobalGetValueType(backend->func_aot_struct_unpack_typed),
                  backend->func_aot_struct_unpack_typed, ua, 5, "");
   if (st->compact) struct_slots_to_native(backend, st, target, dst);
+}
+
+// ---- Yakalanan kutusuz struct (2026-12-26) ----------------------------------
+// Kapanisin yakaladigi `P p` (parametre, lambda parametresi, yerel) alloca'da
+// YASAYAMAZ: lambda ayri bir fonksiyon, bu cercevenin yiginini okuyamaz. Depo,
+// ortam yuvasina konan bir ObjStruct'tir ve alanlari alloca ile AYNI yerlesimde
+// (st->llvm_type). get_local o alanlara isaretci dondurdugu icin `p.x`
+// okuma/yazma, `p = ...`, yontem, `==`, `match`, arguman gecirme alloca'daki
+// struct'la ayni koddan gecer. String anahtarli nesne (VM_OBJECT) olarak
+// tutulurken statik tip kayboluyordu: `v.a = 1; v.a / 2` 0 veriyor, `P a = b`
+// takma ad oluyordu.
+
+// Bildirimin (yerel ya da parametre) kutusuz struct tipi; degilse nullptr.
+static StructTypeEntry *decl_unboxed_struct(LLVMBackend *backend, ASTNode_C *decl) {
+  if (!decl || decl->data_type != TYPE_CUSTOM) return nullptr;
+  const char *sn = decl->return_custom_type;
+  if (!sn && decl->field_custom_types && decl->field_count > 0)
+    sn = decl->field_custom_types[0];
+  StructTypeEntry *st = sn ? find_struct_type(backend, sn) : nullptr;
+  return st && struct_is_trivially_unboxable(st) ? st : nullptr;
+}
+
+// Kutulu degeri taze bir tipli yuvaya ac (nesne degilse sifir struct).
+static LLVMValueRef emit_struct_slot_from_boxed(LLVMBackend *backend, StructTypeEntry *st,
+                                                LLVMValueRef boxed, const char *name) {
+  LLVMValueRef slot = llvm_build_alloca_at_entry(backend, st->llvm_type, name);
+  LLVMBuildStore(backend->builder, LLVMConstNull(st->llvm_type), slot);
+  if (boxed) emit_unpack_boxed_struct_into(backend, boxed, st, slot);
+  return slot;
+}
+
+// ObjStruct'i tutan VMValue -> alanlarin adresi. Yerlesim kilidi:
+// runtime_bindings.cpp, `offsetof(ObjStruct, fields)`.
+static LLVMValueRef emit_obj_struct_fields_ptr(LLVMBackend *backend, LLVMValueRef boxed) {
+  LLVMTypeRef el[] = {
+      LLVMArrayType(LLVMInt8TypeInContext(backend->context), TULPAR_OBJ_HEADER_SIZE),
+      backend->ptr_type, backend->int32_type, backend->int_type};
+  return LLVMBuildStructGEP2(backend->builder,
+                             LLVMStructTypeInContext(backend->context, el, 4, 0),
+                             llvm_extract_vm_val_ptr(backend, boxed), 3, "cap.struct.f");
+}
+
+// `src`deki (st->llvm_type) struct'in kapanis deposu olacak TAZE kopyasi.
+static LLVMValueRef emit_captured_struct_new(LLVMBackend *backend, StructTypeEntry *st,
+                                             LLVMValueRef src) {
+  LLVMValueRef args[] = {struct_name_const(backend, st->name),
+                         LLVMConstInt(backend->int32_type, (unsigned)st->field_count, 0)};
+  LLVMValueRef obj = llvm_call_vmvalue_func(backend, backend->func_aot_struct_alloc, args, 2,
+                                            "cap.struct");
+  LLVMBuildStore(backend->builder,
+                 LLVMBuildLoad2(backend->builder, st->llvm_type, src, "cap.struct.v"),
+                 emit_obj_struct_fields_ptr(backend, obj));
+  return obj;
+}
+
+static LLVMValueRef codegen_struct_expr_ptr(LLVMBackend *backend, ASTNode_C *arg,
+                                            StructTypeEntry *st);
+
+static LLVMValueRef coerce_to_declared_num(LLVMBackend *backend, LLVMValueRef v,
+                                           DataType dt);
+
+// Kutulu yuvaya giden bildirimin ilk degeri (yakalanan ya da yigindaki yerel,
+// kutulu global).
+static LLVMValueRef emit_boxed_decl_init(LLVMBackend *backend, ASTNode_C *node) {
+  LLVMValueRef init;
+  if (node->right) {
+    init = codegen_expression(backend, node->right);
+    // Honour the declared type for the int case. `int x = <bool expr>`
+    // (e.g. `int ok = db_execute(db, sql)` — sqlite helpers return
+    // VM_BOOL) needs to land as VM_VAL_INT so toString(x) prints "1"
+    // and `assert_eq_int(x, 1)` matches by value, not by tag. Slot 2 of
+    // the boxed VMValue holds the int payload for both VM_VAL_INT and
+    // VM_VAL_BOOL (1 for true, 0 for false), so rewriting only the
+    // type-tag field is safe and lossless. Floats/strings/objects are
+    // left alone — typeinfer's pre-pass already warned about those
+    // mismatches.
+    if (init) init = coerce_to_declared_num(backend, init, node->data_type);
+  } else if (node->data_type == TYPE_CUSTOM) {
+    // `Point p;` form: allocate an empty Object so subsequent `p.x = ...`
+    // (which desugars to `p["x"] = ...`) hits the object set path
+    // instead of erroring on an int target.
+    LLVMValueRef args[] = {LLVMConstPointerNull(backend->ptr_type)};
+    LLVMValueRef obj_ptr = LLVMBuildCall2(
+        backend->builder,
+        LLVMGlobalGetValueType(backend->func_vm_allocate_object),
+        backend->func_vm_allocate_object, args, 1, "decl_obj");
+    init = llvm_build_vm_val_obj(backend, obj_ptr);
+  } else {
+    init = node->data_type == TYPE_FLOAT
+               ? llvm_build_vm_val_float(backend, LLVMConstReal(backend->float_type, 0.0))
+               : llvm_vm_val_int(backend, 0);
+  }
+
+  // Kutulu struct (tipli yola girmeyen: `str` alanli ya da ic ice struct)
+  // literali / bos bildirimi: nesneye tip adi (Obj::struct_tag). Yalniz
+  // TAZE nesne (literal ya da `S s;`) — `S s = j;` paylasilan bir json'u
+  // yeniden adlandirmasin.
+  if (node->data_type == TYPE_CUSTOM && init &&
+      (!node->right || node->right->type == AST_OBJECT_LITERAL)) {
+    const char *sn = node->return_custom_type;
+    if (!sn && node->field_custom_types && node->field_count > 0)
+      sn = node->field_custom_types[0];
+    if (StructTypeEntry *tst = find_struct_type(backend, sn))
+      emit_struct_obj_tag(backend, init, tst->name);
+  }
+  return init;
+}
+
+// Yakalanan yerel bildiriminin ilk degeri. `*struct_name`: degisken kutusuz
+// struct olarak tutuluyorsa adi. Tipli yerel yolunun almadigi baslaticilar
+// (`P p = null`, yabanci anahtarli literal) orada oldugu gibi kutulu kalir.
+static LLVMValueRef emit_captured_decl_init(LLVMBackend *backend, ASTNode_C *node,
+                                            const char **struct_name) {
+  ASTNode_C *rhs = node->right;
+  StructTypeEntry *st = decl_unboxed_struct(backend, node);
+  if (st && rhs) {
+    if (rhs->type == AST_OBJECT_LITERAL) {
+      for (int k = 0; st && k < rhs->object_count; k++)
+        if (struct_type_field_index(st, rhs->object_keys[k]) < 0) st = nullptr;
+    } else if (rhs->type != AST_ARRAY_ACCESS && rhs->type != AST_IDENTIFIER &&
+               rhs->type != AST_FUNCTION_CALL) {
+      st = nullptr;
+    }
+  }
+  *struct_name = st ? st->name : nullptr;
+  if (!st) return emit_boxed_decl_init(backend, node);
+  LLVMValueRef src = rhs ? codegen_struct_expr_ptr(backend, rhs, st) : nullptr;
+  if (!src)
+    src = emit_struct_slot_from_boxed(
+        backend, st, rhs ? codegen_expression(backend, rhs) : nullptr, "cap.struct.init");
+  return emit_captured_struct_new(backend, st, src);
 }
 
 // ---- Tipli struct dizisi (P1.1, 2026-09-21) --------------------------------
@@ -5461,6 +5597,15 @@ static void loop_env_renew(LLVMBackend *backend, LoopEnvEntry *e, bool copy) {
     LLVMValueRef get_args[] = {old, idx};
     LLVMValueRef val = llvm_call_vmvalue_func(backend, backend->func_vm_array_get,
                                               get_args, 2, "loop_env_cp");
+    // `for (P p = {..}; ..)`: kutusuz struct deger tipi, yeni iterasyonun
+    // `p`si eskisinin KOPYASI — yuvayi tasimak ayni depoyu paylastirirdi.
+    for (Scope *s = backend->current_scope; s; s = s->parent)
+      for (int v = 0; v < s->count; v++)
+        if (captured_struct_var(&s->vars[v]) && s->vars[v].declaring_function == e->loop &&
+            s->vars[v].slot_index == i)
+          val = emit_captured_struct_new(backend,
+                                         find_struct_type(backend, s->vars[v].struct_type_name),
+                                         emit_obj_struct_fields_ptr(backend, val));
     llvm_emit_array_set(backend, nenv, idx, val);
   }
   LLVMBuildStore(backend->builder, nenv, e->slot);
@@ -5539,6 +5684,13 @@ LocalVar *get_local_var(LLVMBackend *backend, const char *name) {
   return nullptr;
 }
 
+// Yakalanan degiskenin ortam yuvasindaki degeri.
+static LLVMValueRef emit_captured_read(LLVMBackend *backend, LocalVar *var) {
+  LLVMValueRef env = find_env_for_decl(backend, var->declaring_function);
+  LLVMValueRef get_args[] = {env, LLVMConstInt(backend->int32_type, var->slot_index, 0)};
+  return llvm_call_vmvalue_func(backend, backend->func_vm_array_get, get_args, 2, var->name);
+}
+
 // Store `value` (a VMValue) into closure-env array slot `idx_val`. Goes
 // through vm_array_set_aot_ptr_wrapper, so the value is spilled to a
 // stack slot and passed by pointer — the by-value struct-arg ABI drops
@@ -5559,7 +5711,7 @@ static void llvm_emit_array_set(LLVMBackend *backend, LLVMValueRef array,
                  backend->func_vm_array_set, args, 3, "");
 }
 
-void add_local_captured(LLVMBackend *backend, const char *name, LLVMValueRef env_ptr, int slot_index, ASTNode_C *decl_func) {
+void add_local_captured(LLVMBackend *backend, const char *name, LLVMValueRef env_ptr, int slot_index, ASTNode_C *decl_func, const char *struct_name) {
   if (!backend->current_scope) return;
   Scope *s = backend->current_scope;
   int si = scope_decl_slot(s, name);
@@ -5568,7 +5720,7 @@ void add_local_captured(LLVMBackend *backend, const char *name, LLVMValueRef env
     s->vars[si].value = nullptr;
     s->vars[si].known_type = INFERRED_UNKNOWN;
     s->vars[si].native_value = nullptr;
-    s->vars[si].struct_type_name = nullptr;
+    s->vars[si].struct_type_name = struct_name ? my_strdup(struct_name) : nullptr;
     s->vars[si].is_captured = 1;
     s->vars[si].slot_index = slot_index;
     s->vars[si].env_ptr = env_ptr;
@@ -5594,14 +5746,14 @@ static ASTNode_C *captured_decl_owner(LLVMBackend *backend, ASTNode_C *decl) {
 // yazilir, ad oraya baglanir. `decl` yakalanmiyorsa false (cagiran olagan
 // yerel yolunu izler).
 static bool declare_captured(LLVMBackend *backend, ASTNode_C *decl, const char *name,
-                             LLVMValueRef value) {
+                             LLVMValueRef value, const char *struct_name = nullptr) {
   ASTNode_C *owner = captured_decl_owner(backend, decl);
   if (!owner) return false;
   const int slot = ((CaptureData *)backend->capture_data)->slot_of(owner, decl);
   LoopEnvEntry *le = loop_env_find(backend, owner);
   LLVMValueRef env = le ? loop_env_load(backend, le) : backend->current_env_ptr;
   llvm_emit_array_set(backend, env, LLVMConstInt(backend->int32_type, slot, 0), value);
-  add_local_captured(backend, name, env, slot, owner);
+  add_local_captured(backend, name, env, slot, owner, struct_name);
   // Yakalayan kapanis da yazarken bildirimin tipine cevirsin (for-in, catch ve
   // match adlari tipsiz).
   if (LocalVar *v = get_local_var(backend, name))
@@ -5649,6 +5801,8 @@ LLVMValueRef get_local(LLVMBackend *backend, const char *name) {
     for (int i = 0; i < s->count; i++) {
       if (strcmp(s->vars[i].name, name) == 0) {
         if (main_local_foreign_use(backend, s->vars[i].value, name)) return nullptr;
+        if (captured_struct_var(&s->vars[i]))
+          return emit_obj_struct_fields_ptr(backend, emit_captured_read(backend, &s->vars[i]));
         return s->vars[i].value;
       }
     }
@@ -8632,14 +8786,8 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
     // this branch `n + x` inside a closure would read `n` as 0. Mirrors
     // the captured-read branch in codegen_expression's AST_IDENTIFIER.
     LocalVar *cap_var = get_local_var(backend, node->name);
-    if (cap_var && cap_var->is_captured == 1) {
-      LLVMValueRef env =
-          find_env_for_decl(backend, cap_var->declaring_function);
-      LLVMValueRef idx_val =
-          LLVMConstInt(backend->int32_type, cap_var->slot_index, 0);
-      LLVMValueRef get_args[] = {env, idx_val};
-      result.boxed = llvm_call_vmvalue_func(
-          backend, backend->func_vm_array_get, get_args, 2, node->name);
+    if (cap_var && cap_var->is_captured == 1 && !captured_struct_var(cap_var)) {
+      result.boxed = emit_captured_read(backend, cap_var);
       result.value = result.boxed;
       result.type = INFERRED_UNKNOWN;
       return result;
@@ -8654,7 +8802,8 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
           var_type == INFERRED_FLOAT ? backend->float_type : backend->int_type,
           native, node->name);
       result.type = var_type;
-    } else if (cap_var && cap_var->struct_type_name && cap_var->value) {
+    } else if (cap_var && cap_var->struct_type_name &&
+               (cap_var->value || captured_struct_var(cap_var))) {
       // Tipli struct yereli: codegen_expression VM_OBJECT kopyasina kutular
       // (oradaki nota bak); ham VMValue yuklemesi cop okurdu.
       result.boxed = codegen_expression(backend, node);
@@ -12390,13 +12539,9 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
                  ? llvm_vm_val_int_val(backend, fv_load_inv_int(backend, node->name))
                  : llvm_build_vm_val_float(backend, fv_load_inv_float(backend, node->name));
     LocalVar *var = get_local_var(backend, node->name);
-    if (var && var->is_captured == 1) {
-      LLVMValueRef env = find_env_for_decl(backend, var->declaring_function);
-      LLVMValueRef idx_val = LLVMConstInt(backend->int32_type, var->slot_index, 0);
-      LLVMValueRef get_args[] = {env, idx_val};
-      return llvm_call_vmvalue_func(
-          backend, backend->func_vm_array_get, get_args, 2, node->name);
-    }
+    // Yakalanan struct asagida, tipli struct yereli gibi kutulanir.
+    if (var && var->is_captured == 1 && !captured_struct_var(var))
+      return emit_captured_read(backend, var);
 
     // Native typed-int local/global: load i64 and box back to VMValue.
     InferredType vt = get_local_type(backend, node->name);
@@ -12426,10 +12571,10 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     // `arr[i] = s` ile ayni yardimciyla string anahtarli VM_OBJECT'e kutula.
     // Ozel dallari olan tuketiciler (print, push, tipli parametre, struct
     // kopyasi) buraya hic gelmiyor.
-    if (var && var->struct_type_name && var->value) {
+    if (var && var->struct_type_name && (var->value || captured_struct_var(var))) {
       StructTypeEntry *ist = find_struct_type(backend, var->struct_type_name);
       if (ist && struct_is_trivially_unboxable(ist))
-        return box_native_struct_as_object(backend, var->value, ist);
+        return box_native_struct_as_object(backend, get_local(backend, node->name), ist);
     }
 
     LLVMValueRef val_ptr = get_local(backend, node->name);
@@ -15678,7 +15823,22 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       if (node->parameters[i]) {
         const char *pname = node->parameters[i]->name;
         LLVMValueRef arg_ptr = LLVMGetParam(func, i + 2);
-        
+
+        // `(P p) => ...`, kutusuz struct: arguman KUTULU gelir ve cagiranin
+        // nesnesi olabilir (yakalanan degisken, dizi elemani). Struct deger
+        // tipi: adli fonksiyondaki gibi giriste kopyalanir.
+        if (StructTypeEntry *pst = decl_unboxed_struct(backend, node->parameters[i])) {
+          LLVMValueRef boxed = LLVMBuildLoad2(backend->builder, backend->vm_value_type,
+                                              arg_ptr, pname);
+          LLVMValueRef slot = emit_struct_slot_from_boxed(backend, pst, boxed, pname);
+          if (captured_decl_owner(backend, node->parameters[i]))
+            declare_captured(backend, node->parameters[i], pname,
+                             emit_captured_struct_new(backend, pst, slot), pst->name);
+          else
+            add_local_struct(backend, pname, slot, pst->name);
+          continue;
+        }
+
         LLVMValueRef val = LLVMBuildLoad2(backend->builder, backend->vm_value_type, arg_ptr, pname);
         val = coerce_to_declared_num(backend, val, node->parameters[i]->data_type);
         if (!declare_captured(backend, node->parameters[i], pname, val)) {
@@ -16409,10 +16569,9 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     // through the env too. Runs before the typed-int/global/struct paths
     // so `int count = 0` captured by a closure also lands in the env.
     if (captured_decl_owner(backend, node)) {
-      LLVMValueRef cap_init = node->right ? codegen_expression(backend, node->right)
-                                          : llvm_vm_val_int(backend, 0);
-      cap_init = coerce_to_declared_num(backend, cap_init, node->data_type);
-      declare_captured(backend, node, node->name, cap_init);
+      const char *cap_struct = nullptr;
+      LLVMValueRef cap_init = emit_captured_decl_init(backend, node, &cap_struct);
+      declare_captured(backend, node, node->name, cap_init, cap_struct);
       return cap_init;
     }
 
@@ -16784,48 +16943,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       }
     }
 
-    // printf("[AOT] Declaring var: %s\n", node->name);
-    LLVMValueRef init;
-    if (node->right) {
-      init = codegen_expression(backend, node->right);
-      // Honour the declared type for the int case. `int x = <bool expr>`
-      // (e.g. `int ok = db_execute(db, sql)` — sqlite helpers return
-      // VM_BOOL) needs to land as VM_VAL_INT so toString(x) prints "1"
-      // and `assert_eq_int(x, 1)` matches by value, not by tag. Slot 2 of
-      // the boxed VMValue holds the int payload for both VM_VAL_INT and
-      // VM_VAL_BOOL (1 for true, 0 for false), so rewriting only the
-      // type-tag field is safe and lossless. Floats/strings/objects are
-      // left alone — typeinfer's pre-pass already warned about those
-      // mismatches.
-      if (init) init = coerce_to_declared_num(backend, init, node->data_type);
-    } else if (node->data_type == TYPE_CUSTOM) {
-      // `Point p;` form: allocate an empty Object so subsequent `p.x = ...`
-      // (which desugars to `p["x"] = ...`) hits the object set path
-      // instead of erroring on an int target.
-      LLVMValueRef args[] = {LLVMConstPointerNull(backend->ptr_type)};
-      LLVMValueRef obj_ptr = LLVMBuildCall2(
-          backend->builder,
-          LLVMGlobalGetValueType(backend->func_vm_allocate_object),
-          backend->func_vm_allocate_object, args, 1, "decl_obj");
-      init = llvm_build_vm_val_obj(backend, obj_ptr);
-    } else {
-      init = node->data_type == TYPE_FLOAT
-                 ? llvm_build_vm_val_float(backend, LLVMConstReal(backend->float_type, 0.0))
-                 : llvm_vm_val_int(backend, 0);
-    }
-
-    // Kutulu struct (tipli yola girmeyen: `str` alanli ya da ic ice struct)
-    // literali / bos bildirimi: nesneye tip adi (Obj::struct_tag). Yalniz
-    // TAZE nesne (literal ya da `S s;`) — `S s = j;` paylasilan bir json'u
-    // yeniden adlandirmasin.
-    if (node->data_type == TYPE_CUSTOM && init &&
-        (!node->right || node->right->type == AST_OBJECT_LITERAL)) {
-      const char *sn = node->return_custom_type;
-      if (!sn && node->field_custom_types && node->field_count > 0)
-        sn = node->field_custom_types[0];
-      if (StructTypeEntry *tst = find_struct_type(backend, sn))
-        emit_struct_obj_tag(backend, init, tst->name);
-    }
+    LLVMValueRef init = emit_boxed_decl_init(backend, node);
 
     // Check if it's already a (boxed) global (from pre-scan).
     if (existing_global) {
@@ -20632,26 +20750,25 @@ void codegen_func_def(LLVMBackend *backend, ASTNode_C *node) {
       // LLVMBuildStructGEP2 — once we register the alloca with
       // add_local_struct, AST_ARRAY_ACCESS / AST_ASSIGNMENT field reads &
       // writes "just work" without further callee changes.
-      const char *param_struct_name = nullptr;
-      if (node->parameters[i]->data_type == TYPE_CUSTOM &&
-          node->parameters[i]->return_custom_type) {
-        StructTypeEntry *st = find_struct_type(
-            backend, node->parameters[i]->return_custom_type);
-        if (st && struct_is_trivially_unboxable(st)) {
-          param_struct_name = st->name;
-          LLVMValueRef typed_alloca = llvm_build_alloca_at_entry(
-              backend, st->llvm_type, node->parameters[i]->name);
-          // load %struct + store covers all field bytes; LLVM lowers to
-          // memcpy / per-field movs after O3 — no need for an explicit
-          // memcpy intrinsic.
-          LLVMValueRef loaded = LLVMBuildLoad2(
-              backend->builder, st->llvm_type, arg_ptr,
-              node->parameters[i]->name);
-          LLVMBuildStore(backend->builder, loaded, typed_alloca);
-          add_local_struct(backend, node->parameters[i]->name, typed_alloca,
-                           st->name);
+      if (StructTypeEntry *st = decl_unboxed_struct(backend, node->parameters[i])) {
+        const char *pname = node->parameters[i]->name;
+        // Kapanis yakaliyorsa alloca OLMAZ (SIGSEGV'ydi): yakalanan struct
+        // yerelle ayni depo — emit_captured_struct_new.
+        if (captured_decl_owner(backend, node->parameters[i])) {
+          declare_captured(backend, node->parameters[i], pname,
+                           emit_captured_struct_new(backend, st, arg_ptr), st->name);
           continue;
         }
+        LLVMValueRef typed_alloca =
+            llvm_build_alloca_at_entry(backend, st->llvm_type, pname);
+        // load %struct + store covers all field bytes; LLVM lowers to
+        // memcpy / per-field movs after O3 — no need for an explicit
+        // memcpy intrinsic.
+        LLVMValueRef loaded =
+            LLVMBuildLoad2(backend->builder, st->llvm_type, arg_ptr, pname);
+        LLVMBuildStore(backend->builder, loaded, typed_alloca);
+        add_local_struct(backend, pname, typed_alloca, st->name);
+        continue;
       }
 
       // We must load the value to ensure pass-by-value semantics if the var is
