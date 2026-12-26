@@ -128,8 +128,13 @@ eleman başına tek yazma ve yalnız bir kez. Yalnız codegen'in sıcak yolu
 `idata`ya doğrudan bakar. `arr_debox` **kapasiteyi korur**: büyüme kodu
 `old_capacity`'yi önceden okumuş olabilir.
 
-Üreticiler: `array_fill(n, <int>)` ve `push(<int>)` (tamsayı),
-`array_fill(n, <float>)` (double), `split` (dizgi; `TULPAR_NO_STRARR=1` kapatır).
+Üreticiler: `array_fill(n, <sayı>)`, `split` (dizgi; `TULPAR_NO_STRARR=1` kapatır) ve
+2026-12-26'dan beri sayı dizisi kuran **her yol**: boş diziye ilk `push` (`arr_ekle` depoyu ilk
+değerden seçer), `[5, 3]` (`aot_dizi_sabit` / `aot_dizi_kur`), `range`, `fromJson`. Eskiden bunlar
+kutuluydu. `TULPAR_NO_SAYI_DIZI=1` (çalışma zamanı) eski kutulu başlangıca döndürür. Kapanış
+ortamı da bir `ObjArray` ama yuva 0'ı nesne olduğu için hep kutulu; codegen yuvaları kutulu okur.
+Kutuya dönüşte eski tampon: `push` hemen bırakır (küçükse yerinde çevirir), okuma/`a[i] = v`
+yolu (`arr_debox`) noktanın bölgesine kaydeder (`bolgeyle_birak`), yani istek başına sızmaz.
 İşaretin türünden olmayan yazım diziyi kutuya döndürür (codegen bu durumda
 yavaş yola dalar, orası `arr_items` çağırır) — anlam birebir korunur. Yalnız
 OKUYAN yollar (print/toString, json, `join`, `contains`, `indexOf`, `at`,

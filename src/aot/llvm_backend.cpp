@@ -12087,6 +12087,225 @@ static LLVMValueRef codegen_elem_compound(LLVMBackend *backend,
 }
 
 
+// `push(a, <sayi>)` SATIR ICI (2026-12-26): dizi kutusuz ve degerin deposunda,
+// yer de varsa eleman dogrudan yazilir, count artar. Gerisi (buyume, ilk
+// eleman, genisletme, kutulu dizi, dizi olmayan) aot_array_push — ayni is.
+// Sayi degerin yazma bariyeri yok (bariyer yalniz nesneleri kopyalar).
+//   void @tulpar.push_int(%VMValue a, i64 v) / @tulpar.push_flt(%VMValue, double)
+// Modul basina bir kez; LLVM satir ici alir. Yavas kol ayri SOGUK fonksiyonda:
+// VMValue gecicilerinin adresi cagiranin cercevesine kacmasin.
+// TULPAR_NO_PUSH_SATIRICI=1 eski cagriya dondurur.
+static LLVMValueRef get_push_fn(LLVMBackend *backend, bool flt) {
+  const char *nm = flt ? "tulpar.push_flt" : "tulpar.push_int";
+  if (LLVMValueRef f = LLVMGetNamedFunction(backend->module, nm)) return f;
+  LLVMBuilderRef b = backend->builder;
+  LLVMBasicBlockRef save_bb = LLVMGetInsertBlock(b);
+  LLVMMetadataRef prev_loc = LLVMGetCurrentDebugLocation2(b);
+  LLVMSetCurrentDebugLocation2(b, nullptr);
+  LLVMValueRef save_fn = backend->current_function;
+  LLVMTypeRef i32t = backend->int32_type;
+  LLVMTypeRef vt = flt ? backend->float_type : backend->int_type;
+  LLVMTypeRef ps[] = {backend->vm_value_type, vt};
+  LLVMTypeRef fty = LLVMFunctionType(backend->void_type, ps, 2, 0);
+  auto yeni = [&](const char *ad, std::initializer_list<const char *> attrs) {
+    LLVMValueRef f = LLVMAddFunction(backend->module, ad, fty);
+    LLVMSetLinkage(f, LLVMInternalLinkage);
+    for (const char *a : attrs)
+      LLVMAddAttributeAtIndex(
+          f, LLVMAttributeFunctionIndex,
+          LLVMCreateEnumAttribute(backend->context,
+                                  LLVMGetEnumAttributeKindForName(a, strlen(a)), 0));
+    // Yavas kol runtime hatasi firlatabilir (Win64 longjmp acilimi).
+    LLVMAddAttributeAtIndex(
+        f, LLVMAttributeFunctionIndex,
+        LLVMCreateEnumAttribute(backend->context,
+                                LLVMGetEnumAttributeKindForName("uwtable", 7), 2));
+    return f;
+  };
+
+  LLVMValueRef yavas = yeni(flt ? "tulpar.push_flt.y" : "tulpar.push_int.y", {"noinline", "cold"});
+  backend->current_function = yavas;
+  LLVMPositionBuilderAtEnd(b, append_bb(backend, yavas, "entry"));
+  LLVMValueRef yv = LLVMGetParam(yavas, 1);
+  LLVMValueRef args[2] = {LLVMGetParam(yavas, 0), flt ? llvm_build_vm_val_float(backend, yv)
+                                                      : llvm_vm_val_int_val(backend, yv)};
+  for (LLVMValueRef &a : args) {
+    LLVMValueRef t = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "t");
+    LLVMBuildStore(b, a, t);
+    a = t;
+  }
+  LLVMBuildCall2(b, LLVMGlobalGetValueType(backend->func_aot_array_push),
+                 backend->func_aot_array_push, args, 2, "");
+  LLVMBuildRetVoid(b);
+
+  LLVMValueRef fn = yeni(nm, {});
+  backend->current_function = fn;
+  LLVMValueRef arr = LLVMGetParam(fn, 0), v = LLVMGetParam(fn, 1);
+  LLVMBasicBlockRef b_entry = append_bb(backend, fn, "entry"), b_ty = append_bb(backend, fn, "ty"),
+                    b_cap = append_bb(backend, fn, "cap"), b_eb = append_bb(backend, fn, "eb"),
+                    b_yavas = append_bb(backend, fn, "yavas"), b_son = append_bb(backend, fn, "son");
+  auto alan = [&](LLVMValueRef o, unsigned i, LLVMTypeRef t, const char *n) {
+    LLVMValueRef x = LLVMBuildLoad2(
+        b, t, LLVMBuildStructGEP2(b, backend->obj_array_type, o, i, "p"), n);
+    llvm_tbaa_tag(backend, x, 0);
+    return x;
+  };
+  LLVMPositionBuilderAtEnd(b, b_entry);
+  LLVMBuildCondBr(b,
+                  LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildExtractValue(b, arr, 0, "tag"),
+                                LLVMConstInt(i32t, 4 /* VM_VAL_OBJ */, 0), "isobj"),
+                  b_ty, b_yavas);
+  LLVMPositionBuilderAtEnd(b, b_ty);
+  LLVMValueRef o = llvm_extract_vm_val_ptr(backend, arr);
+  LLVMValueRef ot = llvm_load_obj_type(
+      backend, LLVMBuildStructGEP2(b, backend->obj_array_type, o, 0, "otp"), "ot");
+  LLVMBuildCondBr(b,
+                  LLVMBuildICmp(b, LLVMIntEQ, ot, llvm_obj_type_const(backend, 1 /* OBJ_ARRAY */),
+                                "isarr"),
+                  b_cap, b_yavas);
+  LLVMPositionBuilderAtEnd(b, b_cap);
+  LLVMValueRef cnt = alan(o, 2, i32t, "cnt"), cap = alan(o, 3, i32t, "cap");
+  LLVMValueRef id = alan(o, 5, backend->ptr_type, "id");
+  LLVMBuildCondBr(b,
+                  LLVMBuildAnd(b, LLVMBuildICmp(b, LLVMIntSLT, cnt, cap, "yer"),
+                               LLVMBuildIsNotNull(b, id, "ubox"), "ok"),
+                  b_eb, b_yavas);
+  LLVMPositionBuilderAtEnd(b, b_eb);
+  LLVMValueRef eb = alan(o, 6, i32t, "eb");
+  LLVMValueRef ix = LLVMBuildSExt(b, cnt, backend->int_type, "ix");
+  auto yaz = [&](LLVMTypeRef t, LLVMValueRef x) {
+    llvm_tbaa_tag(backend, LLVMBuildStore(b, x, LLVMBuildInBoundsGEP2(b, t, id, &ix, 1, "ep")), 1);
+    LLVMValueRef st =
+        LLVMBuildStore(b, LLVMBuildNSWAdd(b, cnt, LLVMConstInt(i32t, 1, 0), "cnt1"),
+                       LLVMBuildStructGEP2(b, backend->obj_array_type, o, 2, "cntp"));
+    llvm_tbaa_tag(backend, st, 0);
+    LLVMBuildBr(b, b_son);
+  };
+  if (flt) {
+    LLVMBasicBlockRef b_y = append_bb(backend, fn, "yaz");
+    LLVMBuildCondBr(
+        b,
+        LLVMBuildICmp(b, LLVMIntEQ, eb,
+                      LLVMConstInt(i32t, (unsigned long long)(long long)kArrElemF64, 1), "isf64"),
+        b_y, b_yavas);
+    LLVMPositionBuilderAtEnd(b, b_y);
+    yaz(vt, v);
+  } else {
+    LLVMBasicBlockRef b_32 = append_bb(backend, fn, "yaz32"), b_n = append_bb(backend, fn, "n32"),
+                      b_64 = append_bb(backend, fn, "yaz64");
+    LLVMBuildCondBr(b,
+                    LLVMBuildAnd(b,
+                                 LLVMBuildICmp(b, LLVMIntEQ, eb, LLVMConstInt(i32t, 32, 0), "is32"),
+                                 emit_fits_i32(backend, v), "ok32"),
+                    b_32, b_n);
+    LLVMPositionBuilderAtEnd(b, b_32);
+    yaz(i32t, LLVMBuildTrunc(b, v, i32t, "v32"));
+    LLVMPositionBuilderAtEnd(b, b_n);
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, eb, LLVMConstInt(i32t, 64, 0), "is64"), b_64,
+                    b_yavas);
+    LLVMPositionBuilderAtEnd(b, b_64);
+    yaz(vt, v);
+  }
+  LLVMPositionBuilderAtEnd(b, b_yavas);
+  LLVMValueRef ya[] = {arr, v};
+  LLVMBuildCall2(b, fty, yavas, ya, 2, "");
+  LLVMBuildBr(b, b_son);
+  LLVMPositionBuilderAtEnd(b, b_son);
+  LLVMBuildRetVoid(b);
+
+  backend->current_function = save_fn;
+  if (save_bb) LLVMPositionBuilderAtEnd(b, save_bb);
+  LLVMSetCurrentDebugLocation2(b, prev_loc);
+  return fn;
+}
+
+// `push(a, v)`: v statik sayi ise satir ici yol; degilse false (IR uretilmez).
+static bool emit_num_push(LLVMBackend *backend, ASTNode_C *arr_node, ASTNode_C *val) {
+  static int off = -1;
+  if (off < 0) {
+    const char *e = getenv("TULPAR_NO_PUSH_SATIRICI");
+    off = (e && *e && *e != '0') ? 1 : 0;
+  }
+  if (off) return false;
+  const NumType t = num_static_type(backend, val);
+  if (t != NUM_INT && t != NUM_FLOAT) return false;
+  TypedValue tv = codegen_typed_expr(backend, val);
+  const bool ham = tv.value && !tv.boxed && (tv.type == INFERRED_INT || tv.type == INFERRED_FLOAT);
+  LLVMValueRef args[] = {codegen_expression(backend, arr_node),
+                         ham ? tv.value : box_typed_value(backend, tv)};
+  if (!args[0] || !args[1]) return true;
+  if (!ham) {  // etiketi calisma zamaninda: eleman turu korunsun
+    for (LLVMValueRef &a : args) {
+      LLVMValueRef p = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "push.p");
+      LLVMBuildStore(backend->builder, a, p);
+      a = p;
+    }
+    LLVMBuildCall2(backend->builder, LLVMGlobalGetValueType(backend->func_aot_array_push),
+                   backend->func_aot_array_push, args, 2, "");
+    return true;
+  }
+  LLVMValueRef fn = get_push_fn(backend, tv.type == INFERRED_FLOAT);
+  LLVMBuildCall2(backend->builder, LLVMGlobalGetValueType(fn), fn, args, 2, "");
+  return true;
+}
+
+// Isaretci donduren runtime yardimcisi (ilk kullanimda bildirilir).
+static LLVMValueRef call_runtime_ptr_fn(LLVMBackend *backend, const char *sym, LLVMTypeRef *ps,
+                                        LLVMValueRef *args, unsigned n, const char *nm) {
+  LLVMTypeRef ft = LLVMFunctionType(backend->ptr_type, ps, n, 0);
+  LLVMValueRef f = LLVMGetNamedFunction(backend->module, sym);
+  if (!f) f = LLVMAddFunction(backend->module, sym, ft);
+  return LLVMBuildCall2(backend->builder, ft, f, args, n, nm);
+}
+
+// Butun elemanlari SABIT sayi olan dizi literali: salt okunur tablo + tek
+// kopya (aot_dizi_sabit). int'ler i32'ye sigiyorsa 32-bit tablo; float'lar
+// double. Karisik tur, sayi olmayan eleman: nullptr (genel yol). Eleman turu
+// korunur: `[1, 2.5]` karisiktir, donusturulmez.
+static LLVMValueRef emit_const_num_array(LLVMBackend *backend, ASTNode_C *node) {
+  const int n = node->elements ? node->element_count : 0;
+  if (n <= 0) return nullptr;
+  std::vector<long long> iv;
+  std::vector<double> fv;
+  bool i32 = true;
+  for (int i = 0; i < n; i++) {
+    const ASTNode_C *e = node->elements[i];
+    bool neg = false;
+    while (e && e->type == AST_UNARY_OP && e->op == TOKEN_MINUS && e->left) {
+      neg = !neg;
+      e = e->left;
+    }
+    if (e && e->type == AST_INT_LITERAL && fv.empty()) {
+      const long long v = neg ? (long long)(0ull - (unsigned long long)e->value.int_value)
+                              : e->value.int_value;
+      i32 = i32 && v == (long long)(int32_t)v;
+      iv.push_back(v);
+    } else if (e && e->type == AST_FLOAT_LITERAL && iv.empty()) {
+      fv.push_back(neg ? -e->value.float_value : e->value.float_value);
+    } else {
+      return nullptr;
+    }
+  }
+  LLVMTypeRef et = !fv.empty() ? backend->float_type : i32 ? backend->int32_type : backend->int_type;
+  std::vector<LLVMValueRef> cs;
+  cs.reserve((size_t)n);
+  for (int i = 0; i < n; i++)
+    cs.push_back(!fv.empty() ? LLVMConstReal(et, fv[(size_t)i])
+                             : LLVMConstInt(et, (unsigned long long)iv[(size_t)i], 1));
+  LLVMValueRef g = LLVMAddGlobal(backend->module, LLVMArrayType(et, (unsigned)n), "dizi.sabit");
+  LLVMSetInitializer(g, LLVMConstArray(et, cs.data(), (unsigned)n));
+  LLVMSetGlobalConstant(g, 1);
+  LLVMSetLinkage(g, LLVMPrivateLinkage);
+  // unnamed_addr BILEREK yok: 16/32 baytlik tablo birlestirilebilir bolume
+  // (.rodata.cst16) dusuyor, linker onu sabit havuzuyla harmanliyor ve bolumlu
+  // nesne uretimi tek nesneyle ayni yerlesimi vermiyordu (tests/bolumlu_emit.sh).
+  LLVMTypeRef ps[] = {backend->ptr_type, backend->int32_type, backend->int32_type};
+  const int eb = !fv.empty() ? kArrElemF64 : i32 ? 32 : 64;
+  LLVMValueRef args[] = {g, LLVMConstInt(backend->int32_type, (unsigned)n, 0),
+                         LLVMConstInt(backend->int32_type, (unsigned long long)(long long)eb, 1)};
+  return call_runtime_ptr_fn(backend, "aot_dizi_sabit", ps, args, 3, "dizi.sabit.kur");
+}
+
 LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
   if (!node)
     return nullptr;
@@ -12164,6 +12383,30 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
   }
 
   case AST_ARRAY_LITERAL: {
+    if (LLVMValueRef sabit = emit_const_num_array(backend, node))
+      return llvm_build_vm_val_obj(backend, sabit);
+    // Butun degerler once yigin yuvalarina, sonra TEK cagri (aot_dizi_kur):
+    // depo (kutusuz sayi / kutulu) ve boy bir kerede secilir. Eleman basina
+    // push cagrisi `[1, "a"]`de once kutusuz baslayip hemen kutulanirdi.
+    // Yuva GIRIS blogunda (asagidaki alloca notu); cok buyuk literalde eski
+    // eleman eleman yol — cerceve sismesin.
+    if (node->elements && node->element_count > 0 && node->element_count <= 32) {
+      const unsigned n = (unsigned)node->element_count;
+      LLVMTypeRef yt = LLVMArrayType(backend->vm_value_type, n);
+      LLVMValueRef yuva = llvm_build_alloca_at_entry(backend, yt, "dizi.yuva");
+      for (unsigned i = 0; i < n; i++) {
+        LLVMValueRef val = codegen_struct_expr_as_object(backend, node->elements[i]);
+        if (!val) val = codegen_expression(backend, node->elements[i]);
+        LLVMValueRef ix = LLVMConstInt(backend->int32_type, i, 0);
+        LLVMBuildStore(backend->builder, val,
+                       LLVMBuildInBoundsGEP2(backend->builder, backend->vm_value_type, yuva, &ix, 1,
+                                             "dizi.yuva.p"));
+      }
+      LLVMTypeRef ps[] = {backend->ptr_type, backend->int32_type};
+      LLVMValueRef args[] = {yuva, LLVMConstInt(backend->int32_type, n, 0)};
+      return llvm_build_vm_val_obj(
+          backend, call_runtime_ptr_fn(backend, "aot_dizi_kur", ps, args, 2, "dizi.kur"));
+    }
     // 1. Allocate Array: vm_allocate_array(vm)
     LLVMValueRef alloc_args[] = {LLVMConstNull(backend->ptr_type)};
     LLVMValueRef arr_obj = LLVMBuildCall2(
@@ -13776,6 +14019,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
           return llvm_vm_val_int(backend, 0);
         }
       }
+      if (emit_num_push(backend, node->arguments[0], val_arg)) return llvm_vm_val_int(backend, 0);
       // A struct value pushed into an array is boxed as a string-keyed
       // VM_OBJECT (not an int-indexed ObjStruct) so `arr[i].field` — a
       // dynamic key lookup — resolves afterwards. nullptr = not a struct

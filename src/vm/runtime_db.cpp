@@ -480,7 +480,7 @@ static void db_bind_params(sqlite3_stmt *stmt, VMValue paramsVal) {
     return;
   ObjArray *arr = AS_ARRAY(paramsVal);
   for (int i = 0; i < arr->count; i++) {
-    VMValue p = arr_items(arr)[i];
+    VMValue p = arr_get(arr, i);
     int idx = i + 1; // sqlite placeholders are 1-based
     if (IS_INT(p)) {
       sqlite3_bind_int64(stmt, idx, (sqlite3_int64)AS_INT(p));

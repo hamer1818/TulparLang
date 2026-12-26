@@ -358,11 +358,12 @@ static inline VMValue arr_get(const ObjArray *a, long long i) {
 
 // Kutusuz depo eleman boyu: 32-bit tamsayi 4, i64/double 8, dizgi
 // isaretcisi sizeof(ObjString *) (64-bit'te 8, wasm32'de 4).
-static inline size_t arr_unboxed_esz(const ObjArray *a) {
-  if (a->elem_bits == 32) return sizeof(int32_t);
-  if (a->elem_bits == ARR_ELEM_STR) return sizeof(ObjString *);
+static inline size_t arr_unboxed_esz_of(int elem_bits) {
+  if (elem_bits == 32) return sizeof(int32_t);
+  if (elem_bits == ARR_ELEM_STR) return sizeof(ObjString *);
   return sizeof(long long);
 }
+static inline size_t arr_unboxed_esz(const ObjArray *a) { return arr_unboxed_esz_of(a->elem_bits); }
 
 // Object (Map/Dictionary) Object (Requires VMValue)
 //

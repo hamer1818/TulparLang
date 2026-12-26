@@ -1,0 +1,210 @@
+// SAYI DIZILERI KUTUSUZ BASLAR (2026-12-26) — anlam. `[]` + push, `[5, 3]`,
+// range() ve fromJson sonucu sayi dizileri eleman basina 4/8 bayt tutar; turu
+// uymayan bir deger gelince kutuya doner. Depo gorunmez olmali: ayni testler
+// TULPAR_NO_SAYI_DIZI=1 (kutulu baslangic) ile de gecer — tests/sayi_dizisi.sh
+// ikisini de kosar ve ciktiyi karsilastirir.
+import "test";
+
+func esit(a, str b, str ad) {
+    assert(toString(a) == b, ad + ": " + toString(a) + " != " + b);
+}
+func turler(json a) : str {
+    str s = "";
+    for (int i = 0; i < len(a); i++) { s = s + typeof(a[i]) + " "; }
+    return s;
+}
+
+func test_push_turleri() {
+    json a = [];
+    push(a, 1);
+    push(a, 2.5);
+    push(a, "x");
+    push(a, true);
+    push(a, null);
+    push(a, [1, 2]);
+    esit(a, "[1, 2.5, \"x\", true, null, [1, 2]]", "int ile baslayan karisik");
+    json b = [];
+    push(b, 0.5);
+    push(b, 3);
+    esit(turler(b), "float int ", "float diziye int: tur korunur");
+    json c = [];
+    push(c, 7);
+    push(c, true);
+    esit(turler(c), "int bool ", "bool int'e donmez");
+    // Yerinde cevrim siniri: 16 int'lik ilk tampon, 3 / 4 / 8 / 20 eleman.
+    int[] boy = [3, 4, 7, 8, 9, 15, 16, 17, 20];
+    for (int bi = 0; bi < len(boy); bi++) {
+        int n = boy[bi];
+        json d = [];
+        int t = 0;
+        for (int i = 0; i < n; i++) { push(d, i * 3 - 5); t = t + i * 3 - 5; }
+        push(d, "son");
+        for (int i = 0; i < 40; i++) { push(d, i); }
+        int u = 0;
+        for (int i = 0; i < n; i++) { u = u + d[i]; }
+        assert(u == t && d[n] == "son" && d[n + 40] == 39 && len(d) == n + 41, "cevrim n=" + toString(n));
+    }
+}
+
+func test_genisleme() {
+    int[] a = [];
+    for (int i = 0; i < 20; i++) { push(a, i); }
+    push(a, 3000000000);
+    push(a, -9000000000000);
+    push(a, 1);
+    assert(a[19] == 19 && a[20] == 3000000000 && a[21] == -9000000000000 && a[22] == 1, "push 64 bite genisletir");
+    int[] b = [1, 2147483647, -2147483648];
+    esit(b, "[1, 2147483647, -2147483648]", "i32 sinirlari");
+    int[] c = [1, 2147483648, -2147483649];
+    push(c, 5);
+    esit(c, "[1, 2147483648, -2147483649, 5]", "i32 disi sabit");
+    int k = 2147483647;
+    int[] d = [k, k + 1, 0];
+    esit(d, "[2147483647, 2147483648, 0]", "i32 disi hesaplanan");
+    d[2] = -k - 2;
+    assert(d[2] == -2147483649, "yazma");
+}
+
+func test_literaller() {
+    esit([], "[]", "bos");
+    esit([-1, - -2, 0], "[-1, 2, 0]", "eksi");
+    json m = [1, 2.0];
+    esit(turler(m), "int float ", "karisik sabit donusturulmez");
+    float[] f = [-0.0, 1.5];
+    assert(1.0 / f[0] < 0.0 && f[1] == 1.5, "-0.0 korunur");
+    int i = 4;
+    esit([i, i + 1, i * i], "[4, 5, 16]", "hesaplanan");
+    esit([i, "a", [i, [i]], {"k": i}], "[4, \"a\", [4, [4]], {\"k\": 4}]", "ic ice");
+    // Literal her degerlendirmede YENI dizi: sabit tablo paylasilmaz.
+    int t = 0;
+    for (int q = 0; q < 5; q++) { int[] s = [1, 2, 3]; s[0] = s[0] + q; push(s, q); t = t + s[0] + len(s); }
+    assert(t == 5 + 10 + 20, "literal paylasilmiyor");
+    json buyuk = [i, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, "s"];
+    assert(len(buyuk) == 36 && buyuk[0] == 4 && buyuk[34] == 34 && buyuk[35] == "s", "32'den uzun literal");
+}
+
+func fib_listesi(int n) : json {
+    if (n < 2) { return [n]; }
+    json a = [n, fib_listesi(n - 1)[0], fib_listesi(n - 2)[0]];
+    return a;
+}
+
+func test_okuma_yazma() {
+    json a = [5, 6, 7];
+    a[1] = "orta";
+    esit(a, "[5, \"orta\", 7]", "int diziye dizgi yazma");
+    float[] f = [0.5, 1.5];
+    f[0] = 2;
+    esit(turler(f), "int float ", "double diziye int yazma");
+    json p = [1, 2, 3];
+    assert(pop(p) == 3 && remove_at(p, 0) == 1 && len(p) == 1 && p[0] == 2, "pop / remove_at");
+    push(p, "y");
+    esit(p, "[2, \"y\"]", "pop sonrasi karisik push");
+    json bos = [1];
+    int x = pop(bos);
+    push(bos, "ilk");
+    push(bos, 4);
+    esit(bos, "[\"ilk\", 4]", "bosalan dizi");
+    int t = 0;
+    for (v in [3, 4, 5]) { t = t + v; }
+    for (v in range(5)) { t = t * 2 + v; }
+    assert(t == 12 * 32 + 26, "for-in");
+    esit(fib_listesi(6), "[6, 5, 4]", "ozyinelemeli literal");
+    str h = "";
+    try { a[3] = 1; } catch (e) { h = "hata"; }
+    assert(h == "hata", "sinir disi yazma");
+}
+
+func test_json() {
+    json j = fromJson("[1, 2, 3000000000, \"s\", 4.5, null]");
+    esit(turler(j), "int int int string float null ", "ayristirma turleri");
+    json k = fromJson("{\"a\": [1, 2, 3], \"b\": [0.5, 1.5], \"c\": [], \"d\": [[1], [\"x\"]]}");
+    push(k["a"], "son");
+    push(k["b"], 2.5);
+    push(k["c"], 9);
+    push(k["d"][0], 2);
+    assert(toJson(k) == "{\"a\":[1,2,3,\"son\"],\"b\":[0.5,1.5,2.5],\"c\":[9],\"d\":[[1,2],[\"x\"]]}", "ayristir / degistir / yaz: " + toJson(k));
+}
+
+// Kontrol noktasi: nokta icindeki diziler birakilir, disaridaki saglam kalir;
+// turu degisen (kutuya donen) diziler dahil.
+json disari = [];
+func test_kontrol_noktasi() {
+    json yerel = [1, 2];
+    for (int i = 0; i < 200; i++) {
+        int n = arena_save();
+        json a = [i, i + 1];
+        push(a, "s" + toString(i));
+        json b = fromJson("[1, 2, \"x\"]");
+        b[0] = "y";
+        for (int q = 0; q < 40; q++) { push(yerel, q); }
+        push(disari, a);
+        if (i == 150) { push(yerel, "tur"); }
+        arena_drop(n);
+    }
+    assert(len(yerel) == 2 + 8000 + 1 && yerel[8002] == 39 && yerel[2 + 151 * 40] == "tur", "disaridaki dizi buyudu");
+    assert(len(disari) == 200 && toString(disari[199]) == "[199, 200, \"s199\"]", "global'e kacan");
+}
+
+// Istek deseni: noktada kurulup turu degisen dizi (malloc'lu ve arenadaki)
+// eski tamponunu sizdirmaz.
+func istek(int i) : int {
+    int n = arena_save();
+    json a = [i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i];
+    a[0] = "x";
+    json b = fromJson("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]");
+    b[0] = "y";
+    push(b, 1);
+    int r = len(a) + len(b);
+    arena_drop(n);
+    return r;
+}
+func test_sizinti() {
+    int t = 0;
+    for (int i = 0; i < 1000; i++) { t = t + istek(i); }
+    int h0 = mem_stats()["heap_in_use"];
+    for (int i = 0; i < 20000; i++) { t = t + istek(i); }
+    int kb = (mem_stats()["heap_in_use"] - h0) / 1024;
+    assert(t == 21000 * 39, "istek sonucu");
+    // Olculemeyen platformda (heap_in_use < 0) ve bloklari karantinada tutan
+    // zehir kipinde yalniz sonuc denetlenir.
+    str zehir = env("TULPAR_ARENA_ZEHIR");
+    bool olculur = h0 >= 0 && (len(zehir) == 0 || zehir == "0");
+    assert(!olculur || kb < 256, "sizinti: " + toString(kb) + " KB / 20000 istek");
+}
+
+func toplam(int[] a) : int { int s = 0; for (int i = 0; i < len(a); i++) { s = s + a[i]; } return s; }
+func isci(json a) { int s = 0; for (int q = 0; q < 50; q++) { s = s + toplam(a); } push(a, "bitti"); return s + len(a); }
+int[] paylasilan = [];
+func okur(json x) { int s = 0; for (int q = 0; q < 200; q++) { for (int i = 0; i < len(paylasilan); i++) { s = s + paylasilan[i]; } } return s; }
+func test_thread() {
+    json a = [1, 2, 3];
+    var t = thread_create(isci, a);
+    assert(thread_join(t) == 304 && len(a) == 3, "arguman kopyasi");
+    for (int i = 0; i < 1000; i++) { push(paylasilan, i); }
+    var t1 = thread_create(okur, 0);
+    var t2 = thread_create(okur, 0);
+    int b = okur(0);
+    assert(thread_join(t1) == b && thread_join(t2) == b && b == 99900000, "eszamanli okuma");
+}
+
+func test_kalici() {
+    json k = persist([1, 2, 3]);
+    push(k, 4);
+    push(k, "x");
+    json d = persist([0.5, 1.5]);
+    push(d, 2.5);
+    esit([k, d], "[[1, 2, 3, 4, \"x\"], [0.5, 1.5, 2.5]]", "persist sonrasi degistirme");
+    assert(contains([1, 2, 3], 2) && indexOf([1.5, 2.5], 2.5) == 1 && !contains([1, 2], "1"), "arama");
+}
+
+test("push turleri", "test_push_turleri");
+test("genisleme", "test_genisleme");
+test("literaller", "test_literaller");
+test("okuma yazma", "test_okuma_yazma");
+test("json", "test_json");
+test("kontrol noktasi", "test_kontrol_noktasi");
+test("sizinti", "test_sizinti");
+test("thread", "test_thread");
+test("kalici", "test_kalici");
+test_summary();
