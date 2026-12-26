@@ -86,3 +86,16 @@ Renk x1 = karisik[1];
 var tup = ikili();
 Renk x2 = tup._0[0];
 print(x1 + x2);
+
+// Icteki blok ayni adla baska enum'un dizisini bildirse de disaridaki dizinin
+// eleman enum'u blok bitince geri gelir.
+func golge(Renk[] rs) {
+    if (true) {
+        Sekil[] rs = [Sekil.DAIRE];
+        Sekil ic = rs[0];
+        print(ic);
+    }
+    Renk dis = rs[0];
+    print(dis);
+}
+golge([Renk.C]);

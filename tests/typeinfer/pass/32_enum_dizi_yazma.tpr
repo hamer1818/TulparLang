@@ -89,3 +89,11 @@ struct Yigin { int n; }
 func Yigin.push(int x): int { return self.n + x; }
 Yigin y = { n: 1 };
 print(y.push(5));
+
+// Ayni adli parametre baska enum'un dizisi: kapsam bitince global `rs` yine
+// Renk[] (kapsam izi olmadan asagidaki yazmalar sahte tani alirdi).
+func golge(Sekil[] rs) { rs[0] = Sekil.DAIRE; print(rs[0]); }
+golge([Sekil.KARE]);
+rs[0] = Renk.B;
+push(rs, Renk.C);
+print(rs[0]);
