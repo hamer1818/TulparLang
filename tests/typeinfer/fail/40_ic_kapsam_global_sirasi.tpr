@@ -1,0 +1,21 @@
+// pass/32_ic_kapsam_global_sirasi'nin negatif ikizi: ic kapsam muafiyeti
+// yalniz yerel GORUNURKEN gecerli. Asagidaki dort okuma da global'e gider ve
+// calisma zamaninda 0 gorur (olculdu 2026-12-25).
+for (int i = 0; i < 2; i++) { print(i); }
+print(i);                       // blok kapandi
+int i = 5;
+if (true) {
+    print(erken);               // yerelin bildiriminden once
+    int erken = 1;
+    print(erken);
+}
+int erken = 2;
+if (true) { int oz = oz + 1; print(oz); }        // kendi baslaticisi
+for (int j = j + 3; j < 5; j++) { print(j); }    // for baslaticisi
+int oz = 5;
+int j = 9;
+// EXPECT: 'i' is NOT YET INITIALISED here (declared at line 6); top-level statements run top to bottom, so the value is 0 - move the declaration above this use at line 5
+// EXPECT: 'erken' is NOT YET INITIALISED here (declared at line 12); top-level statements run top to bottom, so the value is 0 - move the declaration above this use at line 8
+// EXPECT: 'oz' is NOT YET INITIALISED here (declared at line 15); top-level statements run top to bottom, so the value is 0 - move the declaration above this use at line 13
+// EXPECT: 'j' is NOT YET INITIALISED here (declared at line 16); top-level statements run top to bottom, so the value is 0 - move the declaration above this use at line 14
+// EXPECT: 4 errors (strict mode)
