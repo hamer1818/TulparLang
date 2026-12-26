@@ -13,6 +13,17 @@ tag still works;
 
 ## [Unreleased]
 
+### Hızlandı — `int[]` alan fonksiyonlar (sıralama, ikili arama)
+
+- `int[]` parametreli fonksiyon dizinin biçimini değiştiremiyorsa biçim yalnız girişte sınanıyor; içeride her erişimde tek
+  sınır denetimi kalıyor. `benchmarks/fair/qsort`: 101 → 83 ms (C 81). Aynı makinede ekleme sıralaması 147 → 39,
+  kabarcık 62 → 20, yığın 55 → 21, ikili arama 65 → 21 ms. Kaynak kodda değişiklik gerekmez, sonuç ve hatalar aynı.
+- Dizi `array_fill` ile kurulmuş ve değerleri 32 bite sığıyor olmalı; `push` ya da `[1, 2]` ile kurulan dizi kutulu durur ve
+  bugünkü yoldan geçer. Gövdede `push`, `print`, başka diziye yazma ya da 32 bite sığdığı belli olmayan bir yazma
+  (`a[i] = a[i] * 3`) varsa da eski yol.
+- Kapatma: `TULPAR_NO_SABIT_SEKIL=1` (derlerken); `--debug`'da zaten kapalı.
+- Kapı: `tests/sabit_sekil.test.tpr`, `tests/sabit_sekil.sh`.
+
 ### Hızlandı — `split` + `toInt`: parça dizgileri kurulmuyor
 
 - `array p = split(s, ",")` sonrası `p` yalnız `len(p)`, `toInt(p[i])`, `toFloat(p[i])`, `len(p[i])`, `p[i] == "..."` ile

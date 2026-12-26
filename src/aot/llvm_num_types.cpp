@@ -119,7 +119,7 @@ NumType num_expr_type(ASTNode_C *n, const NumEnv &env) {
     if (!base) return NUM_NONE;
     DataType d = env.declared(base);
     if (d == TYPE_ARRAY_FLOAT) return NUM_FLOAT;
-    if (d == TYPE_ARRAY_INT) return NUM_DYN;
+    if (d == TYPE_ARRAY_INT) return env.int_elems(base) ? NUM_INT : NUM_DYN;
     return NUM_NONE;
   }
   case AST_FUNCTION_CALL: {
@@ -513,6 +513,253 @@ bool num_global_stores_numeric(ASTNode_C *program, const char *name,
     if (program->statements[i]->type == AST_FUNCTION_DECL)
       scan(program->statements[i]);
   return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Sabit sekil kaniti — aciklama basliktaki dosyada.
+// ---------------------------------------------------------------------------
+struct PinEnv : LocalEnv {
+  const std::unordered_set<std::string> &pins;
+  PinEnv(const FnNumInfo &i, const NumEnv &o,
+         const std::unordered_set<std::string> &p)
+      : LocalEnv(i, o), pins(p) {}
+  bool int_elems(const char *name) const override { return pins.count(name) != 0; }
+};
+
+struct PinScan {
+  ASTNode_C *fn;
+  const FnNumInfo &info;
+  const NumEnv &outer;
+  ASTNode_C *(*callee)(const char *, void *);
+  int (*pure)(const char *, void *);
+  void *ctx;
+  NumPinPlan *out;
+  std::unordered_set<std::string> pins;
+  std::unordered_set<std::string> fits;   // yazmalarinin hepsi i32'ye sigan yerel
+
+  bool no(const char *why) {
+    if (!out->why) out->why = why;
+    return false;
+  }
+  bool pinned(const char *n) const { return n && pins.count(n) != 0; }
+  NumType type(ASTNode_C *n) const {
+    return num_expr_type(n, PinEnv(info, outer, pins));
+  }
+  static const char *base(ASTNode_C *a) {
+    if (a->name && a->name[0]) return a->name;
+    return a->left && a->left->type == AST_IDENTIFIER ? a->left->name : nullptr;
+  }
+  // `a[e]`, `a` sabit sekilli ve e kesin int.
+  bool elem(ASTNode_C *a) {
+    if (!a->index || a->index->type == AST_STRING_LITERAL ||
+        type(a->index) != NUM_INT)
+      return no("indeks kesin int degil");
+    return expr(a->index);
+  }
+  bool fit(ASTNode_C *n) const {
+    if (!n) return false;
+    const long long lim = 2147483647LL;
+    switch (n->type) {
+    case AST_INT_LITERAL:
+      return n->value.int_value >= -lim && n->value.int_value <= lim;
+    case AST_UNARY_OP:
+      return n->op == TOKEN_MINUS && n->left && n->left->type == AST_INT_LITERAL &&
+             fit(n->left);
+    case AST_ARRAY_ACCESS:
+      return pinned(base(n));
+    case AST_IDENTIFIER:
+      return n->name && fits.count(n->name) != 0;
+    case AST_TERNARY:
+      return fit(n->then_branch) && fit(n->else_branch);
+    case AST_BINARY_OP:
+      // |x % C| < |C|;  x & C, C >= 0: 0..C.
+      return n->right && n->right->type == AST_INT_LITERAL && fit(n->right) &&
+             type(n->left) == NUM_INT &&
+             (n->op == TOKEN_MODULO ||
+              (n->op == TOKEN_BIT_AND && n->right->value.int_value >= 0));
+    default:
+      return false;
+    }
+  }
+  // Ayni adli global/dis degisken varken `name`in her gecisi kendi blogundaki
+  // bildirimden SONRA mi (yani hep yereli mi gosteriyor)? `in`: bildirim
+  // gorunur durumda. Blok disinda kalan bildirim: hayir (tutucu).
+  static bool scoped(ASTNode_C *n, const char *name, bool in) {
+    if (!n || in) return true;
+    if (n->type == AST_BLOCK) {
+      for (int i = 0; i < n->statement_count; i++)
+        if (!scoped_decl(n->statements[i], name, in)) return false;
+      return true;
+    }
+    if (n->type == AST_FOR) {
+      bool f = false;
+      return scoped_decl(n->init, name, f) && scoped(n->condition, name, f) &&
+             scoped(n->increment, name, f) && scoped(n->body, name, f);
+    }
+    if (n->type == AST_IF)
+      return scoped(n->condition, name, false) && scoped(n->then_branch, name, false) &&
+             scoped(n->else_branch, name, false);
+    if (n->type == AST_WHILE)
+      return scoped(n->condition, name, false) && scoped(n->body, name, false);
+    return !mentions(n, name);
+  }
+  static bool scoped_decl(ASTNode_C *s, const char *name, bool &in) {
+    if (s && s->type == AST_VARIABLE_DECL && s->name && strcmp(s->name, name) == 0) {
+      if (!in && s->right && mentions(s->right, name)) return false;
+      in = true;
+      return true;
+    }
+    return scoped(s, name, in);
+  }
+  bool expr(ASTNode_C *n) {
+    if (!n) return true;
+    switch (n->type) {
+    case AST_INT_LITERAL: case AST_FLOAT_LITERAL: case AST_BOOL_LITERAL:
+      return true;
+    case AST_IDENTIFIER:
+      return !pinned(n->name) || no("dizi deger olarak kullaniliyor");
+    case AST_BINARY_OP:
+      return expr(n->left) && expr(n->right);
+    case AST_UNARY_OP:
+      return expr(n->left) && expr(n->right);
+    case AST_TERNARY:
+      return expr(n->condition) && expr(n->then_branch) && expr(n->else_branch);
+    case AST_ARRAY_ACCESS: {
+      const char *b = base(n);
+      if (pinned(b)) return elem(n);
+      if (n->index && n->index->type == AST_STRING_LITERAL)
+        return b ? true : expr(n->left);
+      out->others = true;
+      return (b || expr(n->left)) && expr(n->index);
+    }
+    case AST_FUNCTION_CALL:
+      return call(n);
+    default:
+      return no("desteklenmeyen ifade");
+    }
+  }
+  bool call(ASTNode_C *n) {
+    if (!n->name || n->receiver || n->callee || info.has_name(n->name) ||
+        outer.declared(n->name) != TYPE_UNKNOWN)
+      return no("dolayli cagri");
+    NumType rt;
+    if (!outer.user_call(n->name, &rt)) {
+      if (!pure(n->name, ctx)) return no("saf olmayan yerlesik");
+      const bool len = strcmp(n->name, "len") == 0;
+      for (int i = 0; i < n->argument_count; i++) {
+        ASTNode_C *a = n->arguments[i];
+        if (len && i == 0 && a && a->type == AST_IDENTIFIER) continue;
+        if (!expr(a)) return false;
+      }
+      return true;
+    }
+    ASTNode_C *c = callee(n->name, ctx);
+    if (!c || c->is_async || c->param_count != n->argument_count)
+      return no("cagrilan bilinmiyor");
+    for (int i = 0; i < n->argument_count; i++) {
+      ASTNode_C *a = n->arguments[i], *p = c->parameters[i];
+      if (!a || !p) return no("cagrilan bilinmiyor");
+      const bool arr = a->type == AST_IDENTIFIER && pinned(a->name);
+      if (arr != (p->data_type == TYPE_ARRAY_INT))
+        return no("dizi argumani uyusmuyor");
+      if (arr) continue;
+      const NumType t = type(a);
+      if (p->data_type == TYPE_INT ? t != NUM_INT
+          : p->data_type == TYPE_FLOAT ? t != NUM_FLOAT && t != NUM_INT
+          : p->data_type == TYPE_BOOL  ? t != NUM_BOOL : true)
+        return no("arguman turu belirsiz");
+      if (!expr(a)) return false;
+    }
+    out->calls.push_back(n);
+    return true;
+  }
+  bool stmt(ASTNode_C *n) {
+    if (!n) return true;
+    switch (n->type) {
+    case AST_BLOCK:
+      for (int i = 0; i < n->statement_count; i++)
+        if (!stmt(n->statements[i])) return false;
+      return true;
+    case AST_IF:
+      return expr(n->condition) && stmt(n->then_branch) && stmt(n->else_branch);
+    case AST_WHILE:
+      out->loops = true;
+      return expr(n->condition) && stmt(n->body);
+    case AST_FOR:
+      out->loops = true;
+      return stmt(n->init) && expr(n->condition) && stmt(n->increment) &&
+             stmt(n->body);
+    case AST_RETURN:
+      return expr(n->return_value);
+    case AST_BREAK: case AST_CONTINUE:
+      return true;
+    case AST_VARIABLE_DECL:
+      if (n->data_type != TYPE_INT && n->data_type != TYPE_FLOAT &&
+          n->data_type != TYPE_BOOL && n->data_type != TYPE_UNKNOWN &&
+          n->data_type != TYPE_VOID)
+        return no("bildirim turu");
+      return !pinned(n->name) && expr(n->right);
+    case AST_ASSIGNMENT:
+      if (n->left && n->left->type == AST_ARRAY_ACCESS) {
+        if (!pinned(base(n->left))) return no("baska diziye yazma");
+        if (!fit(n->right)) return no("yazilan degerin i32'ye sigdigi belirsiz");
+        return elem(n->left) && expr(n->right);
+      }
+      // fall through
+    case AST_COMPOUND_ASSIGN: case AST_INCREMENT: case AST_DECREMENT: {
+      const char *t = store_target(n);
+      if (!t || pinned(t)) return no("yazma hedefi");
+      return n->type == AST_INCREMENT || n->type == AST_DECREMENT || expr(n->right);
+    }
+    default:
+      return expr(n);
+    }
+  }
+  void run() {
+    for (int i = 0; i < fn->param_count; i++) {
+      ASTNode_C *p = fn->parameters ? fn->parameters[i] : nullptr;
+      if (!p || !p->name) { no("parametre"); return; }
+      if (p->data_type != TYPE_ARRAY_INT) continue;
+      auto it = info.decl.find(p->name);
+      if (it == info.decl.end() || it->second != TYPE_ARRAY_INT ||
+          info.ambig.count(p->name)) { no("dizi adi golgeli"); return; }
+      pins.insert(p->name);
+      out->arrays.push_back(i);
+    }
+    // Sigan yereller: iyimser baslangic, yanlislanan duser.
+    std::vector<ASTNode_C *> stores;
+    auto visit = [&](ASTNode_C *n) {
+      if (n->type == AST_VARIABLE_DECL && n->name && n->data_type == TYPE_INT) {
+        auto it = info.slot.find(n->name);
+        if (it != info.slot.end() && it->second == NUM_INT &&
+            (!info.ambig.count(n->name) || scoped(fn->body, n->name, false)))
+          fits.insert(n->name);
+      }
+      if (store_target(n)) stores.push_back(n);
+      return true;
+    };
+    walk_all(fn->body, visit);
+    for (int i = 0; i < fn->param_count; i++) fits.erase(fn->parameters[i]->name);
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (ASTNode_C *s : stores) {
+        const char *t = store_target(s);
+        if (!fits.count(t)) continue;
+        const bool good = s->type == AST_VARIABLE_DECL ? !s->right || fit(s->right)
+                          : s->type == AST_ASSIGNMENT  ? fit(s->right)
+                                                       : false;
+        if (!good) { fits.erase(t); changed = true; }
+      }
+    }
+    out->ok = stmt(fn->body);
+  }
+};
+
+void num_pin_plan(ASTNode_C *fn, const FnNumInfo &info, const NumEnv &outer,
+                  ASTNode_C *(*callee)(const char *, void *),
+                  int (*pure)(const char *, void *), void *ctx, NumPinPlan *out) {
+  PinScan s{fn, info, outer, callee, pure, ctx, out, {}, {}};
+  s.run();
 }
 
 bool num_used_in_loop(ASTNode_C *body, const char *name) {
