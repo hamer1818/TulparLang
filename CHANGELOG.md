@@ -13,13 +13,23 @@ tag still works;
 
 ## [Unreleased]
 
+### Hızlandı — `push`, `[5, 3]`, `range` ve `fromJson` ile kurulan sayı dizileri
+
+- Bu diziler artık eleman başına 16 yerine 4 bayt (32 bite sığan int) ya da 8 bayt (büyük int, float) tutuyor ve
+  `array_fill` ile kurulanlarla aynı hızlı yollara giriyor. Ölçülen: float literalle güncelleme 90 → 11 ms, `push` +
+  toplam 103 → 35 ms (155 → 41 MB), `push` + quicksort 77 → 38 ms, `fromJson` + toplam 84 → 69 ms.
+- Kaynak kodda değişiklik gerekmez, sonuç aynı. Diziye sonradan başka türden bir değer yazılırsa (`push(a, "x")`) dizi
+  kendiliğinden eski biçime döner; eleman türleri korunur.
+- `push(a, <sayı>)` satır içi; dizi literalleri tek çağrıyla kuruluyor.
+- Kapatma: `TULPAR_NO_SAYI_DIZI=1` (çalıştırırken), `TULPAR_NO_PUSH_SATIRICI=1` (derlerken).
+- Kapı: `tests/sayi_dizisi.test.tpr`, `tests/sayi_dizisi.sh`.
+
 ### Hızlandı — `int[]` alan fonksiyonlar (sıralama, ikili arama)
 
 - `int[]` parametreli fonksiyon dizinin biçimini değiştiremiyorsa biçim yalnız girişte sınanıyor; içeride her erişimde tek
   sınır denetimi kalıyor. `benchmarks/fair/qsort`: 101 → 83 ms (C 81). Aynı makinede ekleme sıralaması 147 → 39,
   kabarcık 62 → 20, yığın 55 → 21, ikili arama 65 → 21 ms. Kaynak kodda değişiklik gerekmez, sonuç ve hatalar aynı.
-- Dizi `array_fill` ile kurulmuş ve değerleri 32 bite sığıyor olmalı; `push` ya da `[1, 2]` ile kurulan dizi kutulu durur ve
-  bugünkü yoldan geçer. Gövdede `push`, `print`, başka diziye yazma ya da 32 bite sığdığı belli olmayan bir yazma
+- Dizinin değerleri 32 bite sığıyor olmalı. Gövdede `push`, `print`, başka diziye yazma ya da 32 bite sığdığı belli olmayan bir yazma
   (`a[i] = a[i] * 3`) varsa da eski yol.
 - Kapatma: `TULPAR_NO_SABIT_SEKIL=1` (derlerken); `--debug`'da zaten kapalı.
 - Kapı: `tests/sabit_sekil.test.tpr`, `tests/sabit_sekil.sh`.

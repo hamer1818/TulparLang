@@ -2604,13 +2604,56 @@ bedava, pahalı olan **her erişimde dizinin biçimini yeniden sormak**.
   Yapılmayınca 64-bit toplama 10,6 → 16,0 ms geriledi; yapılınca 64-bit ekleme 131 → 84,
   kabarcık 56 → 30 ms (Lomuto ve yığın ~%4 yavaş).
 
-**Tuzak — kapsam `array_fill`:** `push` ya da `[5, 3]` ile kurulan `int[]` **kutulu** (eleman
-başına 16 bayt); hiçbir kutusuz hızlı yola girmiyor, `.s` dahil. İlk rastgele sınama bu
-yüzden 230 programda "fark yok" dedi ve hiçbir şey ölçmüyordu: sabotaj da yeşildi.
-Diziler `array_fill` ile kurulunca iki sabotaj da yakalandı.
+**Tuzak — sınama hızlı yola girmiyordu:** o gün `push` ya da `[5, 3]` ile kurulan `int[]` kutuluydu,
+`.s`'ye hiç girmiyordu. İlk rastgele sınama bu yüzden 230 programda "fark yok" dedi ve hiçbir şey
+ölçmüyordu: sabotaj da yeşildi. Diziler `array_fill` ile kurulunca iki sabotaj da yakalandı.
+(Kapsam aynı gün genişledi: "Sayı dizileri kutusuz başlar".)
 
-**Açık kalan:** `push`/sabit listeyle kurulan int dizisini kutusuz başlatmak (en geniş
-kazanç burada); 32 bite sığdığı kanıtlanamayan yazma (`a[i] = v`, `v` parametre).
+**Açık kalan:** 32 bite sığdığı kanıtlanamayan yazma (`a[i] = v`, `v` parametre).
 
 **Kapılar:** `tests/sabit_sekil.test.tpr` (anlam), `tests/sabit_sekil.sh` (hangi gövdede
 `.s` var/yok, kapatma anahtarı, yumuşak kip, iki sabotaj).
+
+## Sayı dizileri kutusuz başlar — `push`, `[5, 3]`, `range`, `fromJson` (2026-12-26)
+
+(Xeon 2,3 GHz 4 çekirdek, LLVM 18, en iyi 7. Önce = `.s` gövdesi içeren sürüm.)
+
+| Program | önce | sonra | bellek |
+|---|--:|--:|---|
+| `float[] x = [0.5, …]`, 4M × 5 güncelleme | 89,6 ms | 10,5 | |
+| 1M float `push` ×2 + 5 nokta çarpımı | 41,9 | 9,2 | 33 → 18 MB |
+| global `int[]`'e 2M `push` + 10 toplam | 59,1 | 10,5 | 33 → 16 MB |
+| tipsiz parametrede 1M × 10 toplam | 28,8 | 6,9 | |
+| 10 × (1M `push` + toplam) | 103,4 | 35,2 | 155 → 41 MB |
+| 500k `push` + quicksort | 76,5 | 37,7 | |
+| 1M × `int[] a = [i, i+1, i+2]` | 72,6 | 47,9 | 185 → 78 MB |
+| 1M × `[i, "x", 2.5]` (karışık) | 71,2 | 49,9 | 185 → 109 MB |
+| 1M × `push(a, i); push(a, "x")` | 75,3 | 68,3 | 185 → 124 MB |
+| `fromJson` 500k int ×4 + toplam | 83,6 | 69,0 | 83 → 36 MB |
+
+`benchmarks/fair`'in 13 programında gerileme yok (onlar zaten `array_fill` kullanıyor).
+
+- **Neden:** kutusuz depo (4/8 bayt) ve ona bakan bütün hızlı yollar vardı ama yalnız `array_fill`
+  o depoyu kuruyordu. Çoğu program dizisini `push` ya da literalle kuruyor.
+- **Depoyu ilk değer seçer** (`arr_ekle`): int → 32 bit (sığmazsa 64), float → double. Uymayan ilk
+  değer diziyi kutuya çevirir; eleman türü korunur (`[1, 2.5]` karışıktır, dönüştürülmez).
+- **Karışık dizi bedeli:** ilk sürümde `push(a, 1); push(a, "x")` %12, istek deseni %40 yavaşladı
+  (çevrim = ek ayırma). İlk tampon 64 bayt yapılıp küçük dizi **yerinde** çevrilince ikisi de
+  eskisinden hızlı.
+- **Literal tek çağrı:** eleman başına `push` yerine değerler yığına, sonra `aot_dizi_kur` (depo ve
+  boy bir kerede). Hepsi sabit sayıysa salt okunur tablodan kopya (`aot_dizi_sabit`).
+- **`push(a, <sayı>)` satır içi** (`@tulpar.push_int/_flt`): 10M `push` + toplam 58 → 35 ms.
+- **`persist` ve global'e atama** int/double depoyu olduğu gibi kopyalar; eskiden kaynağı da kutuluyordu.
+
+**Tuzak — çevrim sızıntısı:** `arr_debox` eski tamponu bilerek bırakmıyordu (eşzamanlı okuyucu). Çevrim
+nadirken önemsizdi; sayı dizileri kutusuz başlayınca `a = [..20 int..]; a[0] = "x"` istek başına ~600
+bayt sızdırdı (20 000 istekte 12 MB). Artık noktanın bölgesine kaydediliyor (`bolgeyle_birak`).
+
+**Tuzak — `.rodata.cst16`:** 16 baytlık sabit tablo `unnamed_addr` ile birleştirilebilir bölüme düşüyor,
+linker sabit havuzuyla harmanlıyor ve bölümlü nesne üretimi tek nesneden farklı yerleşim veriyordu.
+`tests/bolumlu_emit.sh` yakaladı.
+
+**Açık kalan:** dizgi `push`'u hâlâ kutulu (16 bayt); `bool[]` kutulu.
+
+**Kapılar:** `tests/sayi_dizisi.test.tpr` (anlam, sızıntı, thread), `tests/sayi_dizisi.sh` (eleman
+başına bayt, kapatma anahtarları, IR). Eski/yeni derleyici rastgele A/B: 300 program, zehir kipi dahil.

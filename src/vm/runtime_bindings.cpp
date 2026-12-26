@@ -2130,6 +2130,16 @@ static_assert((int)OBJ_ARRAY == 1, "OBJ_ARRAY = 1 olmali (codegen varsayimi)");
 // Tek is parcacikli programlarda davranis aynidir; yalniz `free` gitti.
 static std::mutex g_debox_mutex;
 
+// Ham malloc tamponunu, sahibi olan dizi bir noktanin bolgesindeyse o nokta
+// geri sarilinca birakilmak uzere kaydeder. Bolgesiz (kalici) dizide tampon
+// surec sonuna kadar durur.
+static void bolgeyle_birak(ObjArray *a, void *p, size_t nb) {
+  if (g_arena_checkpoint_top < 1) return;
+  const int dk = nesne_derinligi((Obj *)a);
+  if (dk >= 1)
+    g_region_ek.push_back(DerinEk{p, dk, (uint32_t)(nb > 0xFFFFFFFFu ? 0xFFFFFFFFu : nb), false});
+}
+
 void arr_debox(ObjArray *a) {
   if (!a || !a->idata) return;
   std::lock_guard<std::mutex> lk(g_debox_mutex);
@@ -2155,7 +2165,182 @@ void arr_debox(ObjArray *a) {
   // sirada items_ henuz yokken idata null gorunup null dereference olurdu.
   a->items_ = boxed;
   a->capacity = cap;   // kapasite KORUNUR: buyume kodu old_capacity'yi onceden okumus olabilir
-  a->idata = nullptr;  // NOT: eski tampon BILEREK serbest birakilmiyor — yukaridaki nota bak
+  // NOT: eski tampon BURADA serbest birakilmiyor — yukaridaki nota bak. Dizi
+  // bir kontrol noktasinin bolgesindeyse o nokta geri sarilirken birakilir
+  // (2026-12-26: sayi dizileri artik kutusuz basladigi icin cevrim siklasti;
+  // istek basina bir kucuk tampon sizmasin).
+  if (!a->obj.arena_allocated) bolgeyle_birak(a, a->idata, (size_t)cap * arr_unboxed_esz(a));
+  else bolgeyle_birak(a, boxed, sizeof(VMValue) * (size_t)cap);
+  a->idata = nullptr;
+}
+
+}  // extern "C" — sablon C ilintili olamaz
+// YAZAN yoldan kutulama (push): cagiran diziyi zaten yeniden ayirabiliyor
+// (realloc), yani eszamanli okuyucu sozlesme disi — eski tampon hemen
+// birakilir. Arena dizisinin yeni tamponu da arenadan gelir (sizmaz).
+extern "C" void aot_arr_widen(void *p);
+static void __attribute__((noinline, cold)) dizi_bellek_hatasi() {
+  aot_runtime_error(tulpar::i18n::tr_en("Calisma Zamani Hatasi: Dizi icin bellek yetmedi",
+                             "Runtime Error: Out of memory growing an array"));
+}
+template <bool TAZE = false>
+static inline void *arr_tampon_al(ObjArray *a, size_t nb) {
+  if (!a->obj.arena_allocated) return malloc(nb);
+  return TAZE ? aot_arena_alloc(nb) : kap_tamponu_al((Obj *)a, nb);
+}
+template <bool TAZE = false>
+static bool arr_kutula_yazan(ObjArray *a) {
+  const int n = a->count;
+  // Kucuk dizide yer yetiyorsa YERINDE: `push(a, 1); push(a, "x")` gibi
+  // karisik diziler ek ayirma yapmasin (kSayiIlkBayt bunun icin). Kopya
+  // gecici uzerinden: iki bicim ayni bellekte ust uste biniyor.
+  const size_t bayt = arr_unboxed_esz(a) * (size_t)a->capacity;
+  if (n < 8 && bayt >= sizeof(VMValue) * (size_t)(n + 1)) {
+    VMValue tmp[8];
+    for (int i = 0; i < n; i++) tmp[i] = arr_unboxed_get(a, i);
+    memcpy((void *)a->idata, tmp, sizeof(VMValue) * (size_t)n);
+    a->items_ = (VMValue *)a->idata;
+    a->idata = nullptr;
+    a->capacity = (int)(bayt / sizeof(VMValue));
+    return true;
+  }
+  const int cap = a->capacity > n ? a->capacity : n + 1;
+  VMValue *b = (VMValue *)arr_tampon_al<TAZE>(a, sizeof(VMValue) * (size_t)cap);
+  if (!b) { dizi_bellek_hatasi(); return false; }
+  for (int i = 0; i < n; i++) b[i] = arr_unboxed_get(a, i);
+  if (!a->obj.arena_allocated) free(a->idata);
+  a->items_ = b;
+  a->idata = nullptr;
+  a->capacity = cap;
+  return true;
+}
+
+// SAYI DIZILERI KUTUSUZ BASLAR (2026-12-26). Eskiden yalniz `array_fill`
+// kutusuz kuruyordu: `push` ya da `[5, 3]` ile kurulan int dizisi eleman
+// basina 16 bayt tutuyor ve codegen'in hizli yollarinin hicbirine
+// giremiyordu. Artik bos diziye ilk eklenen deger depoyu seciyor (int -> 32
+// bit, sigmazsa 64; float -> double); turu uymayan ilk deger diziyi kutuya
+// cevirir (eleman turleri korunur). TULPAR_NO_SAYI_DIZI=1: eski kutulu
+// baslangic (A/B olcumu ve pozitif kontrol, tests/sayi_dizisi.sh).
+static bool sayi_dizi_acik() {
+  static const bool acik = [] {
+    const char *e = getenv("TULPAR_NO_SAYI_DIZI");
+    return !(e && *e && strcmp(e, "0") != 0);
+  }();
+  return acik;
+}
+// Degerin kutusuz deposu; 0 = kutulu.
+static inline int sayi_deposu(VMValue v) {
+  if (IS_INT(v)) return (long long)(int32_t)AS_INT(v) == AS_INT(v) ? 32 : 64;
+  return IS_FLOAT(v) ? ARR_ELEM_F64 : 0;
+}
+
+// Bos diziye ilk sayi: 16 int ya da 8 float'lik tampon.
+static const size_t kSayiIlkBayt = 64;
+// Diziye deger ekler (yazma bariyeri cagiranin isi). TAZE: dizi su anki
+// noktada kuruldu (JSON ayristirma) — tampon derinlik sorusu olmadan arenadan.
+template <bool TAZE = false>
+static void arr_ekle(ObjArray *a, VMValue item) {
+  if (a->idata) {
+    const int eb = a->elem_bits;
+    const bool uygun = eb > 0 ? IS_INT(item)
+                              : eb == ARR_ELEM_F64 ? IS_FLOAT(item)
+                                                   : IS_OBJ(item) && AS_OBJ(item) && IS_STRING(item);
+    if (uygun && eb == 32 && (long long)(int32_t)AS_INT(item) != AS_INT(item)) aot_arr_widen(a);
+    if (!uygun && a->idata && !arr_kutula_yazan<TAZE>(a)) return;
+  } else if (a->capacity == 0 && a->count == 0 && sayi_dizi_acik()) {
+    if (const int eb = sayi_deposu(item)) {
+      a->elem_bits = eb;
+      if ((a->idata = (long long *)arr_tampon_al<TAZE>(a, kSayiIlkBayt))) {
+        a->items_ = nullptr;
+        a->capacity = (int)(kSayiIlkBayt / arr_unboxed_esz_of(eb));
+      }
+    }
+  }
+  if (a->count >= a->capacity) {
+    // KAPASITE HER ZAMAN count+1'i KARSILAMALI. Buyume normalde iki katina
+    // cikiyor ve bu yeterli, AMA capacity ile count tutarsiz kalirsa
+    // (ornegin diziyi toplu dolduran bir yol capacity'yi ayarlamayi
+    // unutursa) buradaki realloc buffer'i KUCULTUP items[count]'a yazardi:
+    // sessiz bir yigin tasmasi. Olculdu (2026-09-03): capacity'yi 0
+    // birakan bir bozma 500 elemanli dizide bile HICBIR testi kirmiyor,
+    // cunku yazma malloc'un bos alanina dusuyor. Testle guvenilir bicimde
+    // yakalanamayan bir sinif; o yuzden ihlal imkansiz kilindi.
+    int cap = a->capacity < 8 ? 8 : a->capacity * 2;
+    if (cap <= a->count) cap = a->count + 1;
+    const size_t esz = a->idata ? arr_unboxed_esz(a) : sizeof(VMValue);
+    void *eski = a->idata ? (void *)a->idata : (void *)a->items_, *yeni;
+    if (a->obj.arena_allocated) {
+      yeni = arr_tampon_al<TAZE>(a, esz * (size_t)cap);
+      if (yeni && a->count > 0) memcpy(yeni, eski, esz * (size_t)a->count);
+    } else {
+      yeni = realloc(eski, esz * (size_t)cap);
+    }
+    if (!yeni) { dizi_bellek_hatasi(); return; }
+    if (a->idata) a->idata = (long long *)yeni;
+    else a->items_ = (VMValue *)yeni;
+    a->capacity = cap;
+  }
+  const int i = a->count++;
+  if (!a->idata) { a->items_[i] = item; return; }
+  switch (a->elem_bits) {
+  case 32: ((int32_t *)a->idata)[i] = (int32_t)AS_INT(item); break;
+  case ARR_ELEM_F64: ((double *)a->idata)[i] = AS_FLOAT(item); break;
+  case ARR_ELEM_STR: ((ObjString **)a->idata)[i] = AS_STRING(item); break;
+  default: a->idata[i] = AS_INT(item); break;
+  }
+}
+
+extern "C" {
+ObjArray *vm_allocate_array_aot_wrapper(void *vm);
+// Literalin kapasitesi: tam boy, ama malloc'un en kucuk blogunu (24 bayt)
+// doldur — sonraki ilk `push` hemen yeniden ayirmasin.
+static inline int dizi_kap(int n, size_t esz) {
+  const int en_az = (int)(24 / esz);
+  return n > en_az ? n : en_az;
+}
+// `[e0, e1, ...]`: butun degerler hazir; depo tek seferde, tam boyda secilir.
+ObjArray *aot_dizi_kur(const VMValue *v, int n) {
+  ObjArray *a = vm_allocate_array_aot_wrapper(nullptr);
+  if (!a || n <= 0) return a;
+  int eb = sayi_dizi_acik() ? sayi_deposu(v[0]) : 0;
+  for (int i = 1; eb && i < n; i++) {
+    const int e = sayi_deposu(v[i]);
+    if (e == eb) continue;
+    eb = (e > 0 && eb > 0) ? 64 : 0;
+  }
+  const size_t esz = eb ? arr_unboxed_esz_of(eb) : sizeof(VMValue);
+  const int cap = dizi_kap(n, esz);
+  void *p = malloc(esz * (size_t)cap);
+  if (!p) return a;
+  if (!eb) {
+    memcpy(p, v, sizeof(VMValue) * (size_t)n);
+    a->items_ = (VMValue *)p;
+  } else {
+    if (eb == 32) for (int i = 0; i < n; i++) ((int32_t *)p)[i] = (int32_t)AS_INT(v[i]);
+    else if (eb == 64) for (int i = 0; i < n; i++) ((long long *)p)[i] = AS_INT(v[i]);
+    else for (int i = 0; i < n; i++) ((double *)p)[i] = AS_FLOAT(v[i]);
+    a->idata = (long long *)p;
+    a->elem_bits = eb;
+  }
+  a->capacity = cap;
+  a->count = n;
+  return a;
+}
+// Butun elemanlari SABIT sayi olan literal: codegen'in salt okunur tablosundan
+// kopya. `eb` depoyla ayni kodlama (32 / 64 / ARR_ELEM_F64).
+ObjArray *aot_dizi_sabit(const void *src, int n, int eb) {
+  ObjArray *a = vm_allocate_array_aot_wrapper(nullptr);
+  if (!a || n <= 0) return a;
+  const size_t esz = arr_unboxed_esz_of(eb);
+  const int cap = dizi_kap(n, esz);
+  if (!(a->idata = (long long *)malloc(esz * (size_t)cap))) return a;
+  memcpy(a->idata, src, esz * (size_t)n);
+  a->elem_bits = eb;
+  a->capacity = cap;
+  a->count = n;
+  if (!sayi_dizi_acik()) arr_kutula_yazan(a);
+  return a;
 }
 
 // 32-bit depolamayi 64'e GENISLETIR. Kutulanmamis dizi i32 baslar; i32'ye
@@ -2357,9 +2542,22 @@ VMValue aot_persist(VMValue v) {
         return VM_OBJ((Obj *)dst);
       }
     }
+    // Kutusuz SAYI depo da oyle kalir (2026-12-26): ham kopya. Eskiden hem
+    // kaynak hem kopya kutuya cevriliyordu.
+    if (src->idata && src->elem_bits != ARR_ELEM_STR && n > 0) {
+      const size_t nb = arr_unboxed_esz(src) * (size_t)n;
+      if (void *t = persist_malloc(nb)) {
+        memcpy(t, src->idata, nb);
+        dst->items_ = nullptr;
+        dst->idata = (long long *)t;
+        dst->elem_bits = src->elem_bits;
+        persist_kayit((Obj *)dst);
+        return VM_OBJ((Obj *)dst);
+      }
+    }
     dst->items_ = (n > 0) ? (VMValue *)persist_malloc(sizeof(VMValue) * n) : nullptr;
     for (int i = 0; i < n; i++) {
-      arr_items(dst)[i] = aot_persist(arr_items(src)[i]);
+      dst->items_[i] = aot_persist(arr_get(src, i));
     }
     persist_kayit((Obj *)dst);
     return VM_OBJ((Obj *)dst);
@@ -3485,7 +3683,7 @@ VMValue aot_array_get_fast(VMValue arr_val, int64_t index) {
 #if TULPAR_UNSAFE_ARRAYS
   // UNSAFE MODE: No type check, no bounds check - MAXIMUM SPEED
   ObjArray *arr = AS_ARRAY(arr_val);
-  return arr_items(arr)[index];
+  return arr_get(arr, index);
 #else
   // SAFE MODE: Full checks
   if (!IS_ARRAY(arr_val)) {
@@ -3495,7 +3693,7 @@ VMValue aot_array_get_fast(VMValue arr_val, int64_t index) {
   if (index < 0 || index >= arr->count) {
     return VM_INT(0);
   }
-  return arr_items(arr)[index];
+  return arr_get(arr, index);
 #endif
 }
 
@@ -3530,7 +3728,7 @@ void aot_array_set_fast(VMValue arr_val, int64_t index, VMValue value) {
 TULPAR_INLINE static VMValue
 aot_array_get_unsafe(VMValue arr_val, int64_t index) {
   ObjArray *arr = AS_ARRAY(arr_val); // Direct cast, no check
-  return arr_items(arr)[index];
+  return arr_get(arr, index);
 }
 
 // Unsafe array set - NO type check, NO bounds check
@@ -3555,7 +3753,7 @@ ObjArray *aot_array_get_raw(VMValue arr_val) {
 // Direct array element access via raw pointer - FASTEST!
 TULPAR_INLINE static VMValue
 aot_raw_get(ObjArray *arr, int64_t index) {
-  return arr_items(arr)[index];
+  return arr_get(arr, index);
 }
 
 TULPAR_INLINE static void
@@ -3565,7 +3763,7 @@ aot_raw_set(ObjArray *arr, int64_t index, VMValue value) {
 
 // Public versions for LLVM to call (non-inline)
 VMValue aot_array_get_raw_fast(ObjArray *arr, int64_t index) {
-  return arr_items(arr)[index];
+  return arr_get(arr, index);
 }
 
 void aot_array_set_raw_fast(ObjArray *arr, int64_t index, VMValue value) {
@@ -4657,109 +4855,7 @@ void aot_array_push(VMValue *arr_ptr, VMValue *item_ptr) {
     // Write barrier: a transient item pushed into a persistent array is
     // deep-copied so it outlives the per-request arena_restore.
     item = wb_persist_escape((Obj *)arr, item);
-    // Kutusuz double dizi + float deger: kutuya donmeden ekle (int dizinin
-    // 64-bit yolu ile ayni buyume; eleman 8 bayt).
-    if (arr->idata && arr->elem_bits == ARR_ELEM_F64 && IS_FLOAT(item)) {
-      if (arr->count >= arr->capacity) {
-        int new_cap = arr->capacity < 8 ? 8 : arr->capacity * 2;
-        if (new_cap <= arr->count) new_cap = arr->count + 1;
-        size_t nb = sizeof(double) * (size_t)new_cap;
-        long long *ni;
-        if (arr->obj.arena_allocated) {
-          ni = (long long *)kap_tamponu_al((Obj *)arr, nb);
-          if (ni && arr->count > 0)
-            memcpy(ni, arr->idata, sizeof(double) * (size_t)arr->count);
-        } else {
-          ni = (long long *)realloc(arr->idata, nb);
-        }
-        if (!ni) { arr_debox(arr); }   // buyutulemedi: kutulu yola dus
-        else { arr->idata = ni; arr->capacity = new_cap; }
-      }
-      if (arr->idata) {
-        ((double *)arr->idata)[arr->count++] = AS_FLOAT(item);
-        return;
-      }
-    }
-    // Kutusuz DIZGI dizi + dizgi deger: kutuya donmeden ekle (eleman 8 bayt
-    // isaretci; double yolu ile ayni buyume).
-    if (arr->idata && arr->elem_bits == ARR_ELEM_STR && IS_STRING(item)) {
-      if (arr->count >= arr->capacity) {
-        int new_cap = arr->capacity < 8 ? 8 : arr->capacity * 2;
-        if (new_cap <= arr->count) new_cap = arr->count + 1;
-        size_t nb = sizeof(ObjString *) * (size_t)new_cap;
-        long long *ni;
-        if (arr->obj.arena_allocated) {
-          ni = (long long *)kap_tamponu_al((Obj *)arr, nb);
-          if (ni && arr->count > 0)
-            memcpy(ni, arr->idata, sizeof(ObjString *) * (size_t)arr->count);
-        } else {
-          ni = (long long *)realloc(arr->idata, nb);
-        }
-        if (!ni) { arr_debox(arr); }   // buyutulemedi: kutulu yola dus
-        else { arr->idata = ni; arr->capacity = new_cap; }
-      }
-      if (arr->idata) {
-        ((ObjString **)arr->idata)[arr->count++] = AS_STRING(item);
-        return;
-      }
-    }
-    // Kutulanmamis TAMSAYI dizi (elem_bits > 0) + int deger: kutuya donmeden
-    // ekle. Eskiden kosul `elem_bits != ARR_ELEM_F64` idi — dizgi deposuna
-    // int'i ham yazardi.
-    if (arr->idata && arr->elem_bits > 0 && IS_INT(item)) {
-      long long iv = AS_INT(item);
-      if (arr->elem_bits == 32 && (long long)(int32_t)iv != iv)
-        aot_arr_widen(arr);
-      if (arr->idata && arr->count >= arr->capacity) {
-        size_t esz = (arr->elem_bits == 32) ? sizeof(int32_t) : sizeof(long long);
-        int new_cap = arr->capacity < 8 ? 8 : arr->capacity * 2;
-        if (new_cap <= arr->count) new_cap = arr->count + 1;
-        size_t nb = esz * (size_t)new_cap;
-        long long *ni;
-        if (arr->obj.arena_allocated) {
-          ni = (long long *)kap_tamponu_al((Obj *)arr, nb);
-          if (ni && arr->count > 0)
-            memcpy(ni, arr->idata, esz * (size_t)arr->count);
-        } else {
-          ni = (long long *)realloc(arr->idata, nb);
-        }
-        if (!ni) { arr_debox(arr); }   // buyutulemedi: kutulu yola dus
-        else { arr->idata = ni; arr->capacity = new_cap; }
-      }
-      if (arr->idata) {
-        if (arr->elem_bits == 32)
-          ((int32_t *)arr->idata)[arr->count++] = (int32_t)iv;
-        else
-          arr->idata[arr->count++] = iv;
-        return;
-      }
-    }
-    // Inline push without VM
-    if (arr->count >= arr->capacity) {
-      int old_capacity = arr->capacity;
-      int new_cap = old_capacity < 8 ? 8 : old_capacity * 2;
-      // KAPASITE HER ZAMAN count+1'i KARSILAMALI. Buyume normalde iki katina
-      // cikiyor ve bu yeterli, AMA capacity ile count tutarsiz kalirsa
-      // (ornegin diziyi toplu dolduran bir yol capacity'yi ayarlamayi
-      // unutursa) buradaki realloc buffer'i KUCULTUP items[count]'a yazardi:
-      // sessiz bir yigin tasmasi. Olculdu (2026-09-03): capacity'yi 0
-      // birakan bir bozma 500 elemanli dizide bile HICBIR testi kirmiyor,
-      // cunku yazma malloc'un bos alanina dusuyor. Testle guvenilir bicimde
-      // yakalanamayan bir sinif; o yuzden ihlal imkansiz kilindi.
-      if (new_cap <= arr->count) new_cap = arr->count + 1;
-      if (arr->obj.arena_allocated) {
-        VMValue *new_items = (VMValue *)kap_tamponu_al((Obj *)arr, sizeof(VMValue) * new_cap);
-        if (old_capacity > 0) {
-          memcpy(new_items, arr_items(arr), sizeof(VMValue) * arr->count);
-        }
-        arr->items_ = new_items;
-      } else {
-        arr->items_ =
-            static_cast<VMValue *>(realloc(arr_items(arr), sizeof(VMValue) * new_cap));
-      }
-      arr->capacity = new_cap;
-    }
-    arr_items(arr)[arr->count++] = item;
+    arr_ekle(arr, item);
   }
 }
 
@@ -5838,21 +5934,9 @@ void vm_array_push_aot_wrapper(void *vm, ObjArray *array, VMValue value) {
     vm_array_push(static_cast<VM *>(vm), array, value);
     return;
   }
-  if (array->count >= array->capacity) {
-    int old_capacity = array->capacity;
-    int new_cap = old_capacity < 8 ? 8 : old_capacity * 2;
-    if (array->obj.arena_allocated) {
-      VMValue *new_items = (VMValue *)kap_tamponu_al((Obj *)array, sizeof(VMValue) * new_cap);
-      if (old_capacity > 0) {
-        memcpy(new_items, arr_items(array), sizeof(VMValue) * array->count);
-      }
-      array->items_ = new_items;
-    } else {
-      array->items_ = static_cast<VMValue*>(realloc(array->items_, sizeof(VMValue) * new_cap));
-    }
-    array->capacity = new_cap;
-  }
-  arr_items(array)[array->count++] = value;
+  // Kapanis ORTAMI da buradan kuruluyor ve codegen yuvalarini kutulu okuyor:
+  // yuva 0 her zaman ust ortam (nesne), yani depo hep kutulu baslar.
+  arr_ekle(array, value);
 }
 
 void vm_array_push_aot_ptr_wrapper(void *vm, ObjArray *array,
@@ -8936,7 +9020,7 @@ VMValue aot_socket_poll(VMValue fdsVal, VMValue timeoutVal) {
   }
 
   for (int i = 0; i < nfds; i++) {
-    VMValue v = arr_items(arr)[i];
+    VMValue v = arr_get(arr, i);
     int64_t fd = IS_INT(v) ? AS_INT(v) : -1;
     pfds[i].fd = (tulpar_socket)fd;
     pfds[i].events = POLLIN;
@@ -9719,7 +9803,7 @@ VMValue aot_wings_find_route(VMValue routesVal, VMValue methodVal,
   // Most production apps have a handful of static routes plus a few
   // `:name`-bearing ones; this loop short-circuits on the static hits.
   for (int i = 0; i < routes->count; i++) {
-    VMValue rv = arr_items(routes)[i];
+    VMValue rv = arr_get(routes, i);
     if (!IS_OBJECT(rv)) continue;
     ObjObject *r = (ObjObject *)AS_OBJECT(rv);
     VMValue rm = vm_object_get(r, (char *)"method");
@@ -9738,7 +9822,7 @@ VMValue aot_wings_find_route(VMValue routesVal, VMValue methodVal,
   // missed entirely, and we only consider routes whose path contains
   // a ':' — non-param routes are exact-only by construction.
   for (int i = 0; i < routes->count; i++) {
-    VMValue rv = arr_items(routes)[i];
+    VMValue rv = arr_get(routes, i);
     if (!IS_OBJECT(rv)) continue;
     ObjObject *r = (ObjObject *)AS_OBJECT(rv);
     VMValue rm = vm_object_get(r, (char *)"method");
@@ -11036,7 +11120,7 @@ static VMValue aot_http_poll(VMValue fdsVal, VMValue timeoutVal) {
   if (g_http_pending && IS_ARRAY(fdsVal)) {
     ObjArray *arr = AS_ARRAY(fdsVal);
     for (int i = 0; i < (int)arr->count && !any_left; i++) {
-      VMValue v = arr_items(arr)[i];
+      VMValue v = arr_get(arr, i);
       if (IS_INT(v) && http_has_leftover(AS_INT(v))) any_left = true;
     }
   }
@@ -11048,7 +11132,7 @@ static VMValue aot_http_poll(VMValue fdsVal, VMValue timeoutVal) {
     ObjArray *arr = AS_ARRAY(fdsVal);
     nfds = (int)arr->count;
     for (int i = 0; i < nfds; i++) {
-      VMValue v = arr_items(arr)[i];
+      VMValue v = arr_get(arr, i);
       tulpar_pollfd x;
       x.fd = (tulpar_socket)(IS_INT(v) ? AS_INT(v) : -1);
       x.events = POLLIN;
@@ -12711,25 +12795,14 @@ static VMValue parse_json_array(const char **p, const char *end) {
   arr->obj.type = OBJ_ARRAY;
   arr->idata = nullptr;
   arr->obj.arena_allocated = 1;
-  arr->capacity = 8;
+  arr->capacity = 0;
   arr->count = 0;
-  arr->items_ = (VMValue *)aot_arena_alloc(sizeof(VMValue) * arr->capacity);
+  arr->items_ = nullptr;
 
   skip_whitespace(p, end);
 
   while (*p < end && **p != ']') {
-    VMValue val = parse_json_value(p, end);
-
-    // Grow array if needed
-    if (arr->count >= arr->capacity) {
-      int new_cap = arr->capacity * 2;
-      VMValue *new_items =
-          (VMValue *)aot_arena_alloc(sizeof(VMValue) * new_cap);
-      memcpy(new_items, arr_items(arr), sizeof(VMValue) * arr->count);
-      arr->items_ = new_items;
-      arr->capacity = new_cap;
-    }
-    arr_items(arr)[arr->count++] = val;
+    arr_ekle<true>(arr, parse_json_value(p, end));
 
     skip_whitespace(p, end);
     if (*p < end && **p == ',') {
@@ -12919,6 +12992,13 @@ VMValue aot_range(VMValue endVal) {
   arr->obj.arena_allocated = 1;
   arr->capacity = (int)end;
   arr->count = (int)end;
+  if (sayi_dizi_acik() && end <= INT32_MAX) {
+    arr->items_ = nullptr;
+    arr->idata = (long long *)aot_arena_alloc(sizeof(int32_t) * (size_t)end);
+    arr->elem_bits = 32;
+    for (int64_t i = 0; i < end; i++) ((int32_t *)arr->idata)[i] = (int32_t)i;
+    return VM_OBJ((Obj *)arr);
+  }
   arr->items_ = (VMValue *)aot_arena_alloc(sizeof(VMValue) * end);
 
   for (int64_t i = 0; i < end; i++) {
