@@ -34,9 +34,25 @@
 #include <string>
 #include <vector>
 
+// Yakalanan bildirimlerin ortam yuvalari: sahip -> bildirim dugumu -> yuva.
+// Sahip: fonksiyon, lambda, program koku ya da dongu (RFC C1). Yuva 0 her
+// ortamda kapsayan ortamin isaretcisi.
+//
+// Anahtar AD degil bildirim DUGUMU (2026-12-25): ada gore tutulurken ayni adli
+// iki bildirim (golgeleme, kardes bloklar) tek yuvayi paylasiyordu ve global'i
+// golgeleyen ust duzey bildirim hic yuva almiyordu. Bildirim dugumu:
+// AST_VARIABLE_DECL, parametre, AST_FOR_IN (dongu degiskeni), AST_TRY_CATCH
+// (catch degiskeni), desen icindeki AST_IDENTIFIER (match baglamasi).
 struct CaptureData {
-  std::unordered_map<ASTNode_C*, std::unordered_map<std::string, int>> slots;
-  std::unordered_map<ASTNode_C*, int> depths;
+  std::unordered_map<ASTNode_C*, std::unordered_map<ASTNode_C*, int>> slots;
+
+  // `owner` ortaminda `decl`in yuvasi; yakalanmiyorsa 0.
+  int slot_of(ASTNode_C *owner, ASTNode_C *decl) const {
+    auto t = slots.find(owner);
+    if (t == slots.end()) return 0;
+    auto d = t->second.find(decl);
+    return d == t->second.end() ? 0 : d->second;
+  }
 };
 
 // Import edilen bir modulun cozulmus + ayristirilmis hali. `ast` hic
@@ -268,343 +284,262 @@ static LLVMValueRef build_checked_div(LLVMBackend *backend, LLVMValueRef l,
 
 
 
-static void collect_declared_locals(ASTNode_C *node, std::unordered_set<std::string> &declared) {
-  if (!node) return;
-  // `for (x in xs)`: x de bir bildirim (RFC C1, 2026-11-26). Eskiden
-  // sayilmiyordu: dongu govdesindeki lambda x'i yakalamiyor, kapsam zincirinde
-  // BASKA bir fonksiyonun yuvasini okuyordu — uc kapanis `null null null`.
-  if ((node->type == AST_VARIABLE_DECL || node->type == AST_FOR_IN) && node->name) {
-    declared.insert(node->name);
-  }
-  if (node->type != AST_FUNCTION_DECL && node->type != AST_LAMBDA) {
-    collect_declared_locals(node->left, declared);
-    collect_declared_locals(node->right, declared);
-    collect_declared_locals(node->body, declared);
-    collect_declared_locals(node->condition, declared);
-    collect_declared_locals(node->then_branch, declared);
-    collect_declared_locals(node->else_branch, declared);
-    collect_declared_locals(node->init, declared);
-    collect_declared_locals(node->increment, declared);
-    collect_declared_locals(node->iterable, declared);
-    collect_declared_locals(node->return_value, declared);
-    collect_declared_locals(node->index, declared);
-    collect_declared_locals(node->receiver, declared);
-    collect_declared_locals(node->callee, declared);
-    collect_declared_locals(node->try_block, declared);
-    collect_declared_locals(node->catch_block, declared);
-    collect_declared_locals(node->finally_block, declared);
-    collect_declared_locals(node->throw_expr, declared);
-    for (int i = 0; i < node->statement_count; i++) collect_declared_locals(node->statements[i], declared);
-    for (int i = 0; i < node->argument_count; i++) collect_declared_locals(node->arguments[i], declared);
-    for (int i = 0; i < node->element_count; i++) collect_declared_locals(node->elements[i], declared);
-    for (int i = 0; i < node->object_count; i++) collect_declared_locals(node->object_values[i], declared);
-  }
-}
-
-static void collect_function_declared_vars(ASTNode_C *func, std::unordered_set<std::string> &declared) {
-  for (int i = 0; i < func->param_count; i++) {
-    if (func->parameters[i] && func->parameters[i]->name) {
-      declared.insert(func->parameters[i]->name);
-    }
-  }
-  collect_declared_locals(func->body, declared);
-}
-
-static void collect_free_variables(ASTNode_C *node, 
-                                   std::unordered_set<std::string> declared_inner, 
-                                   std::unordered_set<std::string> &free_vars) {
-  if (!node) return;
-  // Iterable dongu degiskeninin kapsami DISINDA: lambdadaki `for (a in a)`
-  // distaki a'yi okur, yani a yakalanmali. Bildirimden once gez.
-  if (node->type == AST_FOR_IN)
-    collect_free_variables(node->iterable, declared_inner, free_vars);
-  if ((node->type == AST_VARIABLE_DECL || node->type == AST_FOR_IN) && node->name) {
-    declared_inner.insert(node->name);
-  }
-  if (node->type == AST_IDENTIFIER) {
-    if (node->name && declared_inner.find(node->name) == declared_inner.end()) {
-      free_vars.insert(node->name);
-    }
-  }
-  // `f(y)` — ad bir CAGRI, tanimlayici degil; ama `f` dis fonksiyonun bir
-  // yereliyse (kapanis tutan `var f = ...`) codegen cagriyi o yerel uzerinden
-  // dolayli yapar (AST_FUNCTION_CALL: get_local_var). Ad burada serbest
-  // sayilmazsa yakalanmiyordu: ic lambdanin kapsam zinciri dis fonksiyonun
-  // kapsamina uzandigi icin get_local_var BASKA bir fonksiyonun alloca'sini
-  // buluyor, okunan cop "kapanis" ya SIGSEGV ya "Hatali parametre sayisi.
-  // Beklenen: <cop>" veriyordu (2026-10-02). Ad yalniz dis fonksiyonda
-  // bildirilmisse yakalanir (NestedVisitor kesisimi), yani ust duzey
-  // fonksiyon / yerlesik adlari etkilenmez.
-  if (node->type == AST_FUNCTION_CALL && node->name && !node->callee && !node->receiver &&
-      declared_inner.find(node->name) == declared_inner.end()) {
-    free_vars.insert(node->name);
-  }
-  if (node->type == AST_FUNCTION_DECL || node->type == AST_LAMBDA) {
-    for (int i = 0; i < node->param_count; i++) {
-      if (node->parameters[i] && node->parameters[i]->name) {
-        declared_inner.insert(node->parameters[i]->name);
-      }
-    }
-    collect_free_variables(node->body, declared_inner, free_vars);
-  } else {
-    collect_free_variables(node->left, declared_inner, free_vars);
-    collect_free_variables(node->right, declared_inner, free_vars);
-    collect_free_variables(node->body, declared_inner, free_vars);
-    collect_free_variables(node->condition, declared_inner, free_vars);
-    collect_free_variables(node->then_branch, declared_inner, free_vars);
-    collect_free_variables(node->else_branch, declared_inner, free_vars);
-    collect_free_variables(node->init, declared_inner, free_vars);
-    collect_free_variables(node->increment, declared_inner, free_vars);
-    if (node->type != AST_FOR_IN)  // for-in'inki yukarida gezildi
-      collect_free_variables(node->iterable, declared_inner, free_vars);
-    collect_free_variables(node->return_value, declared_inner, free_vars);
-    collect_free_variables(node->index, declared_inner, free_vars);
-    collect_free_variables(node->receiver, declared_inner, free_vars);
-    collect_free_variables(node->callee, declared_inner, free_vars);
-    collect_free_variables(node->try_block, declared_inner, free_vars);
-    collect_free_variables(node->catch_block, declared_inner, free_vars);
-    collect_free_variables(node->finally_block, declared_inner, free_vars);
-    collect_free_variables(node->throw_expr, declared_inner, free_vars);
-    for (int i = 0; i < node->statement_count; i++) collect_free_variables(node->statements[i], declared_inner, free_vars);
-    for (int i = 0; i < node->argument_count; i++) collect_free_variables(node->arguments[i], declared_inner, free_vars);
-    for (int i = 0; i < node->element_count; i++) collect_free_variables(node->elements[i], declared_inner, free_vars);
-    for (int i = 0; i < node->object_count; i++) collect_free_variables(node->object_values[i], declared_inner, free_vars);
-  }
-}
-
-// Finds every lambda/function nested under `curr` and records which of
-// `outer_declared`'s names appear free in it — i.e. which outer locals the
-// nested function captures. Used per enclosing function AND (since the
-// 2026-07-21 top-level fix) per program root.
-struct NestedVisitor {
-      static void visit(ASTNode_C *curr, const std::unordered_set<std::string> &outer_declared, std::unordered_set<std::string> &captured_vars) {
-        if (!curr) return;
-        if (curr->type == AST_FUNCTION_DECL || curr->type == AST_LAMBDA) {
-          std::unordered_set<std::string> inner_declared;
-          for (int i = 0; i < curr->param_count; i++) {
-            if (curr->parameters[i] && curr->parameters[i]->name) {
-              inner_declared.insert(curr->parameters[i]->name);
-            }
-          }
-          std::unordered_set<std::string> free_vars;
-          collect_free_variables(curr->body, inner_declared, free_vars);
-          for (const auto &v : free_vars) {
-            if (outer_declared.find(v) != outer_declared.end()) {
-              captured_vars.insert(v);
-            }
-          }
-        }
-        visit(curr->left, outer_declared, captured_vars);
-        visit(curr->right, outer_declared, captured_vars);
-        visit(curr->body, outer_declared, captured_vars);
-        visit(curr->condition, outer_declared, captured_vars);
-        visit(curr->then_branch, outer_declared, captured_vars);
-        visit(curr->else_branch, outer_declared, captured_vars);
-        visit(curr->init, outer_declared, captured_vars);
-        visit(curr->increment, outer_declared, captured_vars);
-        visit(curr->iterable, outer_declared, captured_vars);
-        visit(curr->return_value, outer_declared, captured_vars);
-        visit(curr->index, outer_declared, captured_vars);
-        visit(curr->receiver, outer_declared, captured_vars);
-        visit(curr->callee, outer_declared, captured_vars);
-        visit(curr->try_block, outer_declared, captured_vars);
-        visit(curr->catch_block, outer_declared, captured_vars);
-        visit(curr->finally_block, outer_declared, captured_vars);
-        visit(curr->throw_expr, outer_declared, captured_vars);
-        for (int i = 0; i < curr->statement_count; i++) visit(curr->statements[i], outer_declared, captured_vars);
-        for (int i = 0; i < curr->argument_count; i++) visit(curr->arguments[i], outer_declared, captured_vars);
-        for (int i = 0; i < curr->element_count; i++) visit(curr->elements[i], outer_declared, captured_vars);
-        for (int i = 0; i < curr->object_count; i++) visit(curr->object_values[i], outer_declared, captured_vars);
-      }
-};
-
-// Walks `curr` in declaration order and assigns an env slot to every
-// VARIABLE_DECL whose name is in `captured_vars` (skipping nested
-// function/lambda subtrees — their decls belong to their own frame).
-// Formerly the function-branch-local DeclVisitor; hoisted so the program
-// root can assign slots to captured top-level scope-locals too.
+// ---- YAKALAMA ANALIZI --------------------------------------------------------
+// Hangi bildirimleri ic ice bir lambda/fonksiyon kullaniyor ve o bildirim hangi
+// ortamda yuva aliyor? Agac, kodgenin kapsam zinciriyle (enter_scope /
+// add_local) AYNI sirada ve ayni kapsamlarla yurunur; her ad kullanimi o anda
+// gorunen EN IC bildirime cozulur. Cozulen bildirim baska bir cercevenin
+// (fonksiyon / lambda / program) yereliyse yakalanir. Kodgende yeni bir
+// kapsam ya da baglama bicimi acan degisiklik burada da yapilmali.
+//
+// Global'ler yakalanmaz: lambda onlari dogrudan yuvalarindan okur. Eskiden
+// analiz ADLA calisiyordu ve ust duzeyde butun global adlari yakalanabilir
+// kumeden siliniyordu: `var a; for (a in xs) push(fs, () => a);` icindeki
+// dongu degiskeni de siliniyor, lambda main'in alloca'sini okuyordu
+// (`null null`, kimi bicimde cokme; blokta sansla dogru).
+//
 // DONGU BASINA ORTAM (RFC C1, 2026-11-26): bir dongunun KENDI bildirdigi ve
-// dongudeki bir lambdanin yakaladigi adlar — `for` init'i, `for-in`
-// degiskeni, govde bildirimleri — fonksiyonun ortaminda DEGIL, dongu
-// dugumunun tablosunda (cd->slots[dongu]) yuva alir. Codegen her iterasyona
-// kendi ortam dizisini verir (yuva 0 = kapsayan ortam), `for` artimdan once
-// degerleri yeni ortama kopyalar: JS `let` anlami — dongude uretilen her
-// kapanis kendi iterasyonunun degerini gorur. Donguden ONCE bildirilmis
-// yakalanan adlar fonksiyonun ortaminda kalir ve PAYLASILIR (eskisi gibi).
-// Eskiden butun dongu degiskenleri tek yuvayi paylasiyordu: uc kapanis
-// `30 30 30` (for), `20 20 20` (govde) basiyordu.
-static void assign_capture_decl_slots_t(ASTNode_C *curr,
-                                        const std::unordered_set<std::string> &captured_vars,
-                                        std::unordered_map<std::string, int> &table,
-                                        int &slot_idx, CaptureData *cd);
+// yakalanan adlar — `for` init'i, `for-in` degiskeni, govde bildirimleri —
+// fonksiyonun ortaminda DEGIL, dongu dugumunun tablosunda (cd->slots[dongu])
+// yuva alir. Codegen her iterasyona kendi ortam dizisini verir (yuva 0 =
+// kapsayan ortam), `for` artimdan once degerleri yeni ortama kopyalar: JS
+// `let` anlami — dongude uretilen her kapanis kendi iterasyonunun degerini
+// gorur. Donguden ONCE bildirilmis yakalanan adlar fonksiyonun ortaminda kalir
+// ve PAYLASILIR.
+class CaptureResolver {
+public:
+  explicit CaptureResolver(CaptureData *cd) : cd_(cd) {}
 
-static void assign_loop_slots(ASTNode_C *loop,
-                              const std::unordered_set<std::string> &captured_vars,
-                              std::unordered_map<std::string, int> &outer,
-                              int &outer_idx, CaptureData *cd) {
-  std::unordered_map<std::string, int> lt;
-  int li = 1;  // yuva 0 kapsayan ortam
-  if (loop->type == AST_FOR_IN && loop->name &&
-      captured_vars.count(loop->name))
-    lt[loop->name] = li++;
-  if (loop->type == AST_FOR) assign_capture_decl_slots_t(loop->init, captured_vars, lt, li, cd);
-  assign_capture_decl_slots_t(loop->body, captured_vars, lt, li, cd);
-  // Kosul / artim / yinelenen ifade bildirim tasimaz; icindeki lambdalarin
-  // bildirimleri de kendi cercevelerinin.
-  assign_capture_decl_slots_t(loop->condition, captured_vars, outer, outer_idx, cd);
-  assign_capture_decl_slots_t(loop->increment, captured_vars, outer, outer_idx, cd);
-  assign_capture_decl_slots_t(loop->iterable, captured_vars, outer, outer_idx, cd);
-  if (!lt.empty()) cd->slots[loop] = lt;
-}
+  void run(ASTNode_C *program) {
+    frame_ = owner_ = program;
+    push_scope();
+    for (int i = 0; i < program->statement_count; i++) {
+      ASTNode_C *st = program->statements[i];
+      if (st && st->type == AST_VARIABLE_DECL && st->name)
+        scopes_.back()[st->name] = new_binding(true);
+    }
+    // Fonksiyon govdeleri main'in deyimlerinden once uretilir: yalniz
+    // global'leri gorurler.
+    for (int i = 0; i < program->statement_count; i++)
+      if (is_function(program->statements[i])) walk(program->statements[i]);
+    for (int i = 0; i < program->statement_count; i++)
+      if (!is_function(program->statements[i])) walk(program->statements[i]);
+    scopes_.pop_back();
+  }
 
-static void assign_capture_decl_slots_t(ASTNode_C *curr,
-                                        const std::unordered_set<std::string> &captured_vars,
-                                        std::unordered_map<std::string, int> &table,
-                                        int &slot_idx, CaptureData *cd) {
-  if (!curr) return;
-  if (cd && (curr->type == AST_FOR || curr->type == AST_WHILE ||
-             curr->type == AST_FOR_IN)) {
-    assign_loop_slots(curr, captured_vars, table, slot_idx, cd);
-    return;
-  }
-  if (curr->type == AST_VARIABLE_DECL && curr->name) {
-    std::string name = curr->name;
-    if (captured_vars.find(name) != captured_vars.end() && table.find(name) == table.end()) {
-      table[name] = slot_idx++;
-    }
-  }
-  if (curr->type != AST_FUNCTION_DECL && curr->type != AST_LAMBDA) {
-    assign_capture_decl_slots_t(curr->left, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->right, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->body, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->condition, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->then_branch, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->else_branch, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->init, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->increment, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->iterable, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->return_value, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->index, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->receiver, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->callee, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->try_block, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->catch_block, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->finally_block, captured_vars, table, slot_idx, cd);
-    assign_capture_decl_slots_t(curr->throw_expr, captured_vars, table, slot_idx, cd);
-    for (int i = 0; i < curr->statement_count; i++) assign_capture_decl_slots_t(curr->statements[i], captured_vars, table, slot_idx, cd);
-    for (int i = 0; i < curr->argument_count; i++) assign_capture_decl_slots_t(curr->arguments[i], captured_vars, table, slot_idx, cd);
-    for (int i = 0; i < curr->element_count; i++) assign_capture_decl_slots_t(curr->elements[i], captured_vars, table, slot_idx, cd);
-    for (int i = 0; i < curr->object_count; i++) assign_capture_decl_slots_t(curr->object_values[i], captured_vars, table, slot_idx, cd);
-  }
-}
+private:
+  struct Binding {
+    bool global = false;
+    ASTNode_C *frame = nullptr;  // bildirildigi fonksiyon / lambda / program
+    ASTNode_C *owner = nullptr;  // yuvasinin ortami: frame ya da bir dongu
+    std::vector<ASTNode_C *> decls;
+    int slot = 0;                // 0 = yakalanmiyor
+  };
 
-// Assigns env slot indices (after the existing ones) to every nested
-// VARIABLE_DECL whose name is in `captured_vars` (skipping nested
-// function/lambda subtrees — their decls belong to their own frame).
-// Formerly the function-branch-local DeclVisitor; hoisted so the program
-// root can assign slots to captured top-level scope-locals too. Dongunun
-// kendi bildirimleri dongunun tablosuna gider (yukarida).
-static void assign_capture_decl_slots(ASTNode_C *curr,
-                                      const std::unordered_set<std::string> &captured_vars,
-                                      std::unordered_map<std::string, int> &func_slots,
-                                      int &slot_idx, CaptureData *cd) {
-  assign_capture_decl_slots_t(curr, captured_vars, func_slots, slot_idx, cd);
-}
+  CaptureData *cd_;
+  ASTNode_C *frame_ = nullptr;
+  ASTNode_C *owner_ = nullptr;
+  std::vector<std::unordered_map<std::string, Binding *>> scopes_;
+  std::vector<std::unique_ptr<Binding>> pool_;
+  std::unordered_map<ASTNode_C *, int> last_slot_;
 
-static void analyze_module_captures(LLVMBackend *backend, ASTNode_C *node, int depth, ASTNode_C *current_func) {
-  if (!node) return;
-  if (node->type == AST_PROGRAM) {
-    // Top-level capture analysis (2026-07-21). Direct-child var decls become
-    // real globals (Pass 0.1) that lambdas read without capture machinery,
-    // but a var declared in a NESTED top-level scope — a for-init
-    // (`for (int k = ...)`), an if/while-block local — lives on main's
-    // stack. Before this, no cd->slots entry was ever computed for the
-    // program node, so a top-level lambda referencing such a var found
-    // nothing and its body read nullptr/garbage. Mirror the per-function
-    // analysis with the program root as "the function" and its nested
-    // (non-global, non-function) decls as the capturable set.
-    CaptureData *pcd = (CaptureData*)backend->capture_data;
-    pcd->depths[node] = 0;
-    std::unordered_set<std::string> top_declared;
-    std::unordered_set<std::string> top_globals;
-    for (int i = 0; i < node->statement_count; i++) {
-      ASTNode_C *st = node->statements[i];
-      if (!st) continue;
-      if (st->type == AST_VARIABLE_DECL) {
-        if (st->name) top_globals.insert(st->name);
-        continue;  // globals need no capture; initializer lambdas are fine
-      }
-      if (st->type == AST_FUNCTION_DECL) continue;
-      collect_declared_locals(st, top_declared);
-    }
-    for (const auto &g : top_globals) top_declared.erase(g);
-    if (!top_declared.empty()) {
-      std::unordered_set<std::string> top_captured;
-      for (int i = 0; i < node->statement_count; i++) {
-        ASTNode_C *st = node->statements[i];
-        if (!st || st->type == AST_FUNCTION_DECL) continue;
-        NestedVisitor::visit(st, top_declared, top_captured);
-      }
-      if (!top_captured.empty()) {
-        int pslot = 1;  // slot 0 is the parent-env pointer, as everywhere
-        for (int i = 0; i < node->statement_count; i++) {
-          ASTNode_C *st = node->statements[i];
-          if (!st || st->type == AST_FUNCTION_DECL) continue;
-          assign_capture_decl_slots(st, top_captured, pcd->slots[node], pslot, pcd);
-        }
-      }
-    }
-    for (int i = 0; i < node->statement_count; i++) {
-      if (node->statements[i]->type == AST_FUNCTION_DECL) {
-        analyze_module_captures(backend, node->statements[i], 0, node->statements[i]);
-      } else {
-        analyze_module_captures(backend, node->statements[i], 0, node);
-      }
-    }
-    return;
+  static bool is_function(ASTNode_C *n) {
+    return n && (n->type == AST_FUNCTION_DECL || n->type == AST_LAMBDA);
   }
-  CaptureData *cd = (CaptureData*)backend->capture_data;
-  if (node->type == AST_FUNCTION_DECL || node->type == AST_LAMBDA) {
-    cd->depths[node] = depth;
-    std::unordered_set<std::string> declared;
-    collect_function_declared_vars(node, declared);
-    std::unordered_set<std::string> captured;
-    NestedVisitor::visit(node->body, declared, captured);
-    int slot = 1;
-    for (int i = 0; i < node->param_count; i++) {
-      if (node->parameters[i] && node->parameters[i]->name) {
-        std::string name = node->parameters[i]->name;
-        if (captured.find(name) != captured.end()) {
-          cd->slots[node][name] = slot++;
-        }
+
+  void push_scope() { scopes_.emplace_back(); }
+
+  Binding *new_binding(bool global) {
+    pool_.emplace_back(new Binding());
+    Binding *b = pool_.back().get();
+    b->global = global;
+    b->frame = frame_;
+    b->owner = owner_;
+    return b;
+  }
+
+  Binding *lookup(const char *name) {
+    for (auto s = scopes_.rbegin(); s != scopes_.rend(); ++s) {
+      auto it = s->find(name);
+      if (it != s->end()) return it->second;
+    }
+    return nullptr;
+  }
+
+  void use(const char *name) {
+    Binding *b = name ? lookup(name) : nullptr;
+    if (!b || b->global || b->frame == frame_ || b->slot) return;
+    b->slot = ++last_slot_[b->owner];
+    for (ASTNode_C *d : b->decls) cd_->slots[b->owner][d] = b->slot;
+  }
+
+  // `var x = ..` AYNI kapsamda ikinci kez: ayni degisken (scope_decl_slot),
+  // yani ayni yuva.
+  void declare_var(ASTNode_C *decl) {
+    if (!decl->name) return;
+    auto it = scopes_.back().find(decl->name);
+    if (it != scopes_.back().end()) {
+      Binding *b = it->second;
+      if (b->global) return;  // kok kapsamda global'in yeniden yazimi
+      if (b->owner == owner_) {
+        b->decls.push_back(decl);
+        if (b->slot) cd_->slots[b->owner][decl] = b->slot;
+        return;
       }
     }
-    assign_capture_decl_slots(node->body, captured, cd->slots[node], slot, cd);
-    analyze_module_captures(backend, node->body, depth + 1, node);
-    return;
+    declare(decl, decl->name);
   }
-  analyze_module_captures(backend, node->left, depth, current_func);
-  analyze_module_captures(backend, node->right, depth, current_func);
-  analyze_module_captures(backend, node->body, depth, current_func);
-  analyze_module_captures(backend, node->condition, depth, current_func);
-  analyze_module_captures(backend, node->then_branch, depth, current_func);
-  analyze_module_captures(backend, node->else_branch, depth, current_func);
-  analyze_module_captures(backend, node->init, depth, current_func);
-  analyze_module_captures(backend, node->increment, depth, current_func);
-  analyze_module_captures(backend, node->iterable, depth, current_func);
-  analyze_module_captures(backend, node->return_value, depth, current_func);
-  analyze_module_captures(backend, node->index, depth, current_func);
-  analyze_module_captures(backend, node->receiver, depth, current_func);
-  analyze_module_captures(backend, node->callee, depth, current_func);
-  analyze_module_captures(backend, node->try_block, depth, current_func);
-  analyze_module_captures(backend, node->catch_block, depth, current_func);
-  analyze_module_captures(backend, node->finally_block, depth, current_func);
-  analyze_module_captures(backend, node->throw_expr, depth, current_func);
-  for (int i = 0; i < node->statement_count; i++) analyze_module_captures(backend, node->statements[i], depth, current_func);
-  for (int i = 0; i < node->argument_count; i++) analyze_module_captures(backend, node->arguments[i], depth, current_func);
-  for (int i = 0; i < node->element_count; i++) analyze_module_captures(backend, node->elements[i], depth, current_func);
-  for (int i = 0; i < node->object_count; i++) analyze_module_captures(backend, node->object_values[i], depth, current_func);
-}
+
+  // Yeni bir baglama (parametre, for-in, catch, match): ayni adliyi golgeler.
+  void declare(ASTNode_C *decl, const char *name) {
+    if (!name) return;
+    Binding *b = new_binding(false);
+    b->decls.push_back(decl);
+    scopes_.back()[name] = b;
+  }
+
+  void declare_pattern(ASTNode_C *pat) {
+    if (!pat) return;
+    if (pat->type == AST_IDENTIFIER) {
+      if (pat->name && strcmp(pat->name, "_") != 0) declare(pat, pat->name);
+    } else if (pat->type == AST_UNARY_OP && pat->op == TOKEN_DOTDOT) {
+      declare_pattern(pat->left);
+    } else if (pat->type == AST_ARRAY_LITERAL) {
+      for (int i = 0; i < pat->element_count; i++) declare_pattern(pat->elements[i]);
+    } else if (pat->type == AST_OBJECT_LITERAL) {
+      for (int i = 0; i < pat->object_count; i++) declare_pattern(pat->object_values[i]);
+    }
+  }
+
+  void walk_function(ASTNode_C *fn) {
+    ASTNode_C *saved_frame = frame_, *saved_owner = owner_;
+    frame_ = owner_ = fn;
+    push_scope();
+    for (int i = 0; i < fn->param_count; i++)
+      if (fn->parameters[i]) declare(fn->parameters[i], fn->parameters[i]->name);
+    walk(fn->body);
+    scopes_.pop_back();
+    frame_ = saved_frame;
+    owner_ = saved_owner;
+  }
+
+  void walk(ASTNode_C *n) {
+    if (!n) return;
+    switch (n->type) {
+    case AST_FUNCTION_DECL:
+    case AST_LAMBDA:
+      walk_function(n);
+      return;
+    case AST_BLOCK:
+      push_scope();
+      walk_children(n);
+      scopes_.pop_back();
+      return;
+    case AST_VARIABLE_DECL:
+      walk_children(n);  // ilk deger bildirimden ONCE: `int a = a + 1`
+      declare_var(n);
+      return;
+    case AST_FOR: {
+      ASTNode_C *saved = owner_;
+      owner_ = n;
+      push_scope();
+      walk(n->init);
+      walk(n->condition);
+      push_scope();
+      walk(n->body);
+      scopes_.pop_back();
+      walk(n->increment);
+      scopes_.pop_back();
+      owner_ = saved;
+      return;
+    }
+    case AST_FOR_IN: {
+      walk(n->iterable);
+      ASTNode_C *saved = owner_;
+      owner_ = n;
+      push_scope();
+      declare(n, n->name);
+      walk(n->body);
+      scopes_.pop_back();
+      owner_ = saved;
+      return;
+    }
+    case AST_WHILE: {
+      walk(n->condition);
+      ASTNode_C *saved = owner_;
+      // Bloksuz govde kapsam acmaz: bildirimi donguden sonra da gorunur, yani
+      // dongunun iterasyon ortaminda yasayamaz.
+      if (n->body && n->body->type == AST_BLOCK) owner_ = n;
+      walk(n->body);
+      owner_ = saved;
+      return;
+    }
+    case AST_TRY_CATCH: {
+      walk(n->try_block);
+      if (n->catch_block) {
+        push_scope();  // degisken + govde kendi kapsaminda (Tuzaklar 7ag)
+        declare(n, n->catch_var);
+        walk(n->catch_block);
+        scopes_.pop_back();
+      }
+      walk(n->finally_block);
+      return;
+    }
+    case AST_MATCH:
+      walk(n->condition);
+      for (int i = 0; i < n->element_count; i++) {
+        ASTNode_C *pat = n->elements[i];
+        push_scope();
+        if (pat && (pat->type == AST_ARRAY_LITERAL || pat->type == AST_OBJECT_LITERAL))
+          declare_pattern(pat);
+        else
+          walk(pat);
+        walk(n->arguments[i]);
+        scopes_.pop_back();
+      }
+      walk(n->else_branch);
+      return;
+    case AST_FUNCTION_CALL:
+      // `f(y)` — ad bir CAGRI, tanimlayici degil; ama `f` bir yerelse (kapanis
+      // tutan `var f = ...`) codegen cagriyi o yerel uzerinden dolayli yapar
+      // (2026-10-02). Fonksiyon / yerlesik adlari hicbir baglamaya cozulmez.
+      if (!n->callee && !n->receiver) use(n->name);
+      break;
+    case AST_IDENTIFIER:
+    case AST_ARRAY_ACCESS:
+    case AST_ASSIGNMENT:  // yalniz YAZAN lambda da yakalar
+    case AST_COMPOUND_ASSIGN:
+    case AST_INCREMENT:
+    case AST_DECREMENT:
+      use(n->name);
+      break;
+    default:
+      break;
+    }
+    walk_children(n);
+  }
+
+  void walk_children(ASTNode_C *n) {
+    walk(n->left);
+    walk(n->right);
+    walk(n->body);
+    walk(n->condition);
+    walk(n->then_branch);
+    walk(n->else_branch);
+    walk(n->init);
+    walk(n->increment);
+    walk(n->iterable);
+    walk(n->return_value);
+    walk(n->index);
+    walk(n->receiver);
+    walk(n->callee);
+    walk(n->throw_expr);
+    for (int i = 0; i < n->statement_count; i++) walk(n->statements[i]);
+    for (int i = 0; i < n->argument_count; i++) walk(n->arguments[i]);
+    for (int i = 0; i < n->element_count; i++) walk(n->elements[i]);
+    for (int i = 0; i < n->object_count; i++) walk(n->object_values[i]);
+  }
+};
 
 // Globals that the runtime needs a per-thread view of. Wings' `_request`
 // is set + read once per HTTP request; with shared storage, parallel
@@ -833,8 +768,7 @@ static void lower_for_in_in_place(LLVMBackend *backend, ASTNode_C *node) {
   CaptureData *fi_cd = (CaptureData *)backend->capture_data;
   auto fi_tab = fi_cd ? fi_cd->slots.find(node) : decltype(fi_cd->slots.find(node))();
   const bool fi_has_tab = fi_cd && fi_tab != fi_cd->slots.end();
-  const bool fi_var_captured =
-      fi_has_tab && fi_tab->second.find(loop_var) != fi_tab->second.end();
+  const bool fi_var_captured = fi_cd && fi_cd->slot_of(node, node) != 0;
   ASTNode_C *name_assign = ast_node_create(fi_var_captured ? AST_VARIABLE_DECL : AST_ASSIGNMENT);
   name_assign->name = strdup(loop_var);
   name_assign->right = access;
@@ -859,8 +793,12 @@ static void lower_for_in_in_place(LLVMBackend *backend, ASTNode_C *node) {
   // Dongunun ortam tablosu yeni `for` dugumune gecer (orijinal dugum BLOCK
   // oluyor; tablo onda kalsaydi dongu ortami hic kurulmazdi).
   if (fi_has_tab) {
-    std::unordered_map<std::string, int> moved = fi_tab->second;
+    std::unordered_map<ASTNode_C *, int> moved = fi_tab->second;
     fi_cd->slots.erase(fi_tab);
+    if (fi_var_captured) {  // degiskenin bildirimi artik name_assign
+      moved[name_assign] = moved[node];
+      moved.erase(node);
+    }
     fi_cd->slots[for_node] = moved;
   }
 
@@ -3125,19 +3063,11 @@ void add_local(LLVMBackend *backend, const char *name, LLVMValueRef val) {
     s->vars[si].native_value = nullptr;
     s->vars[si].struct_type_name = nullptr;
 
-    CaptureData *cd = (CaptureData*)backend->capture_data;
-    ASTNode_C *curr_func = backend->current_function_node;
-    if (cd && curr_func && cd->slots.find(curr_func) != cd->slots.end() &&
-        cd->slots[curr_func].find(name) != cd->slots[curr_func].end()) {
-      s->vars[si].is_captured = 1;
-      s->vars[si].slot_index = cd->slots[curr_func][name];
-      s->vars[si].env_ptr = backend->current_env_ptr;
-    } else {
-      s->vars[si].is_captured = 0;
-      s->vars[si].slot_index = 0;
-      s->vars[si].env_ptr = nullptr;
-    }
-    s->vars[si].declaring_function = curr_func;
+    // Yakalanan bildirimler buraya gelmez: declare_captured.
+    s->vars[si].is_captured = 0;
+    s->vars[si].slot_index = 0;
+    s->vars[si].env_ptr = nullptr;
+    s->vars[si].declaring_function = backend->current_function_node;
     yerel_derin_kaydet(backend, &s->vars[si]);
   }
 }
@@ -3156,19 +3086,11 @@ void add_local_typed(LLVMBackend *backend, const char *name, LLVMValueRef val,
     s->vars[si].native_value = native_val;
     s->vars[si].struct_type_name = nullptr;
 
-    CaptureData *cd = (CaptureData*)backend->capture_data;
-    ASTNode_C *curr_func = backend->current_function_node;
-    if (cd && curr_func && cd->slots.find(curr_func) != cd->slots.end() &&
-        cd->slots[curr_func].find(name) != cd->slots[curr_func].end()) {
-      s->vars[si].is_captured = 1;
-      s->vars[si].slot_index = cd->slots[curr_func][name];
-      s->vars[si].env_ptr = backend->current_env_ptr;
-    } else {
-      s->vars[si].is_captured = 0;
-      s->vars[si].slot_index = 0;
-      s->vars[si].env_ptr = nullptr;
-    }
-    s->vars[si].declaring_function = curr_func;
+    // Yakalanan bildirimler buraya gelmez: declare_captured.
+    s->vars[si].is_captured = 0;
+    s->vars[si].slot_index = 0;
+    s->vars[si].env_ptr = nullptr;
+    s->vars[si].declaring_function = backend->current_function_node;
     yerel_derin_kaydet(backend, &s->vars[si]);
   }
 }
@@ -3188,19 +3110,11 @@ void add_local_struct(LLVMBackend *backend, const char *name,
     s->vars[si].native_value = nullptr;
     s->vars[si].struct_type_name = my_strdup(struct_name);
 
-    CaptureData *cd = (CaptureData*)backend->capture_data;
-    ASTNode_C *curr_func = backend->current_function_node;
-    if (cd && curr_func && cd->slots.find(curr_func) != cd->slots.end() &&
-        cd->slots[curr_func].find(name) != cd->slots[curr_func].end()) {
-      s->vars[si].is_captured = 1;
-      s->vars[si].slot_index = cd->slots[curr_func][name];
-      s->vars[si].env_ptr = backend->current_env_ptr;
-    } else {
-      s->vars[si].is_captured = 0;
-      s->vars[si].slot_index = 0;
-      s->vars[si].env_ptr = nullptr;
-    }
-    s->vars[si].declaring_function = curr_func;
+    // Yakalanan bildirimler buraya gelmez: declare_captured.
+    s->vars[si].is_captured = 0;
+    s->vars[si].slot_index = 0;
+    s->vars[si].env_ptr = nullptr;
+    s->vars[si].declaring_function = backend->current_function_node;
   }
 }
 
@@ -5344,7 +5258,7 @@ static bool main_local_foreign_use(LLVMBackend *backend, LLVMValueRef slot,
 static void llvm_emit_array_set(LLVMBackend *backend, LLVMValueRef array,
                                 LLVMValueRef idx_val, LLVMValueRef value);
 // ---- Dongu basina ortam (RFC C1, 2026-11-26) ---------------------------------
-// Yakalanan dongu bildirimleri (assign_loop_slots) her iterasyonda kendi ortam
+// Yakalanan dongu bildirimleri (CaptureResolver) her iterasyonda kendi ortam
 // dizisinde yasar: yuva 0 = kapsayan ortam (bir dis dongununki ya da
 // cercevenin), 1.. = dongunun yuvalari. Gecerli ortam bir alloca'da (her
 // iterasyon degisiyor); dongu func_stack'e de itilir ki dongude uretilen
@@ -5564,6 +5478,35 @@ void add_local_captured(LLVMBackend *backend, const char *name, LLVMValueRef env
     s->vars[si].env_ptr = env_ptr;
     s->vars[si].declaring_function = decl_func;
   }
+}
+
+// `decl` yakalaniyorsa yuvasinin sahibi (acik bir dongu ya da gecerli
+// cerceve), yakalanmiyorsa nullptr.
+static ASTNode_C *captured_decl_owner(LLVMBackend *backend, ASTNode_C *decl) {
+  CaptureData *cd = (CaptureData *)backend->capture_data;
+  if (!cd || !decl) return nullptr;
+  // Acik bir dongunun bildirimi (RFC C1): o ITERASYONUN ortami.
+  if (auto *lv = loop_env_vec(backend)) {
+    for (auto it = lv->rbegin(); it != lv->rend(); ++it)
+      if (cd->slot_of(it->loop, decl)) return it->loop;
+  }
+  ASTNode_C *fn = backend->current_function_node;
+  return fn && backend->current_env_ptr && cd->slot_of(fn, decl) ? fn : nullptr;
+}
+
+// Yakalanan bildirim: deger yigin yuvasina degil sahibinin ortam dizisine
+// yazilir, ad oraya baglanir. `decl` yakalanmiyorsa false (cagiran olagan
+// yerel yolunu izler).
+static bool declare_captured(LLVMBackend *backend, ASTNode_C *decl, const char *name,
+                             LLVMValueRef value) {
+  ASTNode_C *owner = captured_decl_owner(backend, decl);
+  if (!owner) return false;
+  const int slot = ((CaptureData *)backend->capture_data)->slot_of(owner, decl);
+  LoopEnvEntry *le = loop_env_find(backend, owner);
+  LLVMValueRef env = le ? loop_env_load(backend, le) : backend->current_env_ptr;
+  llvm_emit_array_set(backend, env, LLVMConstInt(backend->int32_type, slot, 0), value);
+  add_local_captured(backend, name, env, slot, owner);
+  return true;
 }
 
 // True only while codegen is emitting a TOP-LEVEL statement.
@@ -11346,6 +11289,19 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
 
   case AST_COMPOUND_ASSIGN: {
     if (node->left) return codegen_elem_compound(backend, node);
+    // Yakalanan degisken: deger ortam dizisinde, alloca'si yok (`x++` ile ayni).
+    if (LocalVar *cv = get_local_var(backend, node->name); cv && cv->is_captured == 1) {
+      LLVMValueRef env = find_env_for_decl(backend, cv->declaring_function);
+      LLVMValueRef idx = LLVMConstInt(backend->int32_type, cv->slot_index, 0);
+      LLVMValueRef get_args[] = {env, idx};
+      LLVMValueRef old = llvm_call_vmvalue_func(backend, backend->func_vm_array_get,
+                                                get_args, 2, node->name);
+      LLVMValueRef rhs = codegen_expression(backend, node->right);
+      LLVMValueRef res = emit_boxed_binop(backend, old, rhs,
+                                          compound_op_to_binary(node->op), "cap.ceq");
+      llvm_emit_array_set(backend, env, idx, res);
+      return res;
+    }
     // Typed-int fast path: do unboxed +=/-=/*=//= directly on the native i64.
     InferredType vt_ca = get_local_type(backend, node->name);
     LLVMValueRef nat_ca = get_local_native(backend, node->name);
@@ -14751,14 +14707,8 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
         const char *pname = node->parameters[i]->name;
         LLVMValueRef arg_ptr = LLVMGetParam(func, i + 2);
         
-        if (has_captures && cd->slots[node].find(pname) != cd->slots[node].end()) {
-          int slot_idx = cd->slots[node][pname];
-          LLVMValueRef val = LLVMBuildLoad2(backend->builder, backend->vm_value_type, arg_ptr, pname);
-          LLVMValueRef idx_val = LLVMConstInt(backend->int32_type, slot_idx, 0);
-          llvm_emit_array_set(backend, backend->current_env_ptr, idx_val, val);
-          add_local_captured(backend, pname, backend->current_env_ptr, slot_idx, node);
-        } else {
-          LLVMValueRef val = LLVMBuildLoad2(backend->builder, backend->vm_value_type, arg_ptr, pname);
+        LLVMValueRef val = LLVMBuildLoad2(backend->builder, backend->vm_value_type, arg_ptr, pname);
+        if (!declare_captured(backend, node->parameters[i], pname, val)) {
           LLVMValueRef alloca = llvm_build_alloca_at_entry(backend, backend->vm_value_type, pname);
           LLVMBuildStore(backend->builder, val, alloca);
           add_local(backend, pname, alloca);
@@ -14936,7 +14886,10 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
                    n->type == AST_STRING_LITERAL || n->type == AST_BOOL_LITERAL ||
                    n->type == AST_NULL_LITERAL);
     };
-    auto bind_value = [&](const char *nm, LLVMValueRef v) {
+    // `decl`: baglamanin desen dugumu (yakalama anahtari); gizli geciciler icin
+    // nullptr.
+    auto bind_value = [&](const char *nm, LLVMValueRef v, ASTNode_C *decl) {
+      if (declare_captured(backend, decl, nm, v)) return;
       LLVMValueRef slot =
           llvm_build_alloca_at_entry(backend, backend->vm_value_type, nm);
       LLVMBuildStore(backend->builder, v, slot);
@@ -15023,14 +14976,14 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
           // Leaf: binding identifier (not `_`).
           if (pat && pat->type == AST_IDENTIFIER && pat->name &&
               strcmp(pat->name, "_") != 0) {
-            bind_value(pat->name, val);
+            bind_value(pat->name, val, pat);
             return;
           }
           // Leaf: literal constraint.
           if (is_literal_node(pat)) {
             char tn[40];
             snprintf(tn, sizeof(tn), "__mt%d", destr_temp++);
-            bind_value(tn, val);
+            bind_value(tn, val, nullptr);
             guard(eq_truthy(tn, pat), fail_bb, "destr_c");
             return;
           }
@@ -15071,7 +15024,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
                   bind_value(idn->name, llvm_call_vmvalue_func(
                                             backend,
                                             backend->func_aot_array_slice, sa,
-                                            2, "mrest"));
+                                            2, "mrest"), idn);
                 }
                 continue; // rest consumes no fixed slot
               }
@@ -15140,8 +15093,8 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       // A pattern is either a single atom, a Block of `|`-alternatives (match
       // if ANY atom matches), or a destructuring pattern (array / struct).
       ASTNode_C *pat = node->elements[i];
-      int saved_scope =
-          backend->current_scope ? backend->current_scope->count : 0;
+      // Baglamalar kola ozel: ayni adli distaki yereli golgeler, ezmez.
+      enter_scope(backend);
 
       LLVMBasicBlockRef next_bb = append_bb(backend, func, "match_next");
 
@@ -15174,9 +15127,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       if (!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(backend->builder)))
         LLVMBuildBr(backend->builder, merge_bb);
 
-      // Destructured bindings are arm-scoped: drop them before the next arm.
-      if (backend->current_scope)
-        backend->current_scope->count = saved_scope;
+      exit_scope(backend);
       LLVMPositionBuilderAtEnd(backend->builder, next_bb);
     }
 
@@ -15483,43 +15434,11 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     // captured local so subsequent reads/writes in this same scope resolve
     // through the env too. Runs before the typed-int/global/struct paths
     // so `int count = 0` captured by a closure also lands in the env.
-    // Acik bir dongunun yakalanan bildirimi (RFC C1): bu ITERASYONUN ortamina.
-    if (node->name && loop_env_vec(backend)) {
-      CaptureData *lcd = (CaptureData *)backend->capture_data;
-      auto *lv = loop_env_vec(backend);
-      for (auto it = lv->rbegin(); lcd && it != lv->rend(); ++it) {
-        auto t = lcd->slots.find(it->loop);
-        if (t == lcd->slots.end()) continue;
-        auto sl = t->second.find(node->name);
-        if (sl == t->second.end()) continue;
-        LLVMValueRef linit = node->right ? codegen_expression(backend, node->right)
-                                         : llvm_vm_val_int(backend, 0);
-        LLVMValueRef lenv = loop_env_load(backend, &*it);
-        llvm_emit_array_set(backend, lenv,
-                            LLVMConstInt(backend->int32_type, sl->second, 0), linit);
-        add_local_captured(backend, node->name, lenv, sl->second, it->loop);
-        return linit;
-      }
-    }
-    {
-      CaptureData *cap_cd = (CaptureData *)backend->capture_data;
-      ASTNode_C *cap_fn = backend->current_function_node;
-      if (cap_fn && node->name && backend->current_env_ptr && cap_cd &&
-          cap_cd->slots.find(cap_fn) != cap_cd->slots.end() &&
-          cap_cd->slots[cap_fn].find(node->name) !=
-              cap_cd->slots[cap_fn].end()) {
-        int cap_slot = cap_cd->slots[cap_fn][node->name];
-        LLVMValueRef cap_init =
-            node->right ? codegen_expression(backend, node->right)
-                        : llvm_vm_val_int(backend, 0);
-        LLVMValueRef cap_idx =
-            LLVMConstInt(backend->int32_type, cap_slot, 0);
-        llvm_emit_array_set(backend, backend->current_env_ptr, cap_idx,
-                            cap_init);
-        add_local_captured(backend, node->name, backend->current_env_ptr,
-                           cap_slot, cap_fn);
-        return cap_init;
-      }
+    if (captured_decl_owner(backend, node)) {
+      LLVMValueRef cap_init = node->right ? codegen_expression(backend, node->right)
+                                          : llvm_vm_val_int(backend, 0);
+      declare_captured(backend, node, node->name, cap_init);
+      return cap_init;
     }
 
     // Native typed-int global (registered in Pass 0.1 for `int x = ...;`)?
@@ -17439,14 +17358,16 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       // Get exception: VMValue e = aot_get_exception()
       LLVMValueRef exc = llvm_call_vmvalue_func(
           backend, backend->func_aot_get_exception, nullptr, 0, "exception");
-      // Store to catch variable (at entry)
-      LLVMValueRef alloca = llvm_build_alloca_at_entry(
-          backend, backend->vm_value_type, node->catch_var);
-      LLVMBuildStore(backend->builder, exc, alloca);
-      add_local(backend, node->catch_var, alloca);
-      // PR 3f: surface the catch-bound exception value to the debugger.
-      llvm_backend_emit_local_vmvalue_declare(backend, node->catch_var, alloca,
-                                              node->line);
+      if (!declare_captured(backend, node, node->catch_var, exc)) {
+        // Store to catch variable (at entry)
+        LLVMValueRef alloca = llvm_build_alloca_at_entry(
+            backend, backend->vm_value_type, node->catch_var);
+        LLVMBuildStore(backend->builder, exc, alloca);
+        add_local(backend, node->catch_var, alloca);
+        // PR 3f: surface the catch-bound exception value to the debugger.
+        llvm_backend_emit_local_vmvalue_declare(backend, node->catch_var, alloca,
+                                                node->line);
+      }
 
       codegen_statement(backend, node->catch_block);
       // Govde return/break/throw ile bitse de calisir: kapsam derleme
@@ -19606,12 +19527,7 @@ void codegen_func_def(LLVMBackend *backend, ASTNode_C *node) {
       }
 
       const char *pname = node->parameters[i]->name;
-      if (has_captures && cd->slots[node].find(pname) != cd->slots[node].end()) {
-        int slot_idx = cd->slots[node][pname];
-        LLVMValueRef idx_val = LLVMConstInt(backend->int32_type, slot_idx, 0);
-        llvm_emit_array_set(backend, backend->current_env_ptr, idx_val, val);
-        add_local_captured(backend, pname, backend->current_env_ptr, slot_idx, node);
-      } else {
+      if (!declare_captured(backend, node->parameters[i], pname, val)) {
         LLVMValueRef alloca = llvm_build_alloca_at_entry(
             backend, backend->vm_value_type, pname);
         LLVMBuildStore(backend->builder, val, alloca);
@@ -20032,7 +19948,7 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
 
   method_rewritten_calls().clear();
   try_volatile_regions().clear();
-  analyze_module_captures(backend, node, 0, node);
+  CaptureResolver((CaptureData *)backend->capture_data).run(node);
   // Float dizi dongu surumunun ipucu: `float[]` bildirilmis adlar.
   fv_hint_names().clear();
   tulpar_collect_float_array_decls(node, fv_hint_add, nullptr);

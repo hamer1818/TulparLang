@@ -2722,9 +2722,7 @@ yazılmamıştı — `"ok" + e` çıktısı `ok140231407286152`. Düzeltme: değ
 `finally` dışarıda; `exit_scope` derleme zamanı durumu olduğu için gövde `return`/`break`/`throw` ile bitse de koşulsuz çağrılır.
 **Kural:** `add_local` çağıran bir deyim düğümü eklerken sor: bu adı kim kapatıyor? Çevreleyen blok kapatıyorsa ad sızar.
 Kapı: `tests/catch_kapsam.test.tpr`, `tests/silent_failure_probe.py` (dışarıda kullanım derlenmemeli), SPEC §4.2.
-**Açık kalan:** yakalama analizi (`collect_declared_locals`) `catch_var`'ı bilmiyor — `catch (e) { g = () => e; }` derleyiciyi
-çökertiyor (SIGSEGV); dıştaki `e` bir kapanışça yakalanıyorsa `catch` içinde dıştakinin değeri okunuyor. Bu düzeltmeden
-önce de böyleydi. [[Testing]]
+Kalan parça (`catch (e) { g = () => e; }` çöküyordu, yakalama analizi `catch_var`'ı bilmiyordu) 7ai ile kapandı. [[Testing]]
 
 ## 7ah. Şeker açılımında bildirim sırası anlamdır — `for (a in a)` hiç dönmüyordu (2026-12-25)
 `lower_for_in_in_place` döngü değişkenini (`var a;`) iterable'ı geçiciye almadan önce bildiriyordu; `a` yeni, boş değişkene
@@ -2732,7 +2730,20 @@ Kapı: `tests/catch_kapsam.test.tpr`, `tests/silent_failure_probe.py` (dışarı
 yetmiyordu, aynı ad iki yerde daha yanlış ele alınıyordu:
 - **Yakalanan döngü değişkeni:** gövde onu her turda zaten bildiriyor. Dıştaki fazladan `var a;`, aynı adlı dış değişkenin
   **ortam yuvasına** 0 yazıyordu — iterable başka bir dizi olsa bile (`for (a in [7, 8])` sonrası `len(a)` 0). Artık üretilmiyor.
-- **Lambda içindeki `for (a in a)`:** `collect_free_variables` adı iterable'dan önce bildirilmiş sayıyor, dıştaki `a` yakalanmıyordu.
+- **Lambda içindeki `for (a in a)`:** yakalama analizi (o zamanki `collect_free_variables`) adı iterable'dan önce bildirilmiş sayıyor, dıştaki `a` yakalanmıyordu.
 **Kural:** bir ad bağlayan her düğümde, bağlamadan önce değerlendirilen alt ifadeyi (iterable, ilk değer) adın kapsamı
 **dışında** gez — hem açılımda hem ad toplayan analizlerde. Test döngüden **sonra** diziyi de ölçsün: yalnız turlara bakan
 test, dış değişkenin ezilmesini görmez. `tests/forin_ayni_ad.test.tpr`. [[Testing]]
+
+## 7ai. Kapsamlı dilde ADLA analiz: gölgeleyen bildirim kaybolur ya da dıştakini ezer (2026-12-25)
+`var a = 1; for (a in [7, 8]) { push(fs, () => a); }` üst düzeyde `null null` veriyordu. Yakalama analizi değişkeni **adıyla**
+tanıyordu; global'ler yakalanmasın diye bütün global adları kümeden siliniyor, onları gölgeleyen iç bildirim de siliniyordu.
+Yuva almayan bildirimi kodgen kapsam zincirinde yine buluyor ve lambda gövdesine **`main`'in alloca'sını** koyuyordu
+(başka fonksiyonun değeri: geçersiz IR). Sonuç şekle göre `null`, çökme ya da **doğru sayı**: `if (true) { int a = 7; ... }`
+7 veriyordu, ikinci bir kardeş blok eklenince ilki `null` oldu. Fonksiyonlarda aynı kökün öteki yüzü: yuva tablosu
+ad → yuva olduğu için gölge, dıştaki değişkenin yuvasına yazıyordu.
+**Düzeltme:** `CaptureResolver` ağacı kodgenin kapsamlarıyla aynı sırada yürüyüp her kullanımı bir **bildirim düğümüne** çözer;
+`cd->slots[sahip][düğüm]`. Global'e çözülen ad yakalanmaz, özel silme satırına gerek kalmadı. **Kural:** kodgende yeni bir
+`enter_scope` ya da bağlama biçimi (`add_local`) eklenirse çözücüde de eklenmeli; ayrışırlarsa lambda yine yabancı alloca okur.
+**Ders:** "şu biçim doğru çalışıyor" gözlemi geçersiz IR'de kanıt değildir; aynı biçimi iki kez yan yana koy.
+Kapı `tests/golge_yakalama.test.tpr`. [[AOT Backend]]
