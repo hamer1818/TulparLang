@@ -755,6 +755,13 @@ if [ "$ACTION" = "suites" ]; then
         kapi_kuyruk "arguman gecisi basarisiz!" bash tests/args_gecis.sh ./tulpar
     fi
 
+    # ONDALIK AYRACI. Virgullu bolge ayarinda (Turkce Windows) literaller
+    # sessizce kesiliyordu: 0.35 -> 0. Ayraci nokta olan makinede yalniz
+    # ciktiyi sinar; virgullu olcum CI'nin kendi adiminda.
+    if [ -x tests/ondalik_ayraci.sh ]; then
+        kapi_kuyruk "ondalik ayraci kapisi basarisiz!" bash tests/ondalik_ayraci.sh ./tulpar
+    fi
+
     # `tulpar build` BAYRAKLARI. `build`'den SONRA yazilan --strict /
     # --no-typecheck / --debug / -g sessizce yok sayiliyordu (plan 03 ve
     # 07'nin kendi yazimlari cikis 0 / DWARF'siz ikili verdi, olculdu
