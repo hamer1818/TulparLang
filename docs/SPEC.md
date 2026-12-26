@@ -220,6 +220,19 @@ print(t);
 // 316
 ```
 
+`for (x in xs)` içinde `xs`, döngüye girmeden **bir kez** ve `x`'in kapsamı **dışında** değerlendirilir. Bu yüzden döngü
+değişkeni dizinin adını taşıyabilir; döngü bitince ad yine dizidir.
+
+```tpr
+int[] a = [1, 2];
+for (a in a) { print(a); }
+print(len(a));
+// cikti:
+// 1
+// 2
+// 2
+```
+
 ### 4.2 İstisnalar
 
 `throw <değer>` herhangi bir değeri fırlatır; `try { } catch (e) { } finally { }`. Yakalanmayan
@@ -242,6 +255,26 @@ try {
 // 2
 // yakalandi: sifira bolme
 // son
+```
+
+Yakalama değişkeni yalnız `catch` bloğunda görünür: dıştaki aynı adlı değişkeni gölgeler, ona
+dokunmaz. `finally` ve sonrası dıştakini görür.
+
+```tpr
+str e = "dis";
+try {
+    throw "ic";
+} catch (e) {
+    print(e);
+    e = "degisti";
+} finally {
+    print(e);
+}
+print(e);
+// cikti:
+// ic
+// dis
+// dis
 ```
 
 ### 4.3 `match`

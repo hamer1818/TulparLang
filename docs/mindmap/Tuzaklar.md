@@ -2704,7 +2704,38 @@ Wine junction desteklemiyor (hata 50), yani bunu yalnız gerçek Windows ölçer
 yolda olan kullanıcı hiçbir programı derleyemiyordu. **Kural:** kapının geçici dizini `Çağrı Işık` gibi olsun — ASCII, boşluksuz
 bir `mktemp` yolu iki hata sınıfını birden gizler. `tests/turkce_yol.sh`. [[Build System]]
 
-## 7ag. Kapsamlı dilde ADLA analiz: gölgeleyen bildirim kaybolur ya da dıştakini ezer (2026-12-25)
+## 8. Motor tuzakları — **ayrı depoda**
+
+Motorun C++ çekirdeğine ait tuzaklar (8a–8ap) 2026-09-20'de motorla birlikte
+[tulpar-engine](https://github.com/hamer1818/tulpar-engine) deposuna taşındı: orada `docs/TUZAKLAR.md`.
+Numaralandırma korundu, yani eski "Tuzaklar 8q" / "Tuzaklar 8ap" atıfları
+orada aynı adla duruyor. Bu dosya artık yalnız **dilin** tuzaklarını
+(1–7. bölümler) tutuyor.
+
+## 7ag. Ad bağlayan her düğüm kendi kapsamını açar — `catch (e)` açmıyordu (2026-12-25)
+[[Tuzaklar#6i]]'deki blok kapsamı hatasının (`if`/`while` gövdesi) kardeşi. `AST_TRY_CATCH` yakalama değişkenini
+`enter_scope`'suz `add_local` ediyordu; gövde bir `AST_BLOCK` olduğu için **gövdenin bildirimleri** doğru kapanıyor, yalnız
+değişkenin kendisi çevreleyen kapsamda kalıyordu. Ölçülen belirtiler: dıştaki aynı adlı yerel/global/parametre try/catch'ten
+sonra istisna değerini okuyor (`json gz` → `hata`), `finally` de öyle; `for (int i…)` içinde `catch (i)` toplamı bozuyor;
+`e` try/catch dışında tanımlı sayılıyor (yazım hatası derleniyor). En kötüsü: `try` **hiç fırlatmadığında** okunan yuva
+yazılmamıştı — `"ok" + e` çıktısı `ok140231407286152`. Düzeltme: değişken + gövde tek `enter_scope`/`exit_scope` içinde,
+`finally` dışarıda; `exit_scope` derleme zamanı durumu olduğu için gövde `return`/`break`/`throw` ile bitse de koşulsuz çağrılır.
+**Kural:** `add_local` çağıran bir deyim düğümü eklerken sor: bu adı kim kapatıyor? Çevreleyen blok kapatıyorsa ad sızar.
+Kapı: `tests/catch_kapsam.test.tpr`, `tests/silent_failure_probe.py` (dışarıda kullanım derlenmemeli), SPEC §4.2.
+Kalan parça (`catch (e) { g = () => e; }` çöküyordu, yakalama analizi `catch_var`'ı bilmiyordu) 7ai ile kapandı. [[Testing]]
+
+## 7ah. Şeker açılımında bildirim sırası anlamdır — `for (a in a)` hiç dönmüyordu (2026-12-25)
+`lower_for_in_in_place` döngü değişkenini (`var a;`) iterable'ı geçiciye almadan önce bildiriyordu; `a` yeni, boş değişkene
+çözülüyor, döngü tanısız sıfır tur atıyordu (struct dizisinde `index target is not a struct array`). Sırayı çevirmek tek başına
+yetmiyordu, aynı ad iki yerde daha yanlış ele alınıyordu:
+- **Yakalanan döngü değişkeni:** gövde onu her turda zaten bildiriyor. Dıştaki fazladan `var a;`, aynı adlı dış değişkenin
+  **ortam yuvasına** 0 yazıyordu — iterable başka bir dizi olsa bile (`for (a in [7, 8])` sonrası `len(a)` 0). Artık üretilmiyor.
+- **Lambda içindeki `for (a in a)`:** yakalama analizi (o zamanki `collect_free_variables`) adı iterable'dan önce bildirilmiş sayıyor, dıştaki `a` yakalanmıyordu.
+**Kural:** bir ad bağlayan her düğümde, bağlamadan önce değerlendirilen alt ifadeyi (iterable, ilk değer) adın kapsamı
+**dışında** gez — hem açılımda hem ad toplayan analizlerde. Test döngüden **sonra** diziyi de ölçsün: yalnız turlara bakan
+test, dış değişkenin ezilmesini görmez. `tests/forin_ayni_ad.test.tpr`. [[Testing]]
+
+## 7ai. Kapsamlı dilde ADLA analiz: gölgeleyen bildirim kaybolur ya da dıştakini ezer (2026-12-25)
 `var a = 1; for (a in [7, 8]) { push(fs, () => a); }` üst düzeyde `null null` veriyordu. Yakalama analizi değişkeni **adıyla**
 tanıyordu; global'ler yakalanmasın diye bütün global adları kümeden siliniyor, onları gölgeleyen iç bildirim de siliniyordu.
 Yuva almayan bildirimi kodgen kapsam zincirinde yine buluyor ve lambda gövdesine **`main`'in alloca'sını** koyuyordu
@@ -2716,11 +2747,3 @@ ad → yuva olduğu için gölge, dıştaki değişkenin yuvasına yazıyordu.
 `enter_scope` ya da bağlama biçimi (`add_local`) eklenirse çözücüde de eklenmeli; ayrışırlarsa lambda yine yabancı alloca okur.
 **Ders:** "şu biçim doğru çalışıyor" gözlemi geçersiz IR'de kanıt değildir; aynı biçimi iki kez yan yana koy.
 Kapı `tests/golge_yakalama.test.tpr`. [[AOT Backend]]
-
-## 8. Motor tuzakları — **ayrı depoda**
-
-Motorun C++ çekirdeğine ait tuzaklar (8a–8ap) 2026-09-20'de motorla birlikte
-[tulpar-engine](https://github.com/hamer1818/tulpar-engine) deposuna taşındı: orada `docs/TUZAKLAR.md`.
-Numaralandırma korundu, yani eski "Tuzaklar 8q" / "Tuzaklar 8ap" atıfları
-orada aynı adla duruyor. Bu dosya artık yalnız **dilin** tuzaklarını
-(1–7. bölümler) tutuyor.

@@ -477,13 +477,10 @@ private:
     case AST_TRY_CATCH: {
       walk(n->try_block);
       if (n->catch_block) {
-        // Bkz. AST_TRY_CATCH codegen: golgeleyen catch degiskeni kendi
-        // kapsaminda, golgelemeyen cevreleyen kapsamda.
-        const bool shadows = n->catch_var && lookup(n->catch_var);
-        if (shadows) push_scope();
+        push_scope();  // degisken + govde kendi kapsaminda (Tuzaklar 7ag)
         declare(n, n->catch_var);
         walk(n->catch_block);
-        if (shadows) scopes_.pop_back();
+        scopes_.pop_back();
       }
       walk(n->finally_block);
       return;
@@ -633,12 +630,17 @@ static std::unordered_set<std::string> &iv_hint_names();
 // whose statements are equivalent to:
 //
 //   { json __forin_it_<line> = <iterable>;
+//     var <name>;
 //     for (int __forin_idx_<line> = 0;
 //          __forin_idx_<line> < length(__forin_it_<line>);
 //          __forin_idx_<line> = __forin_idx_<line> + 1) {
 //       <name> = __forin_it_<line>[__forin_idx_<line>];
 //       <body>
 //     } }
+//
+// Sira anlamli: gecici, dongu degiskeninden ONCE. Degisken once bildirilirse
+// `for (a in a)` icindeki iterable yeni (bos) `a`ya cozuluyor ve dongu
+// sessizce hic donmuyordu (tests/forin_ayni_ad.test.tpr).
 //
 // The original `iterable` and `body` subtrees are moved into the desugared
 // form (no deep copy), so the existing ast_node_free recursion frees them
@@ -800,7 +802,8 @@ static void lower_for_in_in_place(LLVMBackend *backend, ASTNode_C *node) {
     fi_cd->slots[for_node] = moved;
   }
 
-  // Mutate the original node into AST_BLOCK { it_decl; for_node; }. We
+  // Mutate the original node into AST_BLOCK { it_decl; loop_var_decl;
+  // for_node; } — it_decl once (bkz. fonksiyonun basindaki sira notu). We
   // null out the ownership pointers we transferred so the original node's
   // destructor doesn't double-free.
   std::free(node->name);
@@ -808,13 +811,18 @@ static void lower_for_in_in_place(LLVMBackend *backend, ASTNode_C *node) {
   node->name = nullptr;
   node->iterable = nullptr;
   node->body = nullptr;
-  node->statement_count = 3;
   node->statements =
       static_cast<ASTNode_C **>(std::calloc(3, sizeof(ASTNode_C *)));
-  // Yinelenen ifade degiskenden ONCE: `for (a in a)` distaki a'yi gezer.
-  node->statements[0] = it_decl;
-  node->statements[1] = loop_var_decl;
-  node->statements[2] = for_node;
+  node->statement_count = 0;
+  node->statements[node->statement_count++] = it_decl;
+  // Yakalanan degiskeni govde her turda kendisi bildiriyor. Distaki bildirim
+  // orada gereksiz ve ZARARLI: ad fonksiyonun ortaminda da yuva tutuyorsa
+  // (distaki ayni adli degisken) `var a;` o yuvaya 0 yazip onu eziyordu.
+  if (fi_var_captured)
+    ast_node_free(loop_var_decl);
+  else
+    node->statements[node->statement_count++] = loop_var_decl;
+  node->statements[node->statement_count++] = for_node;
 }
 
 // ---------------------------------------------------------------------------
@@ -17342,15 +17350,14 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     // Catch block
     LLVMPositionBuilderAtEnd(backend->builder, catchB);
     if (node->catch_var && node->catch_block) {
+      // Yakalama degiskeni + govde KENDI kapsaminda (Tuzaklar 7ag). Kapsam
+      // acilmadan add_local, adi cevreleyen kapsama yaziyordu: try/catch
+      // bittikten sonra da (ve `finally` icinde) distaki ayni adli degiskeni
+      // golgeliyor, ayni kapsamdaki yerelin yuvasini ise eziyordu.
+      enter_scope(backend);
       // Get exception: VMValue e = aot_get_exception()
       LLVMValueRef exc = llvm_call_vmvalue_func(
           backend, backend->func_aot_get_exception, nullptr, 0, "exception");
-      // Distaki ayni adli degiskeni EZMESIN: golgeleyen catch degiskeni kendi
-      // kapsaminda. Golgelemeyen eskisi gibi cevreleyen kapsamda (bloktan
-      // sonra da okunabiliyor). CaptureResolver ayni kurali izler.
-      const bool shadows = get_local_var(backend, node->catch_var) ||
-                           get_local(backend, node->catch_var);
-      if (shadows) enter_scope(backend);
       if (!declare_captured(backend, node, node->catch_var, exc)) {
         // Store to catch variable (at entry)
         LLVMValueRef alloca = llvm_build_alloca_at_entry(
@@ -17363,7 +17370,9 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       }
 
       codegen_statement(backend, node->catch_block);
-      if (shadows) exit_scope(backend);
+      // Govde return/break/throw ile bitse de calisir: kapsam derleme
+      // zamani durumu, uretilen bloktan bagimsiz. `finally` dis kapsamda.
+      exit_scope(backend);
     }
     if (!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(backend->builder)))
       LLVMBuildBr(backend->builder, finallyB ? finallyB : endB);

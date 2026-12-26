@@ -41,9 +41,19 @@ struct StructTypeInfo {
   std::vector<std::optional<std::string>> field_custom_types;
 };
 
+// Bir kapsamda bildirilen adin, bildirimden ONCEKI kaydi. Bos optional =
+// "o tabloda kayit yoktu", kapsam bitince silinir.
+struct ShadowedSymbol {
+  std::optional<TypeSymbol> symbol;
+  std::optional<DataType> future;
+  std::optional<std::string> enum_name;
+};
+
 // Type checker context
 struct TypeInferContext {
   std::unordered_map<std::string, TypeSymbol> symbols;
+  // Acik kapsamlar, icteki sonda: ad -> golgelenen kayit. Ust duzeyde bos.
+  std::vector<std::unordered_map<std::string, ShadowedSymbol>> scopes;
   std::unordered_map<std::string, FunctionSignature> functions;
   std::unordered_map<std::string, StructTypeInfo> struct_types;
   // Kullanicinin (bu dosya + ice aktarilan moduller) tanimladigi fonksiyon
@@ -70,7 +80,8 @@ struct TypeInferContext {
   std::unordered_map<std::string, int> local_fn_line;
   // K027: NOMINAL enum. Enum ayristiricida int'e katlaniyor; adlari burada
   // izleniyor: uyeler (match tamligi), enum tipli semboller, fonksiyonlarin
-  // enum donus/parametre tipleri.
+  // enum donus/parametre tipleri. Degerler ETIKET: "Renk", `Renk[]` icin
+  // "Renk[]", bilinmiyorsa "?" / "?[]" (bkz. typeinfer.cpp enum_name_of).
   std::unordered_map<std::string, std::vector<std::pair<std::string, long long>>> enum_members;
   std::unordered_map<std::string, std::string> enum_symbols;
   std::unordered_map<std::string, std::string> fn_return_enum;

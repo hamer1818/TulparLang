@@ -34,7 +34,7 @@ tags: [component, backend, llvm]
   sırada yürür, her kullanımı en içteki bildirime çözer; bildirim başka bir
   çerçevenin yereliyse yakalanır, global ise yakalanmaz. Kodgende her yakalanan
   bildirim (değişken, parametre, for-in, catch, match deseni) `declare_captured`'dan
-  geçer. Yeni kapsam/bağlama biçimi ikisine birden eklenmeli (Tuzaklar 7ag).
+  geçer. Yeni kapsam/bağlama biçimi ikisine birden eklenmeli (Tuzaklar 7ai).
 - **Döngü başına ortam (RFC C1, 2026-11-26):** döngünün kendi bildirdiği ve
   döngüdeki bir lambdanın yakaladığı adlar `cd->slots[dongu]` tablosuna gider
   (sahip = döngü düğümü). Codegen döngüye girerken bir ortam kurar
