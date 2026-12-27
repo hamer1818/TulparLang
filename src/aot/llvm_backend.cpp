@@ -37,6 +37,95 @@
 #include <string>
 #include <vector>
 
+#include <map>
+#include <set>
+
+// Bu dosyadaki her cagri etiketleme suzgecinden gecer (hata_yeri_etiketle
+// yalniz firlatabilen calisma zamani fonksiyonlarini isaretler).
+#define LLVMBuildCall2(...) hata_yeri_etiketle((LLVMBuildCall2)(__VA_ARGS__))
+
+HataYeri g_hata_yeri;
+
+namespace {
+// Dugum kapsami: ifade/deyim islenirken yer = onun satiri; cikista eskisi.
+struct HataYeriKapsam {
+  int onceki;
+  explicit HataYeriKapsam(const ASTNode_C *n) : onceki(g_hata_yeri.satir) {
+    if (n && n->line > 0) g_hata_yeri.satir = n->line;
+  }
+  ~HataYeriKapsam() { g_hata_yeri.satir = onceki; }
+};
+
+// Kullanici kodunun DOGRUDAN cagirdigi ve hata firlatabilen fonksiyonlar.
+// Kullanici koduna geri donen (call, closure, await, wings) YOK: icerideki hata
+// disaridaki cagrinin satirini tasirdi.
+bool firlatabilir(const char *ad) {
+  static const std::set<std::string> kAdlar = {
+      "aot_throw_ptr",     "aot_div_error",       "vm_array_get",
+      "vm_get_element_ptr", "vm_set_element_ptr", "vm_binary_op",
+      "aot_get_element_tmpkey", "aot_set_element_tmpkey",
+      "aot_array_get_fast", "aot_array_set_fast", "aot_array_remove_at",
+      "aot_sarr_elem_ptr", "aot_sarr_push_ptr",   "aot_sarr_pop",
+      "aot_sarr_remove_at", "aot_math_mod_ptr",   "aot_dilim_index",
+      "tulpar.pin_get",    "tulpar.pin_set",      "tulpar.sfa_get",
+      "tulpar.sfa_set"};
+  return kAdlar.count(ad) != 0;
+}
+}  // namespace
+
+LLVMValueRef hata_yeri_etiketle(LLVMValueRef cagri) {
+  if (g_hata_yeri.satir <= 0 || !cagri || !LLVMIsACallInst(cagri)) return cagri;
+  LLVMValueRef hedef = LLVMGetCalledValue(cagri);
+  if (!hedef || !LLVMIsAFunction(hedef)) return cagri;
+  size_t n = 0;
+  const char *ad = LLVMGetValueName2(hedef, &n);
+  if (!n || !firlatabilir(ad)) return cagri;
+  LLVMContextRef c = LLVMGetTypeContext(LLVMTypeOf(hedef));
+  std::string yer = (g_hata_yeri.dosya && *g_hata_yeri.dosya ? g_hata_yeri.dosya : "(stdin)");
+  yer += ":" + std::to_string(g_hata_yeri.satir);
+  LLVMMetadataRef dizgi = LLVMMDStringInContext2(c, yer.c_str(), yer.size());
+  LLVMSetMetadata(cagri, LLVMGetMDKindIDInContext(c, "tulpar.yer", 10),
+                  LLVMMetadataAsValue(c, LLVMMDNodeInContext2(c, &dizgi, 1)));
+  return cagri;
+}
+
+// O3'ten sonra: etiketli cagrinin ONCESINE yeri, SONRASINA null yaz. Sonrasi
+// sart — yoksa etiketsiz bir firlatma eski satiri basardi.
+static void hata_yeri_isaretle(LLVMBackend *backend) {
+  LLVMContextRef c = backend->context;
+  const unsigned tur = LLVMGetMDKindIDInContext(c, "tulpar.yer", 10);
+  LLVMValueRef yuva = LLVMGetNamedGlobal(backend->module, "aot_hata_yeri");
+  std::map<std::string, LLVMValueRef> dizgiler;
+  LLVMBuilderRef b = LLVMCreateBuilderInContext(c);
+  for (LLVMValueRef f = LLVMGetFirstFunction(backend->module); f; f = LLVMGetNextFunction(f))
+    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(f); bb; bb = LLVMGetNextBasicBlock(bb))
+      for (LLVMValueRef i = LLVMGetFirstInstruction(bb); i; i = LLVMGetNextInstruction(i)) {
+        LLVMValueRef md = LLVMIsACallInst(i) ? LLVMGetMetadata(i, tur) : nullptr;
+        if (!md) continue;
+        LLVMValueRef is = nullptr;
+        LLVMGetMDNodeOperands(md, &is);
+        unsigned n = 0;
+        const char *m = is ? LLVMGetMDString(is, &n) : nullptr;
+        if (!m) continue;
+        if (!yuva) {
+          yuva = LLVMAddGlobal(backend->module, backend->ptr_type, "aot_hata_yeri");
+          LLVMSetLinkage(yuva, LLVMExternalLinkage);
+        }
+        LLVMSetCurrentDebugLocation2(b, nullptr);
+        LLVMPositionBuilderBefore(b, i);
+        LLVMValueRef &d = dizgiler[std::string(m, n)];
+        if (!d) d = LLVMBuildGlobalStringPtr(b, std::string(m, n).c_str(), "hata.yeri");
+        LLVMBuildStore(b, d, yuva);
+        LLVMSetMetadata(i, tur, nullptr);
+        LLVMValueRef sonraki = LLVMGetNextInstruction(i);
+        if (sonraki && !LLVMIsAUnreachableInst(sonraki)) {
+          LLVMPositionBuilderBefore(b, sonraki);
+          i = LLVMBuildStore(b, LLVMConstNull(backend->ptr_type), yuva);
+        }
+      }
+  LLVMDisposeBuilder(b);
+}
+
 // Yakalanan bildirimlerin ortam yuvalari: sahip -> bildirim dugumu -> yuva.
 // Sahip: fonksiyon, lambda, program koku ya da dongu (RFC C1). Yuva 0 her
 // ortamda kapsayan ortamin isaretcisi.
@@ -9229,6 +9318,7 @@ static LLVMValueRef codegen_struct_field_raw(LLVMBackend *backend, ASTNode_C *no
 }
 
 TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
+  HataYeriKapsam yer_kapsami(node);
   TypedValue result = {nullptr, INFERRED_UNKNOWN, nullptr};
 
   if (!node)
@@ -12667,6 +12757,7 @@ static LLVMValueRef emit_const_num_array(LLVMBackend *backend, ASTNode_C *node) 
 }
 
 LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
+  HataYeriKapsam yer_kapsami(node);
   if (!node)
     return nullptr;
 
@@ -17559,6 +17650,7 @@ static void codegen_while_body(LLVMBackend *backend, ASTNode_C *node,
 
 
 LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
+  HataYeriKapsam yer_kapsami(node);
   if (!node)
     return nullptr;
   // PR 3c: each statement seeds its own debug location so the
@@ -19687,6 +19779,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
           ~ModulTaniBaglami() {
             b->source_text = text;
             b->source_filename = file;
+            g_hata_yeri.dosya = file;
             tulpar::diag_set_anchor_line(cipa);
             ist->kodgen_derinlik--;
           }
@@ -19696,6 +19789,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
         kist->kodgen_derinlik++;
         backend->source_text = imod->source.c_str();
         backend->source_filename = imod->diag_file.c_str();
+        g_hata_yeri.dosya = backend->source_filename;
 
         // MODUL KENDI CERCEVESI (Tuzaklar 7al, 2026-12-26). Yakalama analizi
         // yalniz ana programin AST'si icin kosuyordu: modulun hicbir
@@ -22522,6 +22616,7 @@ static LLVMValueRef struct_abi_call_wrapper(LLVMBackend *backend,
 }
 
 void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
+  g_hata_yeri = {backend->source_filename, 0};
   if (node->type != AST_PROGRAM)
     return;
   backend->main_program = node;
@@ -23527,7 +23622,13 @@ static void instrument_profile(LLVMBackend *backend) {
             names.size());
 }
 
+static void optimize_modul(LLVMBackend *backend);
 void llvm_backend_optimize(LLVMBackend *backend) {
+  optimize_modul(backend);
+  hata_yeri_isaretle(backend);
+}
+
+static void optimize_modul(LLVMBackend *backend) {
   if (const char *pr = getenv("TULPAR_PROFILE"); pr && *pr && *pr != '0')
     instrument_profile(backend);
   // Create pass builder options

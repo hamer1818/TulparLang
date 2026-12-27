@@ -243,8 +243,8 @@ LLVMValueRef llvm_call_vmvalue_func(LLVMBackend *backend, LLVMValueRef func,
       all[i + 1] = args[i];
     }
   }
-  LLVMValueRef call = LLVMBuildCall2(
-      backend->builder, LLVMGlobalGetValueType(func), func, all, total, "");
+  LLVMValueRef call = hata_yeri_etiketle(LLVMBuildCall2(
+      backend->builder, LLVMGlobalGetValueType(func), func, all, total, ""));
   // Tag the byval arg slots so LLVM emits the Win64 hidden-pointer copy.
   unsigned byval_kind =
       LLVMGetEnumAttributeKindForName("byval", 5);
@@ -280,9 +280,9 @@ LLVMValueRef llvm_call_vmvalue_func(LLVMBackend *backend, LLVMValueRef func,
       coerced[i] = args[i];
     }
   }
-  LLVMValueRef ret_pair = LLVMBuildCall2(
+  LLVMValueRef ret_pair = hata_yeri_etiketle(LLVMBuildCall2(
       backend->builder, LLVMGlobalGetValueType(func), func, coerced,
-      arg_count, name);
+      arg_count, name));
   free(coerced);
   return llvm_convert_ret_pair_to_vmvalue(backend, ret_pair);
 }

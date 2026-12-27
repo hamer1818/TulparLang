@@ -13,6 +13,13 @@ tag still works;
 
 ## [Unreleased]
 
+### Eklendi — çalışma zamanı hatasında satır numarası
+
+- Yakalanmayan hata artık yerini basıyor: `Uncaught Exception: ... Division by zero` + `  --> app.tpr:12`. Dizi/json
+  sınırı, sıfıra bölme, struct dizisi ve `throw` için; içe aktarılan modülde modülün kendi dosyası.
+- Hız etkisi yok: 13 programın hiçbirinde gerileme ölçülmedi (en büyük fark %1,8, eşik %8).
+- İş parçacığı açmış programda satır basılmaz (yarış yanlış satır verebilirdi).
+
 ### Eklendi — `tulpar check --json`
 
 - Programı çalıştırmadan bütün tanılar (ayrıştırma, tip, kod üretimi) tek JSON nesnesinde: önem, dosya, satır, sütun,

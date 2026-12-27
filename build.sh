@@ -981,6 +981,9 @@ if [ "$ACTION" = "suites" ]; then
 
     # `tulpar check --json` (2026-12-27): yapay zeka araclarinin okudugu cikti.
     kapi_kuyruk "check --json kapisi basarisiz!" python3 tests/check_json.py
+
+    # Yakalanmayan hata `--> dosya:satir` basar; yanlis satir basmaz.
+    kapi_kuyruk "Calisma zamani hata satiri basarisiz!" python3 tests/hata_satiri.py
     fi
 
     # `tulpar update` YERLESTIRME yolu. Gercek bir guncelleme AG ister, bu

@@ -206,7 +206,8 @@ print(unwrap(quarter(8)), unwrap_err(quarter(6)));
 // 2 odd
 ```
 
-Division by zero and bad indexes throw. Uncaught exceptions exit with code 1.
+Division by zero and bad indexes throw. Uncaught exceptions print the message and
+`--> file.tpr:line` to stderr, then exit with code 1.
 
 ## Memory
 

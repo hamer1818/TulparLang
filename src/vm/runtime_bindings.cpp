@@ -8594,7 +8594,18 @@ void aot_try_pop(void) {
 static void (*g_uncaught_hook)(VMValue) = nullptr;
 extern "C" void aot_set_uncaught_hook(void (*hook)(VMValue)) { g_uncaught_hook = hook; }
 
+// Hata yeri ("dosya:satir"): kodgen, firlatabilen cagrinin hemen oncesinde
+// yazar, donunce siler (llvm_backend.cpp hata_yeri_isaretle). Duz global: TLS
+// macOS/Windows'ta pahali. Is parcacigi acildiysa yarisabilir — yanlis satir
+// basmaktansa hic basilmaz.
+extern "C" {
+const char *aot_hata_yeri = nullptr;
+int aot_is_parcacigi_acildi = 0;
+}
+
 void aot_throw(VMValue exception) {
+  const char *yer = aot_is_parcacigi_acildi ? nullptr : aot_hata_yeri;
+  aot_hata_yeri = nullptr;
   if (eh_ctx()->depth <= eh_ctx()->floor) {
     fprintf(stderr, "Uncaught Exception: ");
     if (IS_STRING(exception)) {
@@ -8604,6 +8615,7 @@ void aot_throw(VMValue exception) {
     } else {
       fprintf(stderr, "<value type=%d>\n", exception.type);
     }
+    if (yer) fprintf(stderr, "  --> %s\n", yer);
     if (eh_ctx()->floor_name) {
       const char *n = eh_ctx()->floor_name;
       fprintf(stderr, "%s", tulpar::i18n::tr_en(
@@ -9233,6 +9245,7 @@ static void *aot_thread_entry(void *arg) {
 
 // thread_create(func_ptr, arg) -> thread_id
 VMValue aot_thread_create(void *func_ptr, VMValue arg) {
+  aot_is_parcacigi_acildi = 1;
   tulpar_thread_t thread;
 
   AOTThreadRec *rec = static_cast<AOTThreadRec *>(malloc(sizeof(AOTThreadRec)));
