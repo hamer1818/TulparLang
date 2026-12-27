@@ -31,3 +31,13 @@ Arena, checkpoint stack, region — hepsi `thread_local` (thread_create / pool w
 
 ## İlgili
 [[Memory Model]] · [[AOT Backend]] · [[Async Runtime]] · [[SQLite and DB]]
+
+## Yakalanmayan hatanın satırı (2026-12-27)
+Kodgen, hata fırlatabilen çalışma zamanı çağrılarına (`firlatabilir()` listesi, `llvm_backend.cpp`) `!tulpar.yer`
+metadata'sı takar. `hata_yeri_isaretle` **O3'ten sonra** sağ kalan çağrıların öncesine `aot_hata_yeri = "dosya:satir"`,
+sonrasına `null` yazar; optimizasyon hiçbir şey görmez, satır içi hızlı yollara iş düşmez. Ölçüm (13 `benchmarks/fair`
+programı, ms, önce → sonra): `intloop` 190,3 → 190,4, `callfn` 94,7 → 93,7, en büyük fark `fib` 14,9 → 15,1 (%1,8,
+gürültü içinde); kutulu dizi + sözlük döngüsü 425 → 421.
+**Kurallar:** (1) sonrasındaki `null` şart, yoksa etiketsiz bir hata bayat satır basar. (2) Kullanıcı koduna geri dönen
+fonksiyonu (`call`, kapanış, `await`) listeye ekleme. (3) Yuva düz global (TLS macOS/Windows'ta pahalı); iş parçacığı
+açılınca satır basılmaz. Yeni bir fırlatan `aot_*` eklersen listeye de ekle. Kapı: `tests/hata_satiri.py`.

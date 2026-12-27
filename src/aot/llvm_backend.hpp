@@ -768,6 +768,19 @@ int llvm_backend_emit_object_for_triple(LLVMBackend *backend,
 void llvm_backend_destroy(LLVMBackend *backend);
 void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node);
 void llvm_backend_optimize(LLVMBackend *backend);
+
+// Calisma zamani hatasinda satir (2026-12-27). Kodgen o an isledigi dugumun
+// yerini burada tutar; HATA FIRLATABILEN calisma zamani cagrilarina bu yer
+// metadata olarak takilir (`hata_yeri_etiketle`). O3'ten SONRA
+// `hata_yeri_isaretle` sag kalan etiketli cagrilarin cevresine
+// "aot_hata_yeri = \"dosya:satir\" ... = null" yazar — optimizasyon hicbir sey
+// gormez, sicak yollara ek is dusmez.
+struct HataYeri {
+  const char *dosya = nullptr;
+  int satir = 0;
+};
+extern HataYeri g_hata_yeri;
+LLVMValueRef hata_yeri_etiketle(LLVMValueRef cagri);
 int llvm_backend_emit_object(LLVMBackend *backend, const char *filename);
 // Link satirindaki nesne listesi. Tek nesnede `obj_filename`in KENDISI
 // (eski komut bayt bayt ayni); bolumlu uretimde butun bolumler, sirayla,
