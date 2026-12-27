@@ -395,16 +395,15 @@ Two further disclosures the numbers alone don't carry:
 
 Five integer/string kernels on one machine cannot support "fastest
 language". Floating point is now measured in the same harness
-([`benchmarks/fair/RESULTS.md`](benchmarks/fair/RESULTS.md)) and splits
-in two: scalar FP is C-class (`mandelbrot` 158.4 vs C 158.6 ms, ≈1.00×),
-float arrays are not (`nbody` 11.6× C, `matmul` 26.6× C) because
-`float[]` elements are still boxed. Not covered: SIMD, allocation
-pressure and hash-map/JSON workloads — which is where the arena model's
-costs would actually appear — pointer chasing, sorting, multi-threaded
-scaling, RSS, and sustained-load p99 latency. The defensible reading is:
-Tulpar is **in C's performance class on integer kernels and scalar FP**,
-an order of magnitude behind on float arrays, and decisively ahead of
-Node/Python/Java/C# on the integer side. Its flat loop and recursion
+([`benchmarks/fair/RESULTS.md`](benchmarks/fair/RESULTS.md)) and
+is C-class on both scalar FP (`mandelbrot` 1.01× C) and float arrays
+(`nbody` 1.00×, `matmul` 0.82×; ratios from the 2026-12-27 table). The
+same table covers hash maps (`hashmap` 1.30× C), sorting, struct arrays,
+indirect calls, parsing and peak RSS. Not covered: explicit SIMD, JSON
+workloads, pointer chasing, multi-threaded scaling and sustained-load
+p99 latency. The defensible reading is: Tulpar is **in C's performance
+class on integer and floating-point kernels**, and ahead of
+Node/Python/Java/C# on all thirteen. Its flat loop and recursion
 codegen is C-class, not above it; the one verified win over C is `fib`.
 
 #### How these numbers are kept honest

@@ -574,6 +574,75 @@ jobs:
           path: dist/libtulpar_runtime-linux-x64.a
 
   # ---------------------------------------------------------------------
+  # HIZ GERILEME DENETIMI (2026-12-27) — yalniz PR'da. PR'in derleyicisi ile
+  # birlesecegi main (HEAD^1) AYNI kosucuda derlenir ve benchmarks/fair'in 13
+  # programi donusumlu, birkac kod yerlesiminde olculur. Kayitli bir ms
+  # degeriyle karsilastirilmaz: kosucunun islemcisi kosumdan kosuma degisiyor.
+  # Karar kurali ve gerekcesi: benchmarks/fair/gerileme.py basligi.
+  #
+  # build-linux'tan AYRI: onun 4 cekirdegi testlerle dolu, sureler oynardi.
+  # Zorunlu check DEGIL (dal korumasi listesinde yok): kirmizisi gorunur ama
+  # birlestirmeyi durdurmaz.
+  hiz-gerileme:
+    timeout-minutes: 40
+    needs: detect-docs-only
+    if: needs.detect-docs-only.outputs.docs_only != 'true' && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        timeout-minutes: 5
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !wasm/emsdk
+          sparse-checkout-cone-mode: false
+
+      # Uretilen kodu etkileyemeyen PR'da olcecek bir sey yok.
+      - name: Derleyici ya da kiyas degisti mi
+        id: ilgili
+        timeout-minutes: 2
+        run: |
+          d=$(git diff --name-only HEAD^1 HEAD -- src runtime lib cmake CMakeLists.txt benchmarks/fair .github/workflows/build.yml)
+          if [ -n "$d" ]; then
+            echo "olc=true" >> "$GITHUB_OUTPUT"; echo "$d"
+          else
+            echo "olc=false" >> "$GITHUB_OUTPUT"
+            echo "Hiz denetimi atlandi: PR derleyiciye, runtime'a ve kiyaslara dokunmuyor." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: LLVM 18 + lld
+        if: steps.ilgili.outputs.olc == 'true'
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y llvm-18-dev lld clang ninja-build
+
+      # Iki derleyici ayni arac zinciri ve bayraklarla; yayinlanan ikili
+      # indirilmez (main'in surumu henuz cikmamis olabilir).
+      - name: Taban (main) ve PR derleyicisi
+        if: steps.ilgili.outputs.olc == 'true'
+        timeout-minutes: 15
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/taban" HEAD^1
+          for a in "$RUNNER_TEMP/taban" "$GITHUB_WORKSPACE"; do
+            cmake -S "$a" -B "$a/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(llvm-config-18 --cmakedir)"
+            cmake --build "$a/build" -j"$(nproc)"
+          done
+
+      # Once denetimin kendisi: bilinen bir gerileme KIRMIZI, ayni derleyici YESIL.
+      - name: Oz sinama (pozitif kontrol)
+        if: steps.ilgili.outputs.olc == 'true'
+        timeout-minutes: 5
+        run: python3 benchmarks/fair/gerileme.py --yeni build/tulpar --oz-sinama
+
+      - name: main ile PR'i karsilastir
+        if: steps.ilgili.outputs.olc == 'true'
+        timeout-minutes: 15
+        run: python3 benchmarks/fair/gerileme.py --taban "$RUNNER_TEMP/taban/build/tulpar" --yeni build/tulpar
+
+  # ---------------------------------------------------------------------
   # WINDOWS (MSYS2 UCRT64) — 2026-09-21'de geri geldi; 2026-11-22'de MINGW64'ten UCRT64'e tasindi: MSYS2 MINGW64 ortamini
   # kaldiriyor (msys2.org/news 2026-03-15, 2026-10-24: leaf paketlerin MINGW64 derlemeleri siliniyor; Tulpar Engine'in
   # mingw-w64-x86_64-glfw paketi 2026-11-22'de gitti). Yayinlanan tulpar.exe + libtulpar_runtime-windows-x64.a UCRT;

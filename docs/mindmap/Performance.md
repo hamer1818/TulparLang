@@ -2686,3 +2686,22 @@ başına bayt, kapatma anahtarları, IR). Eski/yeni derleyici rastgele A/B: 300 
 
 **Kapılar:** `tests/sabit_dizi.test.tpr` (anlam), `tests/sabit_dizi.sh` (IR'da var/yok, kapatma anahtarı, modül, yumuşak
 kip, sınır sabotajı). Eski/yeni/kapalı rastgele A/B: 470 program, tek fark `a[i]++` düzeltmesi.
+
+## Hız gerileme denetimi — `benchmarks/fair/gerileme.py` (2026-12-27)
+
+(Xeon sanal makine, 4 çekirdek, LLVM 18.) CI'da PR başına `hiz-gerileme` işi; kural betiğin başlığında.
+
+| Deneme | sonuç |
+|---|---|
+| Aynı derleyici iki kez, 13 program | alarm yok (iki farkın küçüğü en çok +%0,8) |
+| Taban `64cb3ec`, yeni = bir önceki commit (#534 yok) | yalnız `nbody`: 130,4 → 151,2 ms, iki turda da +%16 |
+| `callfn`, #530 öncesi ↔ sonrası | 93,5 ↔ 95,7 ms, alarm yok; yeni derleyicinin bir yerleşimi **156,2 ms** |
+
+Son satır 26 Aralık'taki 91 → 157 ms olayının kendisi: tek ikiliyle bakılsa +%70 gerileme denirdi.
+
+- **Neden iki koşul (ortanca ve en iyi):** `sieve` (20M eleman) ortancası aynı derleyiciyle (dolgu henüz etkisizken) +%7,0 oynadı,
+  en iyisi +%0,6. Tek başına ortanca %8 eşiğine dayanıyordu.
+- **Tuzak — dolgu hiçbir şeyi kaydırmıyordu:** ilk sürümde dolgu nesnesi link satırındaydı ama `--gc-sections` onu
+  uyarısız atıyordu; altı "yerleşimin" `main` adresi aynıydı ve denetim yine yeşildi. Bölüm bayrağı `"axR"` (retain) oldu
+  ve betik her programda adreslerin gerçekten farklı olduğunu denetliyor, değilse çıkış 2.
+- **Açık kalan:** %8'in altındaki yavaşlamalar birikebilir; onu `run.py` tablosunun elle yenilenmesi gösterir.

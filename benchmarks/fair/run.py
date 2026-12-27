@@ -25,7 +25,7 @@ Bu koşucu üçünü de kapatıyor:
   * ÇIKTI DOĞRULAMASI: bütün diller aynı şeyi basmazsa satır GEÇERSİZ.
     Bu, "aynı işi yapıyorlar mı" sorusunun tek dürüst cevabı.
 """
-import json, os, statistics, subprocess, sys, time
+import json, os, platform, re, statistics, subprocess, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -92,6 +92,13 @@ LABEL = {
 # demek: tiered JIT), yoksa mono'ya dusuluyor. Ikisi de yoksa satir
 # "DERLENEMEDI" olarak isaretlenip gecilyor — eksik bir arac butun koşumu
 # durdurmamali.
+def _dotnet_tfm():
+    """Kurulu SDK'nin hedef catisi (10.0.x -> net10.0). Sabit `net9.0`, baska
+    surum kurulu makinede C# satirini DERLENEMEDI yapiyordu."""
+    m = re.match(r"(\d+)\.(\d+)", sh(["dotnet", "--version"]).stdout.strip())
+    return "net%s.%s" % m.groups() if m else "net9.0"
+
+
 def _which(x):
     from shutil import which
     return which(x)
@@ -118,7 +125,7 @@ def _build_csharp(bench, errs):
             '<Project Sdk="Microsoft.NET.Sdk">\n'
             '  <PropertyGroup>\n'
             '    <OutputType>Exe</OutputType>\n'
-            '    <TargetFramework>net9.0</TargetFramework>\n'
+            f'    <TargetFramework>{_dotnet_tfm()}</TargetFramework>\n'
             '    <Optimize>true</Optimize>\n'
             '    <Nullable>disable</Nullable>\n'
             '    <AssemblyName>bench</AssemblyName>\n'
@@ -190,6 +197,82 @@ def build(bench):
 
 BUILD_INFO = {}
 BUILD_MS = {}
+
+
+def _ilk_satir(cmd):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = (p.stdout or p.stderr).strip().splitlines()
+    return out[0].strip() if p.returncode == 0 and out else None
+
+
+def olcum_ortami():
+    """Olcum makinesi, commit ve arac zinciri surumleri.
+
+    Tabloya YAZILIR: baska makinede uretilmis iki tablonun ms degerleri
+    yan yana konamaz ve makine satiri yokken bunu okuyan goremez.
+    """
+    islemci = platform.processor() or platform.machine()
+    try:
+        for l in Path("/proc/cpuinfo").read_text().splitlines():
+            if l.startswith("model name"):
+                islemci = l.split(":", 1)[1].strip()
+                break
+    except OSError:
+        pass
+    sanal = None
+    try:
+        if re.search(r"^flags.*\bhypervisor\b", Path("/proc/cpuinfo").read_text(), re.M):
+            sanal = "sanal makine"
+    except OSError:
+        pass
+    try:
+        bellek = round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30)
+    except (ValueError, OSError):
+        bellek = None
+    git = ["git", "-C", str(ROOT)]
+    return {
+        "tarih": time.strftime("%Y-%m-%d", time.gmtime()),
+        # Derleyiciyi etkileyen son commit (olcum betigi/belge commit'i degil).
+        "commit": _ilk_satir(git + ["log", "-1", "--format=%h", "--",
+                                    "src", "lib", "runtime", "cmake", "CMakeLists.txt"]),
+        "islemci": islemci, "cekirdek": os.cpu_count(), "bellek_gb": bellek,
+        "sanal": sanal,
+        "sistem": "%s %s" % (platform.system(), platform.release()),
+        "araclar": {k: v for k, v in {
+            "tulpar": _ilk_satir([str(TULPAR), "version"]),
+            "c": _ilk_satir(["gcc", "--version"]),
+            "cpp": _ilk_satir(["g++", "--version"]),
+            "rust": _ilk_satir(["rustc", "--version"]),
+            "go": _ilk_satir(["go", "version"]),
+            "csharp": _ilk_satir(["dotnet", "--version"]) if HAS_DOTNET else None,
+            "java": _ilk_satir(["java", "--version"]),
+            "node": _ilk_satir(["node", "--version"]),
+            "python": _ilk_satir(["python3", "--version"]),
+        }.items() if v},
+    }
+
+
+def ortam_satirlari(o):
+    if not o:
+        return []
+    mak = "%s, %s cekirdek" % (o["islemci"], o["cekirdek"])
+    if o.get("bellek_gb"):
+        mak += ", %d GB" % o["bellek_gb"]
+    if o.get("sanal"):
+        mak += " (%s)" % o["sanal"]
+    return ["## Olcum ortami", "",
+            "Sureler makineye baglidir: baska bir makinede uretilmis tablonun ms "
+            "degerleriyle **dogrudan karsilastirilmaz**; ayni tablodaki oranlar okunur.", "",
+            "- Tarih: %s · Tulpar commit'i: `%s`" % (o["tarih"], o["commit"]),
+            "- Makine: %s · %s" % (mak, o["sistem"]),
+            "- Araclar: " + " · ".join("%s: %s" % (LABEL[k].split(" (")[0], v)
+                                       for k, v in o["araclar"].items()),
+            "- Tulpar `callfn` kod yerlesimine duyarlidir: ayni kod, yalniz adresleri "
+            "kayinca 90-156 ms arasinda olculdu (2026-12-27, bu tur makinede). Tablodaki "
+            "deger tek yerlesimdir; bir degisikligi `gerileme.py` ile yargilayin.", ""]
 
 
 def _timed(bench, lang, fn):
@@ -422,7 +505,7 @@ def main():
             print(bench, {l: (x or {}).get("rss_kb") for l, x in r["rows"].items()})
         (HERE / "results.json").write_text(json.dumps(d, indent=2))
         BASE_SIZES.update(d.get("baseline_size_kb") or {})
-        write_markdown(d["results"], d["baseline"])
+        write_markdown(d["results"], d["baseline"], d.get("ortam"))
         write_csv(d["results"], d.get("repeats", REPEATS))
         print("-> results.json + RESULTS.md + results.csv (bellek)")
         return 0
@@ -466,10 +549,11 @@ def main():
     base = baseline()
     print("Bos program taban cizgisi (ms):",
           {k: (round(v, 1) if v else None) for k, v in base.items()})
+    ortam = olcum_ortami()
     (HERE / "results.json").write_text(json.dumps(
-        {"results": results, "baseline": base, "baseline_size_kb": BASE_SIZES,
+        {"ortam": ortam, "results": results, "baseline": base, "baseline_size_kb": BASE_SIZES,
          "repeats": REPEATS, "timeout_s": TIMEOUT_S}, indent=2))
-    write_markdown(results, base)
+    write_markdown(results, base, ortam)
     write_csv(results, REPEATS)
     print("\n-> results.json + RESULTS.md + results.csv")
     return 1 if invalid else 0
@@ -504,7 +588,7 @@ def write_csv(results, repeats):
                             b.get("ms") or "", row.get("timeout", "")])
 
 
-def write_markdown(results, base):
+def write_markdown(results, base, ortam=None):
     """results.json'dan okunabilir tablo uret.
 
     Elle yazilmiyor: depo kokundeki eski `benchmarks/RESULTS.md` elle
@@ -519,6 +603,7 @@ def write_markdown(results, base):
                  "**ciktilar dogrulanir** — diller ayni sonucu basmazsa satir "
                  "gecersiz sayilir.")
     lines.append("")
+    lines += ortam_satirlari(ortam)
     order = [l for l in LANGS]
     head = "| Dil | " + " | ".join(b for b in results) + " |"
     lines += [head, "|---|" + "---:|" * len(results)]
