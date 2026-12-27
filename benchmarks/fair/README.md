@@ -53,6 +53,28 @@ olduğu anlamına gelir. Yeniden ölçmeden JSON'dan üretmek için:
 `python3 run.py --csv`. Depodaki `results.csv`, `results.json`'daki
 2026-09-11 turundan (#313, 5 tekrar, aşağıdaki makine) üretildi.
 
+Tabloya ölçüm makinesi, commit ve araç sürümleri de yazılır. İki tablo farklı
+makinede ölçüldüyse ms değerleri yan yana konmaz; aynı tablodaki oranlara
+bakılır. (2026-10-07'ye kadarki tablolar Ryzen 7 9800X3D'de, 2026-12-27 tablosu
+4 çekirdekli bir Xeon sanal makinesinde ölçüldü.)
+
+## Hız gerileme denetimi — `gerileme.py`
+
+```bash
+python3 gerileme.py --taban <eski/tulpar> --yeni <yeni/tulpar>   # 13 program, ~2,5 dk
+python3 gerileme.py --yeni <tulpar> --oz-sinama                  # denetimin denetimi
+```
+
+İki derleyici aynı makinede dönüşümlü ölçülür; kayıtlı bir sayıyla
+karşılaştırma yok. Her program her derleyiciyle altı ayrı kod yerleşiminde
+kurulur (linkte öne farklı boyda dolgu), yerleşim başına en iyi 5 koşum alınır.
+Yerleşimlerin **ortancası ve en iyisi** birlikte %8'den fazla yavaşsa program on
+başka yerleşimle baştan ölçülür; orada da yavaşsa gerilemedir. Çıkış 0 temiz,
+1 gerileme, 2 ölçülemedi.
+
+CI'da PR başına `hiz-gerileme` işi koşar (PR ↔ birleşeceği main). Zorunlu check
+değildir. Göremediği: %8'in altındaki yavaşlama ve bu 13 programın dışı.
+
 ## Sonuçlar
 
 **Canlı sıralama ve gelişim eğrisi burada:**
