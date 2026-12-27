@@ -31,6 +31,14 @@ tag still works;
 - Etkilenen bir makinede daha önce derlenmiş programları yeniden derleyin.
 - Kapı: `tests/ondalik_ayraci.sh`; Windows CI'ı onu `tr-TR` bölge ayarıyla da koşar.
 
+### Eklendi — `tulpar analyze`: tipi yazılmamış struct dizisi önerisi
+
+- `var ps = []` (ya da `json` / `array`) yalnız bir struct tutuyorsa `tulpar analyze` artık `P[] ps` yazmayı öneriyor:
+  tipsiz dizide her eleman ayrı bir nesne ve alan erişimi onlarca kat yavaş. Dizi fonksiyonlardan geçiyorsa birlikte
+  tiplenmesi gereken parametre, dönüş tipi ve değişkenler de satır numarasıyla yazılıyor.
+- Tipi yazmak programın davranışını değiştirecekse öneri çıkmaz. Derleyici diziyi kendisi çevirmez; çıkış kodu aynı.
+- Kapı: `tests/struct_dizi_oneri.sh`.
+
 ### Hızlandı — üst düzeyde sabit boyla kurulan `float[]` (N-cisim)
 
 - `float[] x = array_fill(5, 0.0);` ya da `float[] k = [0.5, 1.0];` programda yalnız `x[i]` okuma, kesin ondalık değer
