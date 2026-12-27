@@ -928,6 +928,12 @@ if [ "$ACTION" = "suites" ]; then
         kapi_kuyruk "analyze kapisi basarisiz!" bash tests/analyze_smoke.sh ./tulpar
     fi
 
+    # TIPSIZ STRUCT DIZISI ONERISI (2026-12-27): `var ps = []` -> `P[] ps`.
+    # Oneri uygulaninca cikti ayni mi; anlam degisecekse susuyor mu.
+    if [ -x tests/struct_dizi_oneri.sh ]; then
+        kapi_kuyruk "struct dizisi onerisi kapisi basarisiz!" bash tests/struct_dizi_oneri.sh ./tulpar
+    fi
+
     # arr_debox YARISI (FINDINGS T4): N thread ayni kutusuz int[]'i ayni anda
     # ilk kez kutulayan okuma yoluna sokuluyor; dizi TEK KEZ cevrilmeli. Kilit
     # "gereksiz" diye sokulurse baska hicbir sey kirmizi olmaz. Kapi kendi

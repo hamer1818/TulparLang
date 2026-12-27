@@ -2523,7 +2523,8 @@ yan yana 12 küçük kalıp, yalnız açık olanlara bakıldı.
 
 **Açık kalan:** `var ps = []` / `json ps = []` içindeki struct'lar nesnedir ve
 aynı iş `P[]`'e göre ~30 kat yavaştır (384 ↔ 12,6 ms). Eleman orada referans,
-`P[]`'te değer; otomatik çevirmek anlam değiştirir. Çözüm tipi yazmak.
+`P[]`'te değer; otomatik çevirmek anlam değiştirir. Çözüm tipi yazmak;
+`tulpar analyze` bunu öneriyor (2026-12-27, [Tooling](Tooling.md) "Struct dizisi önerisi").
 
 **Kapılar:** `tests/struct_dizi_hiz_yolu.test.tpr` (anlam),
 `tests/struct_dizi_kutusuz.sh` (IR'da kutulama yok + pozitif kontrol).
