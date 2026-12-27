@@ -72,8 +72,10 @@ Yerleşimlerin **ortancası ve en iyisi** birlikte %8'den fazla yavaşsa program
 başka yerleşimle baştan ölçülür; orada da yavaşsa gerilemedir. Çıkış 0 temiz,
 1 gerileme, 2 ölçülemedi.
 
-CI'da PR başına `hiz-gerileme` işi koşar (PR ↔ birleşeceği main). Zorunlu check
-değildir. Göremediği: %8'in altındaki yavaşlama ve bu 13 programın dışı.
+CI'da PR başına `hiz-gerileme` işi koşar (PR ↔ birleşeceği main). Kazancı
+açıkça büyük bir PR bir programı yavaşlatıyorsa gerileme, PR açıklamasına
+`Hız-kabul: <program>: <gerekçe>` satırı yazılıp iş yeniden koşturularak kabul
+edilir; yalnız adı yazılan program geçer. Göremediği: %8'in altındaki yavaşlama ve bu 13 programın dışı.
 
 ## Sonuçlar
 
