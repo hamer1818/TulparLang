@@ -26,6 +26,7 @@
 #include "../common/localization.hpp"
 #include "../lexer/lexer.hpp"
 #include "../parser/parser.hpp"
+#include "../typeinfer/struct_dizi_oneri.hpp"
 #include "../typeinfer/typeinfer.hpp"
 #include "../common/import_resolve.hpp"
 
@@ -105,6 +106,37 @@ int count_hints(const std::string &text) {
   return n;
 }
 
+void print_struct_dizi(const char *path, const StructDiziOneri &o) {
+  const char *n = o.name.c_str(), *st = o.struct_name.c_str();
+  std::printf("  %s:%d: ", path, o.line);
+  std::printf(i18n::tr_en(
+                  "performans ipucu: `%s` yalniz `%s` tutuyor ama `%s` bildirilmis; her eleman "
+                  "ayri bir nesne (alan erisimi `%s[]`e gore onlarca kat yavas). Yazin: `%s[] %s`\n",
+                  "performance hint: `%s` only holds `%s` values but is declared `%s`; every "
+                  "element is a separate object (field access is tens of times slower than "
+                  "`%s[]`). Write: `%s[] %s`\n"),
+              n, st, o.written.c_str(), st, st, n);
+  for (const auto &y : o.birlikte) {
+    std::printf("    %s ", i18n::tr_en("birlikte:", "together with:"));
+    switch (y.tur) {
+    case StructDiziOneri::Yer::Degisken:
+      std::printf(i18n::tr_en("satir %d degisken `%s[] %s`\n", "line %d variable `%s[] %s`\n"),
+                  y.line, st, y.name.c_str());
+      break;
+    case StructDiziOneri::Yer::Parametre:
+      std::printf(i18n::tr_en("satir %d `%s` parametresi `%s[] %s`\n",
+                              "line %d parameter of `%s`: `%s[] %s`\n"),
+                  y.line, y.fn.c_str(), st, y.name.c_str());
+      break;
+    case StructDiziOneri::Yer::Donus:
+      std::printf(i18n::tr_en("satir %d `%s` donus tipi `: %s[]`\n",
+                              "line %d return type of `%s`: `: %s[]`\n"),
+                  y.line, y.fn.c_str(), st);
+      break;
+    }
+  }
+}
+
 }  // namespace
 
 int analyze_cmd_main(int argc, char **argv) {
@@ -163,6 +195,7 @@ int analyze_cmd_main(int argc, char **argv) {
   typeinfer_program(ctx, ast.get());
   const int type_issues = typeinfer_has_errors(ctx) ? ctx->error_count : 0;
   std::vector<TypeinferAllocRow> rows = typeinfer_alloc_report(ctx, ast.get());
+  const std::vector<StructDiziOneri> struct_dizi = struct_dizi_onerileri(ctx, ast.get());
   typeinfer_destroy(ctx);
 
   std::printf("tulpar analyze: %s\n\n", path);
@@ -210,12 +243,19 @@ int analyze_cmd_main(int argc, char **argv) {
     while (std::getline(hs, ln)) std::printf("  %s\n", ln.c_str());
   }
 
-  std::printf("\n%s: %d %s — %d %s, %d %s; %d %s; %d %s%s\n",
+  // 3) Struct dizisi: `var ps = []` -> `P[] ps`.
+  std::printf("\n%s\n", i18n::tr_en("struct dizisi (tipi yazilmamis `P[]`):",
+                                    "struct arrays (missing `P[]` type):"));
+  for (const auto &o : struct_dizi) print_struct_dizi(path, o);
+  if (struct_dizi.empty()) std::printf("  %s\n", i18n::tr_en("ipucu yok", "no hints"));
+
+  std::printf("\n%s: %d %s — %d %s, %d %s; %d %s; %d %s; %d %s%s\n",
               i18n::tr_en("ozet", "summary"), (int)rows.size(),
               i18n::tr_en("fonksiyon", "functions"), clean,
               i18n::tr_en("ayirmasiz", "no-alloc"), dirty,
               i18n::tr_en("ayiriyor", "allocate"), hint_n,
-              i18n::tr_en("hizli yol ipucu", "fast-path hints"), type_issues,
+              i18n::tr_en("hizli yol ipucu", "fast-path hints"), (int)struct_dizi.size(),
+              i18n::tr_en("struct dizisi ipucu", "struct-array hints"), type_issues,
               i18n::tr_en("tip sorunu", "type issues"),
               codegen_ok ? "" : i18n::tr_en(" (kodegen hatasi — yukariya bakin)",
                                             " (codegen error — see above)"));
