@@ -128,6 +128,11 @@ eleman başına tek yazma ve yalnız bir kez. Yalnız codegen'in sıcak yolu
 `idata`ya doğrudan bakar. `arr_debox` **kapasiteyi korur**: büyüme kodu
 `old_capacity`'yi önceden okumuş olabilir.
 
+**Sabit depo (2026-12-26):** kanıtlanan üst düzey `float[]`lerde `idata` malloc değil LLVM global'i (`@tpr_sd_<ad>`),
+başlık da öyle; ikisi de asla serbest bırakılmaz, büyümez, kutulanmaz (kanıt bunu garanti eder — bkz. Performance.md
+"Sabit boylu global `float[]`"). Böyle bir diziyi `arr_debox`/`realloc`'a götürebilecek yeni bir kullanım biçimi eklenirse
+`num_static_float_arrays`'in izin listesine **eklenmemeli**.
+
 Üreticiler: `array_fill(n, <sayı>)`, `split` (dizgi; `TULPAR_NO_STRARR=1` kapatır) ve
 2026-12-26'dan beri sayı dizisi kuran **her yol**: boş diziye ilk `push` (`arr_ekle` depoyu ilk
 değerden seçer), `[5, 3]` (`aot_dizi_sabit` / `aot_dizi_kur`), `range`, `fromJson`. Eskiden bunlar
