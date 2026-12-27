@@ -358,6 +358,8 @@ set(CLI_SOURCES
     src/cli/typecheck_cmd.hpp
     src/cli/analyze_cmd.cpp
     src/cli/analyze_cmd.hpp
+    src/cli/check_cmd.cpp
+    src/cli/check_cmd.hpp
     src/cli/doc_cmd.cpp
     src/cli/doc_cmd.hpp
     src/cli/bindgen_cmd.cpp

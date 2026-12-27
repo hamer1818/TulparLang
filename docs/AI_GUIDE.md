@@ -10,11 +10,14 @@ example here is compiled and run by the test suite, so the outputs are real.
 ```bash
 tulpar app.tpr                # compile and run (native, ahead-of-time; no interpreter, no REPL)
 tulpar --strict app.tpr       # same, but [typecheck] warnings are errors: ALWAYS use this
-tulpar typecheck app.tpr      # check only
+tulpar check --json app.tpr   # every error and warning as JSON, without running (exit 1 on errors)
 tulpar build app.tpr app      # standalone binary
 tulpar fmt app.tpr            # format
 tulpar analyze app.tpr        # allocation report and speed hints
 ```
+
+Loop: write the file, run `tulpar check --json --strict app.tpr`, fix each entry of `diagnostics`
+(`severity`, `file`, `line`, `column`, `message`, `hint`, `source`), repeat until `"ok": true`, then run it.
 
 Without `--strict` a type mismatch is only a warning and the program still runs with a wrong
 value. Set `strict = true` in `tulpar.toml` to make it permanent.

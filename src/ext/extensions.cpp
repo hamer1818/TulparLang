@@ -630,6 +630,7 @@ int take_cli_args(int argc, char **argv) {
       }
       if (strcmp(a, "build") == 0 || strcmp(a, "--build") == 0 ||
           strcmp(a, "--aot") == 0 || strcmp(a, "typecheck") == 0 ||
+          strcmp(a, "check") == 0 ||
           strcmp(a, "analyze") == 0 || strcmp(a, "doc") == 0)
         build_mode = true;
       const size_t n = strlen(a);

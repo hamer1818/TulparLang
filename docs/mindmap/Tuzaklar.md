@@ -2851,3 +2851,12 @@ global'in **üstüne** yazılıyordu; `p.x` → 4, ikinci alan → işaretçi. F
 görünüyordu. 2026-12-26'daki `P z = await mk()` düzeltmesiyle aynı sınıf. Ders: geri düşüş dalı yazarken deponun tipini
 sor; statik tipi bilinen bir yanlışta geri düşme, hata ver (`report_unknown_field`). Kapılar:
 `tests/struct_dizisi_hatalari.sh`, `tests/typeinfer/fail/43_*`.
+
+## 7as. LLVM modülünde ada göre arama kullanıcı ad alanı değildir (2026-12-27)
+
+`printf("a")` SIGSEGV veriyordu: çağrı çözümü `t_<ad>` bulunamayınca `LLVMGetNamedFunction(<ad>)`e düşüyor, orada
+çalışma zamanının kendi C bildirimi vardı ve VMValue C imzasına zorlandı. `aot_*` adlarının hepsi aynı kapıdan
+geçiyordu. Artık gövdesi ve kaydı olmayan ad "fonksiyon bulunamadı". **Kural:** modül sembolü bulmak yetmez, kimin
+bildirdiğini de sor. Kapı: `tests/check_json.py` (`ic_c_adi`).
+**Aynı turda:** bulunamayan `import` mesaj basıp çıkış 0 dönüyordu (`had_error` kurulmamış). Tanı basan her yer
+`report_codegen_error` / `report_plain_error` kullanmalı; ham `fprintf(stderr)` ne sayılır ne de JSON'a girer.

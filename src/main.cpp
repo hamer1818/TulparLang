@@ -29,6 +29,7 @@
 #include "cli/doc_cmd.hpp"
 #include "cli/bindgen_cmd.hpp"
 #include "cli/typecheck_cmd.hpp"
+#include "cli/check_cmd.hpp"
 #include "cli/analyze_cmd.hpp"
 #include "cli/update_cmd.hpp"
 #include "tulpar_ai_guide.h"  // uretilir: docs/AI_GUIDE.md
@@ -124,6 +125,9 @@ static void print_help() {
   std::printf("  tulpar fmt <source.tpr>          %s\n",
               tulpar::i18n::tr_en("- Kaynak kodu formatla",
                                   "- Format source code"));
+  std::printf("  tulpar check [--json] <src.tpr>  %s\n",
+              tulpar::i18n::tr_en("- Calistirmadan butun hatalar (--json: makine okur)",
+                                  "- All diagnostics without running (--json for tools)"));
   std::printf("  tulpar typecheck <source.tpr>    %s\n",
               tulpar::i18n::tr_en("- Statik tip kontrolu (deneysel)",
                                   "- Static type check (experimental)"));
@@ -285,6 +289,21 @@ int main(int argc, char **argv) {
   if (argc >= 2 && std::strcmp(argv[1], "typecheck") == 0) {
     if (!ensure_extensions_loaded()) return 2;
     return tulpar::typecheck_cmd_main(argc, argv);
+  }
+
+  // `tulpar check [--json] <file>`: calistirmadan butun tanilar (ayristirma +
+  // tip + kodgen). JSON cikti yapay zeka araclari ve CI icin.
+  if (argc >= 2 && std::strcmp(argv[1], "check") == 0) {
+    if (!ensure_extensions_loaded()) return 2;
+    bool strict = false;
+    tulpar::Manifest m;
+    std::string err;
+    struct stat st;
+    if (stat("tulpar.toml", &st) == 0 && tulpar::manifest_load("tulpar.toml", m, err))
+      strict = m.strict_typecheck;
+    const char *env = getenv("TULPAR_STRICT");
+    if (env && *env) strict = strcmp(env, "0") != 0;
+    return tulpar::check_cmd_main(argc, argv, strict);
   }
 
   // `tulpar analyze <file>` (K157): ayirma raporu (@no_alloc kurali, her

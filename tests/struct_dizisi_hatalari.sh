@@ -6,6 +6,7 @@
 #
 #   tests/struct_dizisi_hatalari.sh [tulpar_yolu]
 set -uo pipefail
+export LC_ALL=C   # tani metinleri Ingilizce kolundan okunur
 TUL="${1:-./tulpar}"
 [ -x "$TUL" ] || { echo "HATA: '$TUL' calistirilabilir degil" >&2; exit 1; }
 TUL="$(cd "$(dirname "$TUL")" && pwd)/$(basename "$TUL")"
@@ -34,7 +35,7 @@ reddedilmeli str_alanli_eleman "yalnizca int/bool/float alanli" \
 'struct Oyuncu { str ad; int can; }
 Oyuncu[] o = [];'
 
-reddedilmeli bilinmeyen_alan "alani yok" \
+reddedilmeli bilinmeyen_alan "has no field" \
 'struct V { float x; float y; }
 V[] vs = [];
 V a; a.x = 1.0; push(vs, a);
@@ -64,13 +65,13 @@ W w = pop(vs);'
 # K004: alanda saklanan kapanisa nokta ile cagri (`o.h()`) YALNIZ kapanis
 # tutabilecek alicida. Kutusuz struct / struct dizisi elemani kapanis
 # tutamaz: metot adindaki yazim hatasi DERLEME hatasi kalmali.
-reddedilmeli metot_yazim_struct "adında bir fonksiyon bulunamadı" \
+reddedilmeli metot_yazim_struct "no function named" \
 'struct V { float x; float y; }
 func boy(V v): float { return v.x; }
 V v; v.x = 1.0;
 print(v.byo());'
 
-reddedilmeli metot_yazim_struct_dizisi "adında bir fonksiyon bulunamadı" \
+reddedilmeli metot_yazim_struct_dizisi "no function named" \
 'struct V { float x; float y; }
 func boy(V v): float { return v.x; }
 V[] vs = [];

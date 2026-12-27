@@ -27,6 +27,7 @@
 // bir korpus olcumu ister.
 
 #include "thread_lint.hpp"
+#include "../common/diagnostics.hpp"
 #include "../common/localization.hpp"
 
 #include <cstdio>
@@ -351,7 +352,18 @@ int thread_lint_run(const ASTNode *program, const std::string &source_path,
                   "senkronizasyonsuz OKUNUYOR (satir %d, %s)\n",
                   "Type Error: '%s' is WRITTEN in thread worker '%s' but READ "
                   "without synchronisation at line %d (%s)\n");
-    if (warning_mode)
+    if (tulpar::diag_sink_active()) {
+      char b[768];
+      snprintf(b, sizeof b,
+               tulpar::i18n::tr_en(
+                   "'%s' thread iscisi '%s' icinde YAZILIYOR ama burada senkronizasyonsuz "
+                   "OKUNUYOR; `mutex_*` ile koru ya da sonucu `thread_join` ile al",
+                   "'%s' is WRITTEN in thread worker '%s' but READ here without "
+                   "synchronisation; guard it with `mutex_*` or take the result via "
+                   "`thread_join`"),
+               g.c_str(), writer.c_str());
+      tulpar::diag_sink_push(line, 1, 0, "typecheck", b, nullptr);
+    } else if (warning_mode)
       fprintf(stderr, fmt, source_path.empty() ? "<kaynak>" : source_path.c_str(),
               line, g.c_str(), writer.c_str());
     else
