@@ -2544,6 +2544,8 @@ static void register_builtin_signatures(TypeInferContext *ctx) {
       {"http_send_queued", TYPE_INT, {TYPE_INT, TYPE_STRING, TYPE_UNKNOWN}},
       {"http_send_pending", TYPE_INT, {TYPE_UNKNOWN}},
       {"http_poll", TYPE_ARRAY, {TYPE_ARRAY, TYPE_INT}},
+      {"http_accept_shared", TYPE_INT, {TYPE_INT}},
+      {"http_loop_register", TYPE_INT, {TYPE_INT}},
       {"http_access_log", TYPE_INT,
        {TYPE_STRING, TYPE_STRING, TYPE_INT, TYPE_FLOAT, TYPE_INT, TYPE_INT,
         TYPE_INT}},
