@@ -1,0 +1,26 @@
+struct Kalem { int adet; int fiyat; }
+int n = toInt(input());
+json yer = {};
+Kalem[] ks = [];
+for (int i = 0; i < n; i++) {
+    var p = split(input(), " ");
+    if (p[0] == "add") {
+        if (!contains(yer, p[1])) {
+            yer[p[1]] = len(ks);
+            Kalem k = { adet: 0, fiyat: 0 };
+            push(ks, k);
+        }
+        int j = yer[p[1]];
+        ks[j].adet += toInt(p[2]);
+        ks[j].fiyat = toInt(p[3]);
+    } else if (p[0] == "remove") {
+        int q = toInt(p[2]);
+        int j = json_get(yer, p[1], -1);
+        if (j < 0 || ks[j].adet < q) { print("error " + p[1]); }
+        else { ks[j].adet -= q; }
+    } else {
+        int t = 0;
+        for (int j = 0; j < len(ks); j++) { t += ks[j].adet * ks[j].fiyat; }
+        print(t);
+    }
+}

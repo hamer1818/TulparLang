@@ -1,0 +1,13 @@
+func denetle(str s): str {
+    str[] y = [];
+    for (int i = 0; i < len(s); i++) {
+        str c = s[i];
+        if (c == "(" || c == "[" || c == "{") { push(y, c); continue; }
+        str bek = c == ")" ? "(" : (c == "]" ? "[" : "{");
+        if (len(y) == 0 || y[len(y) - 1] != bek) { return toString(i); }
+        pop(y);
+    }
+    return len(y) > 0 ? "open" : "ok";
+}
+int n = toInt(input());
+for (int i = 0; i < n; i++) { print(denetle(input())); }

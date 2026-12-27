@@ -1,0 +1,11 @@
+int n = toInt(input());
+json say = {};
+for (int i = 0; i < n; i++) {
+    for (w in split(input(), " ")) {
+        if (w != "") { say[w] = json_get(say, w, 0) + 1; }
+    }
+}
+var ks = keys(say);
+sort(ks);
+sort(ks, (a, b) => say[b] - say[a]);
+for (k in ks) { print(k, say[k]); }

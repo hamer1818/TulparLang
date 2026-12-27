@@ -1,0 +1,14 @@
+int n = toInt(input());
+json top = {};
+str enTur = "";
+int en = -1;
+for (int i = 0; i < n; i++) {
+    var p = split(input(), " ");
+    str k = p[0];
+    int a = toInt(p[1]);
+    int alan = k == "circle" ? 3 * a * a : (k == "rect" ? a * toInt(p[2]) : a * a);
+    top[k] = json_get(top, k, 0) + alan;
+    if (alan > en) { en = alan; enTur = k; }
+}
+for (k in ["circle", "rect", "square"]) { if (contains(top, k)) { print(k, top[k]); } }
+print("largest", enTur, en);

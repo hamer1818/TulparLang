@@ -1,0 +1,27 @@
+import "test";
+// Bozuk metin fromJson'i sonsuz donguye / yigin tasmasina sokmamali (govde disaridan gelir).
+func t_bozuk() {
+    assert_eq_str(toString(fromJson("[}")), "[]");
+    assert_eq_str(toString(fromJson("[1}")), "[1]");
+    assert_eq_str(toString(fromJson("[nul")), "[]");
+    assert_eq_str(toString(fromJson("[1, x, 2]")), "[1]");
+    assert_eq_str(toString(fromJson("{\"a\": [1, }")), "{\"a\": [1]}");
+    assert_eq_str(toString(fromJson("[1, 2")), "[1, 2]");
+    assert_eq_str(toString(fromJson("[1, 2, null]")), "[1, 2, null]");
+}
+func t_derin() {
+    json a = fromJson(repeat("[", 200000));
+    assert_eq_int(len(a), 1);
+    json b = fromJson(repeat("{\"a\":", 200000));
+    assert_eq_int(len(b), 1);
+    json c = fromJson(repeat("[", 500) + "7" + repeat("]", 500));
+    int d = 0;
+    while (len(c) == 1 && isArray(c[0])) { c = c[0]; d++; }
+    assert_eq_int(d, 499);
+    assert_eq_str(toString(fromJson("[1]")), "[1]");
+}
+func t_ord() { assert_eq_int(ord("a"), 97); assert_eq_int(ord("ab", 1), 98); assert_eq_int(ord(""), -1); int x = ord("b") + 1; assert_eq_int(x, 99); }
+test("bozuk metin", t_bozuk);
+test("derin ic ice", t_derin);
+test("ord tek arguman", t_ord);
+test_summary();
