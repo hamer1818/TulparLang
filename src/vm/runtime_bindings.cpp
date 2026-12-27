@@ -38,6 +38,7 @@ typedef SSIZE_T ssize_t;
 #include <unordered_set>
 #include <unordered_map>
 #include <string>
+#include <thread>
 #include <vector>
 #ifdef _WIN32
 #include <conio.h>     // _getch — single-key (raw) input for read_key
@@ -11230,7 +11231,97 @@ VMValue aot_http_access_log_ptr(VMValue *methodv, VMValue *pathv,
   return VM_INT(0);
 }
 
+// ---- KABUL DAGILIMI (evented_workers(n), 2026-12-27) ------------------------
+// Donguler ayni dinleme soketini paylasir ve hepsi uyanir. Yeni kabul edilen
+// baglantinin istegi henuz gelmediyse kabul eden dongu hemen poll'a doner ve
+// ikinci, ucuncu baglantiyi da kazanabiliyordu; istekler o dongude seri
+// islenirken digerleri bos duruyordu (olculdu: 4 CPU yogun istek 3-4x).
+// Kural: elinde ILK ISTEGI GELMEMIS baglanti olan dongu, istek ISLEMEYEN ve
+// boylesi daha az olan baska bir dongu varsa kabulu ona birakir. Toplam
+// baglanti sayisina bakmak kisa baglantilarda gereksiz birakiyordu (olculdu:
+// Connection: close 89k -> 70k RPS). Dinleme soketi okunabilir kaldigi icin o dongu zaten
+// uyaniktir; istek isleyen dongu sayilmaz, yani kimse mesgul birini beklemez.
+// Aday gene de almazsa (zamanlanmadi, stdout'ta takildi) KABUL_BEKLE_MS sonra
+// baglanti alinir: sessiz ya da takili bir dongu kabulu durduramaz.
+#define KABUL_DONGU_MAX 256
+#define KABUL_BEKLE_MS 1.0
+struct KabulYuvasi {
+  std::atomic<int> dolu{0};
+  std::atomic<int> mesgul{0};
+  std::atomic<int> bekleyen{0};  // kabul edildi, ilk istegi gelmedi
+};
+static KabulYuvasi g_kabul[KABUL_DONGU_MAX];
+struct KabulKaydi {
+  int i = -1;
+  double birakma_basi = 0.0;
+  std::unordered_set<int64_t> bekleyen;
+  void yayinla() {
+    if (i >= 0) g_kabul[i].bekleyen.store((int)bekleyen.size(), std::memory_order_relaxed);
+  }
+  void unut(int64_t fd) {  // istegi geldi ya da kapandi
+    if (i >= 0 && bekleyen.erase(fd)) yayinla();
+  }
+  ~KabulKaydi() {
+    if (i >= 0) g_kabul[i].dolu.store(0);
+  }
+};
+static thread_local KabulKaydi g_kabul_ben;
+
+static void kabul_mesgul(int m) {
+  if (g_kabul_ben.i >= 0) g_kabul[g_kabul_ben.i].mesgul.store(m, std::memory_order_relaxed);
+}
+
+// http_accept_shared(server) -> fd | -1 (yok ya da baska donguye birakildi)
+VMValue aot_http_accept_shared_ptr(VMValue *serverv) {
+  if (!serverv || !IS_INT(*serverv)) return VM_INT(-1);
+  KabulKaydi &ben = g_kabul_ben;
+  if (ben.i < 0) return aot_socket_accept(*serverv);
+  kabul_mesgul(0);  // turun hazir istekleri bitti
+  const int sayi = (int)ben.bekleyen.size();
+  for (int k = 0; sayi > 0 && k < KABUL_DONGU_MAX; k++) {
+    if (k == ben.i || !g_kabul[k].dolu.load(std::memory_order_relaxed) ||
+        g_kabul[k].mesgul.load(std::memory_order_relaxed) ||
+        g_kabul[k].bekleyen.load(std::memory_order_relaxed) >= sayi)
+      continue;
+    const double simdi = tulpar_clock_ms();
+    if (ben.birakma_basi == 0.0) ben.birakma_basi = simdi;
+    if (simdi - ben.birakma_basi < KABUL_BEKLE_MS) {
+      std::this_thread::yield();
+      return VM_INT(-1);
+    }
+    break;
+  }
+  ben.birakma_basi = 0.0;
+  VMValue fd = aot_socket_accept(*serverv);
+  if (IS_INT(fd) && AS_INT(fd) >= 0) {
+    ben.bekleyen.insert(AS_INT(fd));
+    ben.yayinla();
+  }
+  return fd;
+}
+
+// Dongunun ilk isi: yuva al. Yuva kalmazsa dongu eskisi gibi kabul eder.
+// Linux'ta ayrica TCP_DEFER_ACCEPT: baglanti ilk bayti gelince kabul edilir,
+// yani yukaridaki birakma kurali nadiren gerekir (kural tek basina Connection:
+// close'da p99,9'u 8 -> 13 ms yapiyordu). macOS/Windows'ta is kuralda.
+VMValue aot_http_loop_register_ptr(VMValue *serverv) {
+  if (serverv && IS_INT(*serverv))
+    tulpar_socket_defer_accept((tulpar_socket)AS_INT(*serverv), 1);
+  if (g_kabul_ben.i >= 0) return VM_INT(g_kabul_ben.i);
+  for (int k = 0; k < KABUL_DONGU_MAX; k++) {
+    int bos = 0;
+    if (g_kabul[k].dolu.load() == 0 && g_kabul[k].dolu.compare_exchange_strong(bos, 1)) {
+      g_kabul[k].mesgul.store(0);
+      g_kabul[k].bekleyen.store(0);
+      g_kabul_ben.i = k;
+      break;
+    }
+  }
+  return VM_INT(g_kabul_ben.i);
+}
+
 VMValue aot_http_poll_ptr(VMValue *fdsv, VMValue *msv) {
+  kabul_mesgul(0);
   if (g_log_dirty) {  // ertelenen erisim logu: beklemeden once bosalt
     g_log_dirty = false;
     fflush(stdout);
@@ -11300,6 +11391,7 @@ static VMValue aot_http_poll(VMValue fdsVal, VMValue timeoutVal) {
 // baglantinin yarim istegi ona karismasin.
 static void http_pending_forget(int64_t fd) {
   if (g_http_pending) g_http_pending->erase(fd);
+  g_kabul_ben.unut(fd);
   http_out_forget(fd);
 }
 
@@ -11371,6 +11463,8 @@ VMValue aot_http_recv_ready_ptr(VMValue *fdv, VMValue *maxv) {
   if (progressed) st.last = tulpar_clock_ms();
 
   if (st.needed > 0 && (int)st.buf.size() >= st.needed) {
+    g_kabul_ben.unut(key);
+    kabul_mesgul(1);  // istek islenecek: bu dongu http_poll'a donene dek kabul adayi degil
     ObjString *res = aot_allocate_string(st.buf.data(), st.needed);
     if ((int)st.buf.size() > st.needed) {
       // Sonraki (pipelined) istegin baslangici: durum onunla yeniden kurulur.

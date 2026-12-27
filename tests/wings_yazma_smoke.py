@@ -17,8 +17,13 @@ OLCULEN
      tek istegin suresinin < 2.5 katinda biter (paralel).
      KONTROL K2: 1 isci ile ayni 4 istek > 3 kat surer (seri) — olcum paralellik
      goruyor mu. (4'ten az cekirdekte 4. adim GORUNUR atlanir.)
+     DAGILIM: once 4 baglanti acilir, 30 ms sonra 4 istek birden gonderilir
+     (20 tur). Hicbir turda bir isci 3+ istek almamali. 2026-12-27'ye dek
+     turlarin ~%40'inda aliyordu: istegi gelmemis baglantiyi kabul eden dongu
+     sonrakileri de kapiyordu. Bir isci mesgulken yeni baglantilar beklemez.
   5. Cok iscide 32 baglanti x 10 istek: hepsi 200.
 """
+import json
 import os
 import socket
 import subprocess
@@ -42,6 +47,15 @@ func is_yap() {
     for (int i = 0; i < 40000000; i++) { t = (t + i * 7) % 1000003; }
     return {"t": t};
 }
+int isci_sayaci = 0;
+@thread_local int isci_no = 0;
+func isci() {
+    if (isci_no == 0) { isci_no = atomic_add(isci_sayaci, 1) + 1; }
+    int t = 0;
+    for (int i = 0; i < 8000000; i++) { t = (t + i * 7) % 1000003; }
+    return {"w": isci_no, "t": t};
+}
+get("/isci", "isci");
 get("/ping", "ping");
 get("/buyuk", "buyuk");
 get("/is", "is_yap");
@@ -128,6 +142,52 @@ def read_response(s, timeout=20):
     return int(head[9:12]), rest[:n], rest[n:]
 
 
+def isci_iste(s, out, i):
+    s.sendall(b"GET /isci HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    d = b""
+    while True:
+        b = s.recv(65536)
+        if not b:
+            break
+        d += b
+    s.close()
+    out[i] = json.loads(d.split(b"\r\n\r\n", 1)[1])["w"]
+
+
+def dagilim_olc(port):
+    enler = []
+    for _ in range(20):
+        ss = [socket.create_connection(("127.0.0.1", port), timeout=20) for _ in range(4)]
+        time.sleep(0.03)
+        out = [None] * 4
+        ths = [threading.Thread(target=isci_iste, args=(ss[i], out, i)) for i in range(4)]
+        for t in ths: t.start()
+        for t in ths: t.join()
+        enler.append(max(out.count(w) for w in out))
+    check("dagilim: 20 turda hicbir isci 3+ istek almadi", max(enler) < 3 and None not in out,
+          "(turun en kalabalik iscisi: %s)" % enler)
+    # Linux'ta kabul ilk bayta ertelenir (TCP_DEFER_ACCEPT): uzun sure susan
+    # istemci yine de yanit almali.
+    s = socket.create_connection(("127.0.0.1", port), timeout=10)
+    time.sleep(4)
+    gec = [None]
+    isci_iste(s, gec, 0)
+    check("4 sn susup sonra gonderen istemci yanit aldi", gec[0] is not None)
+    # Mesgul isci dagilimda sayilmaz: uzun istek surerken yeni baglantilar beklemez.
+    uzun = threading.Thread(target=lambda: get(port, "/is", 60))
+    uzun.start()
+    time.sleep(0.02)
+    en_uzun = 0.0
+    for _ in range(12):
+        st, dt, _ = get(port, "/ping", 10)
+        en_uzun = max(en_uzun, dt if st == 200 else 99.0)
+    suruyor = uzun.is_alive()
+    uzun.join()
+    print("  bilgi: bir isci mesgulken 12 /ping, en uzunu %.1f ms%s" %
+          (en_uzun * 1000, "" if suruyor else " (uzun istek erken bitti)"))
+    check("bir isci mesgulken yeni baglanti beklemiyor", en_uzun < 0.8)
+
+
 def main():
     d = tempfile.mkdtemp(prefix="wings_yazma_")
     src = os.path.join(d, "srv.tpr")
@@ -205,8 +265,13 @@ def main():
         for w in (1, 4):
             p, port = start(binp, "evented", w)
             try:
-                tek, _ = paralel_sure(port, 1)
-                dort, sts = paralel_sure(port, 4)
+                # Duvar saati: makine yukluyken tek ornek sapiyor (K2 2,8x).
+                # Ikisi de 3 olcumun en kisasi, esikler ayni; dagilim hatasini
+                # dagilim_olc sureye bakmadan yakaliyor.
+                tek = min(paralel_sure(port, 1)[0] for _ in range(3))
+                olc = [paralel_sure(port, 4) for _ in range(3)]
+                dort = min(x[0] for x in olc)
+                sts = [k for x in olc for k in x[1]]
                 sonuc[w] = (tek, dort, sts)
                 if w == 4:
                     ok = 0
@@ -222,6 +287,7 @@ def main():
                     ths = [threading.Thread(target=burst) for _ in range(32)]
                     for t in ths: t.start()
                     for t in ths: t.join()
+                    dagilim_olc(port)
                     check("4 iscide 32 baglanti x 10 istek hepsi 200", ok == 320, "(%d/320)" % ok)
             finally:
                 p.kill(); p.wait(5)

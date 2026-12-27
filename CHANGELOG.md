@@ -13,6 +13,14 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — `evented_workers(n)`: eşzamanlı istekler aynı işçide birikiyordu
+
+- İsteği henüz gelmemiş bir bağlantıyı alan işçi sonraki bağlantıları da alabiliyor, istekleri sırayla işlerken diğer
+  işçiler boş kalıyordu (4 işçide 4 CPU yoğun istek yer yer 3–4 kat sürüyordu). Artık boşta olan işçilere dağılıyor;
+  ölçülen verim değişmedi.
+- Linux'ta çok işçili modda bağlantı, istemci ilk baytı gönderince kabul edilir (`TCP_DEFER_ACCEPT`).
+- `tests/wings_yazma_smoke.py` dağılımı doğrudan ölçüyor; CI'da yaklaşık 20'de 1 görülen kırmızının sebebi buydu.
+
 ### Hızlandı — Wings istek yolu ve Linux'ta `try`
 
 - Çok çekirdekli Wings (`evented_workers(4)` + `listen_evented`) Node cluster'ı geçti: 0,95× → 1,21–1,23× (erişim logu

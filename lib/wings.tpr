@@ -3115,6 +3115,9 @@ func listen_evented(int port) {
 func _wings_evented_loop(server) {
     json fds = [];
     push(fds, server);  // index 0 = listen socket
+    if (_wings_evented_workers > 1) {
+        http_loop_register(server);
+    }
 
     while (true) {
         // Per-tick arena scope: the poll result, the rebuilt fd set and the
@@ -3184,22 +3187,26 @@ func _wings_evented_loop(server) {
         }
 
         // Listen socket fired. One loop drains the accept queue. With several
-        // loops sharing the socket, each takes ONE connection, and only after
-        // serving its ready clients: draining would let the first loop to wake
-        // grab a whole burst (4 simultaneous connections) and serve it
-        // serially while the other loops sit idle — CI measured 4.0x for 4
-        // parallel CPU-heavy requests on 4 workers. poll() wakes every loop
-        // waiting on the listen socket, so the rest of the burst goes to the
-        // idle ones; a busy loop is not polling and does not compete.
+        // loops sharing the socket, each takes ONE connection per tick, after
+        // serving its ready clients. While it holds a connection whose first
+        // request has not arrived, it leaves the next one to an idle loop
+        // holding fewer of those (`http_accept_shared`). Without that rule the loop
+        // that won a connection whose request had not arrived yet was free to
+        // win the next ones too and then served them serially (4 CPU-heavy
+        // requests on 4 workers took 3-4x instead of 1x).
         if (listen_ready) {
-            while (true) {
-                int client = socket_accept(server);
-                if (client < 0) {
-                    break;
+            if (_wings_evented_workers > 1) {
+                int client = http_accept_shared(server);
+                if (client >= 0) {
+                    push(next_fds, client);
                 }
-                push(next_fds, client);
-                if (_wings_evented_workers > 1) {
-                    break;
+            } else {
+                while (true) {
+                    int client = socket_accept(server);
+                    if (client < 0) {
+                        break;
+                    }
+                    push(next_fds, client);
                 }
             }
         }
