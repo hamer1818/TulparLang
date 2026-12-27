@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""DIL TANIMI ORNEKLERI KAPISI (2026-11-26) — docs/SPEC.md calistirilabilir.
+"""BELGE ORNEKLERI KAPISI (2026-11-26) — docs/SPEC.md calistirilabilir;
+2026-12-27'den beri docs/AI_GUIDE.md de (`// output:` / `// error:` yazimiyla).
 
-SPEC.md'deki her ```tpr blogu derlenir:
+Bu belgelerdeki her ```tpr blogu derlenir:
   * `// cikti:` satirlari varsa: ardindaki `// <satir>`lar beklenen stdout
     (bayt bayt; bos satir `//`), program 0 ile cikmali.
   * `// hata: <alt dizgi>` varsa: derleme BASARISIZ olmali ve tani o alt
@@ -19,7 +20,7 @@ import sys
 import tempfile
 
 KOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SPEC = os.path.join(KOK, "docs", "SPEC.md")
+BELGELER = ("SPEC.md", "AI_GUIDE.md")
 TUL = os.path.join(KOK, "tulpar")
 
 
@@ -39,7 +40,7 @@ def ayrik(kod):
     i = 0
     while i < len(lines):
         l = lines[i]
-        if l.strip() == "// cikti:":
+        if l.strip() in ("// cikti:", "// output:"):
             cikti = []
             for k in lines[i + 1:]:
                 if k.startswith("// "):
@@ -51,7 +52,7 @@ def ayrik(kod):
                 else:
                     break
             break
-        mh = re.match(r"\s*// hata: (.*)$", l)
+        mh = re.match(r"\s*// (?:hata|error): (.*)$", l)
         if mh:
             hata = mh.group(1).strip()
             i += 1
@@ -93,30 +94,38 @@ def kos(prog, cikti, hata, d, ad):
 
 
 def main():
-    metin = open(SPEC, encoding="utf-8").read()
-    bl = bloklar(metin)
+    isler = []
+    for belge in BELGELER:
+        bl = bloklar(open(os.path.join(KOK, "docs", belge), encoding="utf-8").read())
+        if not bl:
+            print("FAIL: docs/%s'de ornek bulunamadi" % belge)
+            return 1
+        isler += [(belge, satir) + ayrik(kod) for satir, kod in bl]
     hatalar = []
-    ornek_cikti = None
     with tempfile.TemporaryDirectory(prefix="spec_") as d:
-        for n, (satir, kod) in enumerate(bl):
-            prog, cikti, hata = ayrik(kod)
-            if cikti is not None and ornek_cikti is None:
-                ornek_cikti = (prog, cikti)
+        for n, (belge, satir, prog, cikti, hata) in enumerate(isler):
             e = kos(prog, cikti, hata, d, "o%d" % n)
             if e:
-                hatalar.append("SPEC.md:%d: %s" % (satir, e))
-        # KONTROL: bozulmus beklenen cikti kirmizi olmali.
-        if ornek_cikti:
-            prog, cikti = ornek_cikti
-            if kos(prog, cikti + ["FAZLA SATIR"], None, d, "kontrol") is None:
+                hatalar.append("%s:%d: %s" % (belge, satir, e))
+        # KONTROL (belge basina): bozulmus beklenen cikti kirmizi olmali.
+        for belge in BELGELER:
+            ornek = next(((p, c) for b, _, p, c, _ in isler if b == belge and c is not None), None)
+            if ornek is None:
+                hatalar.append("KONTROL: %s'de ciktili ornek yok" % belge)
+            elif kos(ornek[0], ornek[1] + ["FAZLA SATIR"], None, d, "kontrol") is None:
                 hatalar.append("KONTROL: bozulmus beklenen cikti GECTI — karsilastirici olcmuyor")
+    # `tulpar guide` bu agactaki kilavuzu basmali (gomulu kopya bayat olmasin).
+    g = subprocess.run([TUL, "guide"], capture_output=True, text=True, encoding="utf-8")
+    kilavuz = open(os.path.join(KOK, "docs", "AI_GUIDE.md"), encoding="utf-8").read()
+    if g.returncode != 0 or g.stdout != kilavuz:
+        hatalar.append("`tulpar guide` ciktisi docs/AI_GUIDE.md ile ayni degil")
     for h in hatalar:
         print("FAIL:", h)
     if hatalar:
-        print("FAIL: spec_ornekleri — %d/%d ornek" % (len(hatalar), len(bl)))
+        print("FAIL: spec_ornekleri — %d hata, %d ornek" % (len(hatalar), len(isler)))
         return 1
-    print("PASS: spec_ornekleri — docs/SPEC.md'deki %d ornegin hepsi derleyiciyle ayni "
-          "(kontrol: bozuk beklenti kirmizi)" % len(bl))
+    print("PASS: spec_ornekleri — %s: %d ornegin hepsi derleyiciyle ayni "
+          "(kontrol: bozuk beklenti kirmizi)" % (", ".join(BELGELER), len(isler)))
     return 0
 
 

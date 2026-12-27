@@ -13,6 +13,12 @@ tag still works;
 
 ## [Unreleased]
 
+### Eklendi — yapay zeka kılavuzu: `tulpar guide`
+
+- Tek sayfada dil: iş akışı, sözdizimi, sık yapılan yanlışlar, dilde **olmayan** özelliklerin karşılığı, ayrılmış Türkçe
+  kelimeler (`docs/AI_GUIDE.md`, İngilizce). Derleyiciye gömülü, kurulu sürümle hep aynı.
+- Kılavuzdaki her örnek test paketinde derlenip çalıştırılıyor (`tests/spec_ornekleri.py`).
+
 ### Düzeltildi — olmayan struct alanı sessizce geçiyordu
 
 - Üst düzeyde `P p = { x: 10, zz: 5 };` gibi fazladan alanlı bir literal doğru alanları da bozuyordu (`p.x` 10 yerine 4).

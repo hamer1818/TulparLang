@@ -557,6 +557,7 @@ tulpar version                # Show installed version
 tulpar update [--check]       # Self-update from tulparlang.dev
 tulpar update --android       # + Android build kit (APK/AAB scripts, runtime archives)
 tulpar --help                 # Show command reference
+tulpar guide                  # One-page language guide for AI assistants (docs/AI_GUIDE.md)
 ```
 
 **Compile cache.** Running or building the same program again with
