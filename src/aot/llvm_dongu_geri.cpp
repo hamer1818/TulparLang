@@ -1,10 +1,10 @@
 // Dongu geri almasi — hangi dongude guvenli?
 //
-// Bellek guvenligi calisma zamani bariyerlerinden geliyor (kap yazmasi, global
-// yazmasi, codegen'in yerel/donus/throw bariyeri): disari yazilan gecici deger
-// kopyalanir. Bu dosya ANLAMI korur: kopya paylasimi bozar (`push(liste, o);
-// o.x = 5;`), o yuzden turda kurulan bir NESNENIN disari kacabilecegi donguye
-// hic dokunulmaz. Beyaz liste: taninmayan her yapi "uygun degil" demek.
+// Bellek guvenligi ve anlam calisma zamani bariyerlerinden geliyor: turdan
+// disari yazilan kap KOPYALANMAZ, yerinde dis derinlige iner
+// (runtime_bindings.cpp aot_tasi), yani paylasim korunur. Bu dosya bariyersiz
+// yollari (tipli struct alani, dis dizgi yereli, kapanis, await, taninmayan
+// yerlesik) ayiklar. Beyaz liste: taninmayan her yapi "uygun degil" demek.
 #include "llvm_dongu_geri.hpp"
 
 #include <cstring>
@@ -43,9 +43,7 @@ bool sayi_tipi(DataType t) { return t == TYPE_INT || t == TYPE_FLOAT || t == TYP
 
 struct Ad {
   DonguTip tip;
-  int param = -1;
-  bool taze = false;     // yalniz `{}` / `[]` literaliyle kuruldu: takma adi yok
-  bool nesne_yazildi = false;
+  bool param = false;
 };
 
 struct Gezgin {
@@ -144,38 +142,34 @@ struct Gezgin {
     a.tip.tip = n->data_type;
     const char *ct = n->return_custom_type ? n->return_custom_type : n->elem_custom_type;
     a.tip.skaler_struct = n->data_type == TYPE_CUSTOM && ct && ort.skaler_struct(ct);
-    a.taze = !n->right || n->right->type == AST_OBJECT_LITERAL || n->right->type == AST_ARRAY_LITERAL;
     kapsam.back()[n->name] = a;
   }
 
-  // `ad` kabinin icine NESNE yaziliyor.
+  // Deger tutan her yazmasi bariyerden gecen kap mi? Tipli struct'in alani
+  // duz store: turun icinde bildirildiyse zararsiz, disaridaysa sarkardi.
+  static bool kap_tipi(const DonguTip &t) {
+    return t.bilinen && (t.tip == TYPE_JSON || t.tip == TYPE_ARRAY || t.tip == TYPE_ARRAY_JSON ||
+                         t.tip == TYPE_ARRAY_STR);
+  }
   bool nesne_yaz(const char *ad) {
-    Ad *a = ic(ad);
-    if (!a) return red();
-    if (a->param >= 0 && a->param < 64) { a->nesne_yazildi = true; s.yazilan |= 1ull << a->param; return true; }
-    if (!a->taze) return red();
-    a->nesne_yazildi = true;
-    return true;
+    if (const Ad *a = ic(ad))
+      return !a->param || a->tip.tip != TYPE_CUSTOM ? true : red();
+    return kap_tipi(tip(ad)) ? true : red();
   }
   bool elemana_yaz(const ASTNode_C *hedef, const ASTNode_C *deger) {
     if (kacmaz(deger)) return true;
-    const char *k = kok(hedef);
+    while (hedef && hedef->type == AST_ARRAY_ACCESS && hedef->left) hedef = hedef->left;
+    const char *k = hedef && (hedef->type == AST_IDENTIFIER || hedef->type == AST_ARRAY_ACCESS)
+                        ? hedef->name : nullptr;
     return k ? nesne_yaz(k) : red();
   }
   bool ada_yaz(const char *ad, const ASTNode_C *deger, bool birlesik) {
-    if (Ad *a = ic(ad)) {
-      const bool literal = deger && !birlesik &&
-          (deger->type == AST_OBJECT_LITERAL || deger->type == AST_ARRAY_LITERAL);
-      if (!literal) {
-        a->taze = false;                  // artik baska bir kabin takma adi olabilir
-        a->param = -1;
-        if (a->nesne_yazildi) return red();
-      }
-      return true;
-    }
+    if (ic(ad)) return true;
     DonguTip t = tip(ad);
     if (t.bilinen && sayi_tipi(t.tip)) return true;
-    return !birlesik && kacmaz(deger) ? true : red();
+    if (birlesik) return red();
+    // Dizgi yereli bilerek disarida: `s = s + x` her turda kopyalanirdi.
+    return kacmaz(deger) || kap_tipi(t) ? true : red();
   }
 
   bool cagri(const ASTNode_C *n) {
@@ -189,7 +183,7 @@ struct Gezgin {
       if (!adaylar.empty()) {
         for (const std::string &a : adaylar) {
           const DonguOzet o = fonk(a);
-          if (!o.guvenli || o.yazilan) return red();
+          if (!o.guvenli) return red();
           s.ayirir |= o.ayirir;
         }
         return true;
@@ -201,20 +195,12 @@ struct Gezgin {
         const DonguOzet o = fonk(ad);
         if (!o.guvenli) return red();
         s.ayirir |= o.ayirir;
-        for (int i = 0; i < 64; i++) {
-          if (!(o.yazilan >> i & 1)) continue;
-          if (i >= n->argument_count) continue;  // varsayilan deger: sabit
-          const ASTNode_C *arg = n->arguments[i];
-          if (arg->type != AST_IDENTIFIER || !nesne_yaz(arg->name)) return red();
-        }
         return true;
       }
     }
     if (ad == "push" && !n->receiver && n->argument_count == 2) {
       s.ayirir |= !kacmaz(n->arguments[1]);
-      if (kacmaz(n->arguments[1])) return true;
-      const ASTNode_C *k = n->arguments[0];
-      return k->type == AST_IDENTIFIER ? nesne_yaz(k->name) : red();
+      return true;  // push hep calisma zamani bariyerinden gecer
     }
     auto it = yerlesikler().find(ad);
     if (it == yerlesikler().end()) return red();
@@ -345,8 +331,7 @@ DonguOzet fonksiyonu_gez(const ASTNode_C *f, const DonguOrtam &ort,
     Ad a;
     a.tip.bilinen = true;
     a.tip.tip = p->data_type;
-    a.param = i;
-    if (i >= 64) return kotu;
+    a.param = true;
     g.kapsam.back()[p->name] = a;
   }
   g.gez(f->body);

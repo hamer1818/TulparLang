@@ -156,7 +156,79 @@ func t_nokta() {                     // kullanicinin noktasi icinde
     int w = arena_save(); int t = bellek_sabit(); str s = persist(kucuk(t % 10)); arena_drop(w);
     assert_eq_str(s, "k0");
 }
+// Dis kaba tasima (aot_tasi): kap yerinde iner, paylasim korunur; copu gider.
+func suz(int n, json l) {
+    for (int i = 0; i < n; i++) {
+        json p = {"i": i, "ad": "n" + toString(i), "ic": [i, "t" + toString(i)]};
+        if (i % 100 == 0) { push(l, p); p["ek"] = p["ic"]; }
+        p["i"] = i * 2;
+    }
+}
+func t_tasima_bellek() {
+    json l = [];
+    json a = mem_stats(); int once = a["arena_used"]; int nesne = a["untracked_objects"];
+    suz(100000, l);
+    json b = mem_stats(); int sonra = b["arena_used"]; int nesne2 = b["untracked_objects"];
+    assert_eq_int(len(l), 1000);
+    assert_eq_str(toString(l[7]), "{\"i\": 1400, \"ad\": \"n700\", \"ic\": [700, \"t700\"], \"ek\": [700, \"t700\"]}");
+    push(l[7]["ek"], 1); assert_eq_int(len(l[7]["ic"]), 3);
+    assert(sonra - once < 200000, "dizgiler birikti (tasima)");
+    assert(nesne2 - nesne < 2500, "nesneler birikti (tasima)");
+}
+func cop(): int { int t = 0; for (int i = 0; i < 3000; i++) { json c = {"c": "cop" + toString(i)}; t = t + len(c["c"]); } return t; }
+func t_tasima_arena() {              // basligi arenada: tur sabitlenir
+    json l = []; json m = {}; json son = null;
+    for (int i = 0; i < 200; i++) {
+        json p = fromJson("{\"id\": " + toString(i) + ", \"ad\": \"a" + toString(i) + "\"}");
+        json yan = {"p": p, "n": "y" + toString(i)};
+        if (i % 20 == 0) { push(l, p); m["k" + toString(i)] = yan; }
+        if (i % 40 == 0) { son = split("p,q" + toString(i), ","); }
+        p["id"] = i + 1; yan["n"] = yan["n"] + "!";
+    }
+    cop();
+    assert_eq_str(toString(l[3]), "{\"id\": 61, \"ad\": \"a60\"}");
+    assert_eq_str(toString(m["k60"]), "{\"p\": {\"id\": 61, \"ad\": \"a60\"}, \"n\": \"y60!\"}");
+    assert_eq_str(toString(son), "[\"p\", \"q160\"]");
+}
+func t_tasima_dongusel() {           // kendini gosteren ve cok uzun zincir
+    json l = []; int t = 0;
+    for (int i = 0; i < 100; i++) { json o = {"i": i, "s": "s" + toString(i)}; o["ben"] = o; if (i % 9 == 0) { push(l, o); } }
+    cop();
+    json x = l[5]; assert_eq_str(x["ben"]["ben"]["s"], "s45");
+    json kap = [];
+    for (int k = 0; k < 2; k++) {
+        json bas = null;
+        for (int i = 0; i < 50000; i++) { bas = {"n": bas, "s": "z" + toString(i)}; }
+        push(kap, bas);
+    }
+    cop();
+    json y = kap[0];
+    while (isObject(y)) { t = t + len(y["s"]); y = y["n"]; }
+    assert_eq_int(t, 288890);
+}
+json g_kap = [];
+func t_tasima_kapsam() {             // global kap, kullanici noktasi, donus
+    for (int i = 0; i < 100; i++) { json o = {"s": "g" + toString(i), "v": 0}; if (i % 7 == 0) { push(g_kap, o); } o["v"] = i; }
+    cop(); assert_eq_str(toString(g_kap[2]), "{\"s\": \"g14\", \"v\": 14}");
+    int w = arena_save();
+    json l = []; suz(1000, l); cop();
+    assert_eq_str(l[9]["ad"], "n900");
+    push(g_kap, l[9]);
+    arena_drop(w); cop();
+    assert_eq_str(g_kap[len(g_kap) - 1]["ad"], "n900");
+    json m = mem_stats(); assert_eq_int(m["checkpoint_depth"], 0);
+}
+func bul(json l) { for (int i = 0; i < len(l); i++) { str k = "k" + toString(i); if (k == "k3") { return {"b": l[i]}; } } return null; }
+func t_donus_sarili() {              // donen kabin ICINDEKI dis nesne kopyalanmaz
+    json l = []; for (int i = 0; i < 9; i++) { push(l, {"i": i}); }
+    json r = bul(l); r["b"]["i"] = 77; assert_eq_int(l[3]["i"], 77);
+}
 test("bellek sabit", t_bellek);
+test("tasima: bellek", t_tasima_bellek);
+test("tasima: arena kabi", t_tasima_arena);
+test("tasima: dongusel ve uzun", t_tasima_dongusel);
+test("tasima: kapsam", t_tasima_kapsam);
+test("donus: sarili", t_donus_sarili);
 test("donus", t_donus);
 test("disari kacan", t_disari);
 test("yardimci fonksiyon", t_yardimci);

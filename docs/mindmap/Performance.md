@@ -2561,7 +2561,7 @@ Program parçaları yalnız sayıya çeviriyorsa o dizgileri kimse görmüyor.
   ikisi koşulsuz; `toInt` 1–8 hane dallanmasız.
 - **Tuzak:** üst düzey `array p = split(..)` ilk sürümde *yavaşladı* (split 236 ms):
   global bariyeri dilimi "geçici" sayıp hemen gerçek diziye çeviriyordu. Dizgi gibi
-  yerleşmiş sayılıyor (`arena_str_settled`).
+  yerleşmiş sayılıyor (`arena_yerlesmis`).
 
 **Gerileme taraması** (v3.50.6 ↔ bu sürüm, en iyi 19): 11 çekirdek ±gürültü. `callfn`
 91 → 157 ms **yerleşim şansı**: `main` ve `aot_call_dynamic_1` komut komut aynı,

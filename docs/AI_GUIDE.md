@@ -211,9 +211,9 @@ Division by zero and bad indexes throw. Uncaught exceptions print the message an
 
 ## Memory
 
-There is no garbage collector. Temporaries built inside a loop are freed every iteration when none
-of them can escape the loop. If the loop also appends objects to an outer list, grows an outer string or
-creates a lambda, they are kept: then put the work into a function marked `@frame`, whose temporaries
+There is no garbage collector. Temporaries built inside a loop are freed every iteration; what the loop
+stores in an outer list or dict stays, and is shared, not copied. If the loop also grows an outer string or
+creates a lambda, nothing is freed: then put the work into a function marked `@frame`, whose temporaries
 are freed on return while the return value is kept. The web server does this per request.
 
 ```tpr

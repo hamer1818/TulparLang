@@ -1053,11 +1053,25 @@ void aot_arena_reset(void) {
 // need 1 outstanding checkpoint, so 32 is generous.
 // ---------------------------------------------------------------------------
 
+// Bir dongunun (kaynakta tek yer; codegen modulde sifirli global kurar) geri
+// alma olcumu: ilk turlarda birakilan ve disari tasinan yaklasik bayt. Thread'ler
+// paylasir; sayi tahmindir, kaybolan bir toplama zararsiz (gevsek atomik).
+struct DonguYeri {
+  std::atomic<uint64_t> cop, kalan;
+  std::atomic<uint32_t> tur;
+  std::atomic<uint32_t> karar;  // 0: olculuyor, 1: geri al, 2: kapali
+};
+static_assert(sizeof(DonguYeri) == 24, "llvm_backend.cpp dongu_geri_ile_uret");
+static inline void gevsek_ekle(std::atomic<uint64_t> &a, uint64_t n) {
+  a.store(a.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+}
 typedef struct {
   AOTArenaBlock *block;  // block we were appending to at save time
   size_t used;            // its `used` value at save time
   size_t region_mark;     // g_region size at save time (malloc-object region)
   bool oto;               // derleyicinin dongu noktasi: throw kendisi toplar
+  size_t ek_mark;         // g_region_ek'te bu noktadan derin giris buradan sonra
+  struct DonguYeri *yer;  // yalniz oto: dongunun kaynak yeri basina olcumu
 } AOTArenaCheckpoint;
 
 #define AOT_ARENA_CHECKPOINT_MAX 32
@@ -1095,7 +1109,94 @@ static thread_local std::vector<Obj *> g_region;
 // Ic noktanin degeri dis noktanin kabina yazilinca kabin derinligine
 // KOPYALANIR (wb_derin) — eskiden ikisi de "gecici" sayiliyordu, ic drop
 // dis kabin degerini sarkitiyordu (Bellek RFC D3, "noktayi asan kap").
-typedef std::unordered_map<Obj *, int> BolgeHaritasi;
+// Acik adresli harita (2026-12-27; eskiden std::unordered_map): her kap
+// kurulusunda bir ekleme ve birakmada bir silme var, dugum malloc'u ve soguk
+// kova zinciri buyuk bolgede nesne basina ~2 us tutuyordu. Silme geri
+// kaydirmali (mezar tasi yok). Yineleyici yuva isaretcisi: ekleme ve silme
+// onu gecersiz kilar.
+class BolgeHaritasi {
+ public:
+  struct Yuva { Obj *first; int second; };
+  BolgeHaritasi() = default;
+  BolgeHaritasi(const BolgeHaritasi &) = delete;
+  BolgeHaritasi &operator=(const BolgeHaritasi &) = delete;
+  ~BolgeHaritasi() { free(t_); }
+  Yuva *end() const { return nullptr; }
+  bool empty() const { return n_ == 0; }
+  Yuva *find(Obj *o) const {
+    if (n_ == 0) return nullptr;
+    for (size_t i = yer(o);; i = (i + 1) & maske_) {
+      if (t_[i].first == o) return &t_[i];
+      if (!t_[i].first) return nullptr;
+    }
+  }
+  size_t count(Obj *o) const { return find(o) != nullptr; }
+  void emplace(Obj *o, int d) { (*this)[o] = d; }
+  int &operator[](Obj *o) {
+    if (n_ * 2 >= boy_) buyut();
+    size_t i = yer(o);
+    while (t_[i].first && t_[i].first != o) i = (i + 1) & maske_;
+    if (!t_[i].first) { t_[i] = Yuva{o, 0}; n_++; }
+    return t_[i].second;
+  }
+  size_t erase(Obj *o) {
+    Yuva *y = find(o);
+    if (y) erase(y);
+    return y != nullptr;
+  }
+  void erase(Yuva *y) {
+    size_t bos = (size_t)(y - t_);
+    for (size_t i = (bos + 1) & maske_; t_[i].first; i = (i + 1) & maske_)
+      if (((i - yer(t_[i].first)) & maske_) >= ((i - bos) & maske_)) {
+        t_[bos] = t_[i];
+        bos = i;
+      }
+    t_[bos].first = nullptr;
+    n_--;
+  }
+  void clear() {
+    if (n_) memset(t_, 0, boy_ * sizeof(Yuva));
+    n_ = 0;
+  }
+  void swap(BolgeHaritasi &b) {
+    std::swap(t_, b.t_);
+    std::swap(boy_, b.boy_);
+    std::swap(maske_, b.maske_);
+    std::swap(kay_, b.kay_);
+    std::swap(n_, b.n_);
+  }
+
+ private:
+  // Sayfa numarasi karistirilir, sayfa ici sira KORUNUR: art arda kurulan
+  // nesneler tabloda da yan yana, buyuk bolgede her erisim onbellek iskasi
+  // olmaz (1M kayitlik istek 1,8 -> 1,1 s).
+  size_t yer(Obj *o) const {
+    const uint64_t a = (uint64_t)(uintptr_t)o >> 4;
+    return ((size_t)(((a >> 8) * 0x9E3779B97F4A7C15ull) >> kay_) + (size_t)(a & 255)) & maske_;
+  }
+  void buyut() {
+    const size_t yeni = boy_ ? boy_ * 2 : 64;
+    Yuva *t = static_cast<Yuva *>(calloc(yeni, sizeof(Yuva)));
+    if (!t) abort();
+    Yuva *eski = t_;
+    const size_t eski_boy = boy_;
+    t_ = t;
+    boy_ = yeni;
+    maske_ = yeni - 1;
+    kay_ = 64;
+    for (size_t b = yeni; b > 1; b >>= 1) kay_--;
+    for (size_t j = 0; j < eski_boy; j++) {
+      if (!eski[j].first) continue;
+      size_t i = yer(eski[j].first);
+      while (t_[i].first) i = (i + 1) & maske_;
+      t_[i] = eski[j];
+    }
+    free(eski);
+  }
+  Yuva *t_ = nullptr;
+  size_t boy_ = 0, maske_ = 0, n_ = 0;
+  int kay_ = 64;
+};
 static thread_local BolgeHaritasi g_region_set;
 // Kabin derinligine kopyalanan ya da terfi eden nesneler ve sig (dis
 // noktadaki) arena kaplarinin buyurken aldigi tamponlar: g_region'in ortasina
@@ -1205,9 +1306,10 @@ static inline bool obj_is_transient(Obj *o) {
 // her dizgiyi malloc'a KOPYALIYORDU. Olculen iki bedel (Ryzen 7 9800X3D):
 //   * hashmap: 1M yeni anahtarin her biri once arenaya sonra malloc'a.
 //   * parse: ust duzey `str s = sb_tostring(sb)` 29 MB'lik metni ikinci kez.
-// Yalniz DIZGI icin: dizgi degismez ve cocugu yok, paylasim gozlemlenemez.
-// Dizi/json'un "atamada derin kopya" anlambilimi (aot_persist_global) ayri
-// bir sozlesme, ona dokunulmuyor.
+// Kaplar da (2026-12-27): `json p = fromJson(s); push(l, p); p["x"] = 1;`
+// listede gorunmuyordu — arenadaki kap kopyalaniyordu, malloc'lu `{...}` ise
+// paylasiliyordu (SPEC 8.1: push paylasir). Global'e ATAMANIN derin kopyasi
+// (aot_persist_global) ayri bir sozlesme, ona dokunulmuyor.
 //
 // Neden "ucun altinda" da soruluyor, yalniz `top == 0` degil: checkpoint
 // icinde ayrilip arena_drop ile birakilmis (OLU) bir dizgi, uzerine yazilana
@@ -1219,26 +1321,26 @@ static inline bool obj_is_transient(Obj *o) {
 //
 // ⚠ Biri ileride aot_arena_reset'i (butun arenayi kesen) bir yerden
 // cagirirsa bu varsayim YIKILIR: o gun bu fonksiyon `false` dondurmeli.
-static inline bool arena_str_settled(const Obj *o) {
+static inline bool arena_yerlesmis(const Obj *o) {
   // Split dilimi (ObjDilim) dizgi gibi degismez; kaynagi kendisinden once
   // ayrildi, o da yerlesmis.
-  if (g_arena_checkpoint_top != 0 || !o ||
-      (o->type != OBJ_STRING && o->type != OBJ_DILIM) || !o->arena_allocated)
-    return false;
+  if (g_arena_checkpoint_top != 0 || !o || !o->arena_allocated) return false;
   const AOTArena *a = g_aot_string_arena;
   if (!a || !a->current) return false;
   const char *p = (const char *)o;
   const AOTArenaBlock *cur = a->current;
   if (p >= cur->memory && p < cur->memory + cur->used) return true;
   int steps = 0;
-  for (const AOTArenaBlock *b = a->head; b && b != cur && steps < 64;
+  // Dizgide sinirda vazgecmek yalniz bir kopya; kapta paylasimi bozardi.
+  const int sinir = o->type == OBJ_STRING ? 64 : INT32_MAX;
+  for (const AOTArenaBlock *b = a->head; b && b != cur && steps < sinir;
        b = b->next, steps++)
     if (p >= b->memory && p < b->memory + b->used) return true;
   return false;
 }
 
 static inline bool value_is_transient(Obj *o) {
-  if (obj_is_transient(o)) return !arena_str_settled(o);
+  if (obj_is_transient(o)) return !arena_yerlesmis(o);
   if (!o || o->type != OBJ_CLOSURE) return false;
   Obj *env = (Obj *)((ObjClosure *)o)->env;
   return env && g_region_set.count(env) != 0;
@@ -1390,6 +1492,13 @@ static inline void region_free_one(Obj *o) {
 // deep-copies it to permanent storage. No-op on the hot path (transient
 // container ← anything), so building a response costs nothing.
 VMValue aot_persist_thread(VMValue v); // THREAD omurlu kopya (asagida)
+// Derinlik `dk`nin ustundeki butun noktalar derleyicinin dongu noktasi mi?
+static inline bool hepsi_oto(int dk) {
+  for (int k = g_arena_checkpoint_top; k > dk; k--)
+    if (!g_arena_checkpoints[k - 1].oto) return false;
+  return g_arena_checkpoint_top > dk;
+}
+TULPAR_NOINLINE static VMValue aot_tasi(VMValue v, int dk); // asagida
 // Iscinin kalici-kap yolu ayri ve satir disi: ana thread'in sicak yolu (bu
 // fonksiyon her push/set'te satir ici) yalniz bir TLS dallanmasi kazanir.
 TULPAR_NOINLINE static VMValue wb_isci(Obj *container, VMValue v) {
@@ -1398,6 +1507,7 @@ TULPAR_NOINLINE static VMValue wb_isci(Obj *container, VMValue v) {
   if (obj_thread_owned(container)) {
     // THREAD kap: yalniz NOKTA degeri kisa; kopya da THREAD omurlu.
     if (!value_is_transient(o)) return v;
+    if (hepsi_oto(0)) return aot_tasi(v, 0);
     return aot_persist_thread(v);
   }
   if (!deger_surece_kisa(o)) return v;  // SUREC kap
@@ -1412,6 +1522,7 @@ TULPAR_NOINLINE static VMValue wb_derin(Obj *kap, VMValue v) {
   if (!IS_OBJ(v) || !AS_OBJ(v)) return v;
   const int dk = nesne_derinligi(kap);
   if (dk >= g_arena_checkpoint_top) return v;  // kap en icte
+  if (hepsi_oto(dk)) return aot_tasi(v, dk);
   if (deger_derinligi(AS_OBJ(v)) <= dk) return v;
   return aot_persist_derin(v, dk);
 }
@@ -1428,6 +1539,7 @@ static inline VMValue wb_persist_escape(Obj *container, VMValue v) {
   if (__builtin_expect(g_arena_isci, 0)) return wb_isci(container, v);
   if (!IS_OBJ(v) || !value_is_transient(AS_OBJ(v)))
     return v; // scalar, or value already persistent
+  if (hepsi_oto(0)) return aot_tasi(v, 0);
   return aot_persist(v);
 }
 
@@ -1444,6 +1556,7 @@ VMValue aot_arena_save_try(void) {
       g_aot_string_arena->current ? g_aot_string_arena->current->used : 0;
   g_arena_checkpoints[idx].region_mark = g_region.size();
   g_arena_checkpoints[idx].oto = false;
+  g_arena_checkpoints[idx].ek_mark = g_region_ek.size();
   return VM_INT(idx);
 }
 
@@ -1538,10 +1651,15 @@ static inline void bolge_nesnesini_birak(Obj *o, bool zehir) {
 // g_region_ek'te derinligi `esik` ve ustu olan girisleri birak ve listeden
 // at. Nesne girisi icin haritadaki GUNCEL derinlige bakilir (bir nesne iki kez
 // terfi edebilir: her terfi yeni bir giris ekler, eskisi burada duser).
+//
+// Tarama noktanin `ek_mark`indan baslar: nokta acildiktan sonra eklenen giris
+// ondan sonradadir, kalanlar da her geri sarmada isaretin ALTINA alinir —
+// yoksa dis listeye nesne tasiyan dongu her turda butun listeyi yeniden tarardi.
 static void derin_ekleri_birak(int esik, bool zehir) {
-  if (g_region_ek.empty()) return;
-  size_t w = 0;
-  for (size_t i = 0; i < g_region_ek.size(); i++) {
+  size_t &isaret = g_arena_checkpoints[esik - 1].ek_mark;
+  if (g_region_ek.size() <= isaret) return;
+  size_t w = isaret;
+  for (size_t i = isaret; i < g_region_ek.size(); i++) {
     DerinEk &e = g_region_ek[i];
     if (e.derinlik < esik) { g_region_ek[w++] = e; continue; }
     if (e.nesne) {
@@ -1553,6 +1671,7 @@ static void derin_ekleri_birak(int esik, bool zehir) {
     }
   }
   g_region_ek.resize(w);
+  isaret = w;
 }
 
 // Roll the arena (and the malloc-object region) back to checkpoint `idx`.
@@ -1619,26 +1738,59 @@ static inline int idx_doyur(long long v) {
 // kacamayan donguyu bunlarla sarar (src/aot/llvm_dongu_geri.cpp). Yigin doluysa
 // -1: dongu eski davranisla (birikerek) calisir, kullanicinin arena_save'i gibi
 // hata vermez. `*derin`: dongunun disinin derinligi (aot_yerel_derin'in olcusu).
-extern "C" int32_t aot_dongu_ac(int32_t *derin) {
+//
+// Kurdugunun cogunu dis kapta BIRAKAN dongude geri alma yalniz masraf: olcum
+// penceresinde birakilan bellek tasinanin yarisina varmiyorsa dongunun YERI
+// kapanir ve orasi noktasiz (birikerek, eskisi gibi) kosar. Olcum yer basina,
+// giris basina degil: 5 turluk bir dongu bin kez cagrilinca da karar verilir.
+// Hic tasimayan donguye dokunmaz.
+static const uint32_t DONGU_PENCERE = 64;
+static const uint64_t DONGU_KARAR_BAYT = 1 << 20;
+static const uint64_t DONGU_NESNE_BAYT = 160;  // kucuk kap: baslik + tampon
+extern "C" int32_t aot_dongu_basla(int32_t *derin, DonguYeri *yer) {
   *derin = g_arena_checkpoint_top;
+  if (yer->karar.load(std::memory_order_relaxed) == 2) return -1;
   VMValue v = aot_arena_save_try();
   const int idx = (int)AS_INT(v);
-  if (idx >= 0) g_arena_checkpoints[idx].oto = true;
+  if (idx >= 0) {
+    g_arena_checkpoints[idx].oto = true;
+    g_arena_checkpoints[idx].yer = yer;
+  }
   return idx;
 }
+static inline void dongu_kalan(AOTArenaCheckpoint &cp, uint64_t bayt) {
+  if (cp.oto && cp.yer->karar.load(std::memory_order_relaxed) == 0)
+    gevsek_ekle(cp.yer->kalan, bayt);
+}
 extern "C" void aot_dongu_geri(int32_t idx) {
-  if (idx < 0) return;
+  if (idx < 0 || g_arena_checkpoint_top <= idx) return;  // yigin dolu ya da kapandi
   const AOTArenaCheckpoint *cp = &g_arena_checkpoints[idx];
+  const AOTArenaBlock *uc = g_aot_string_arena->current;
+  size_t nesne = g_region.size() - cp->region_mark;
+  const size_t ek = g_region_ek.size();
+  const uint64_t arena = (uc ? uc->used : 0) - (cp->block == uc ? cp->used : 0);
   // Turda hic ayrilmadiysa is yok.
-  if (cp->block == g_aot_string_arena->current && (!cp->block || cp->block->used == cp->used) &&
-      cp->region_mark == g_region.size() && g_region_ek.empty())
-    return;
+  if (cp->block == uc && arena == 0 && nesne == 0 && ek == cp->ek_mark) return;
   aot_arena_rewind_to(idx);
+  DonguYeri *y = cp->yer;
+  if (y->karar.load(std::memory_order_relaxed) == 0) {
+    nesne += ek - g_region_ek.size();  // disari tasinanin kaydi listede kaldi
+    gevsek_ekle(y->cop, nesne * DONGU_NESNE_BAYT + arena);
+    const uint32_t tur = y->tur.load(std::memory_order_relaxed) + 1;
+    y->tur.store(tur, std::memory_order_relaxed);
+    const uint64_t cop = y->cop.load(std::memory_order_relaxed);
+    const uint64_t kalan = y->kalan.load(std::memory_order_relaxed);
+    if (tur >= DONGU_PENCERE || cop + kalan >= DONGU_KARAR_BAYT) {
+      // `cop` tasinanlari da saydi (nesne kaydi ve kopyalanan dizginin aslisi).
+      const uint64_t net = cop > kalan ? cop - kalan : 0;
+      y->karar.store(net * 2 < kalan ? 2 : 1, std::memory_order_relaxed);
+    }
+  }
+  if (y->karar.load(std::memory_order_relaxed) == 2) g_arena_checkpoint_top = idx;
 }
 extern "C" void aot_dongu_kapat(int32_t idx) {
-  if (idx < 0) return;
   aot_dongu_geri(idx);
-  g_arena_checkpoint_top = idx;
+  if (idx >= 0 && g_arena_checkpoint_top > idx) g_arena_checkpoint_top = idx;
 }
 // throw, try'in ICINDE acilmis dongu noktalarini atlar: istisna degerini disari
 // tasi ve onlari kapat. Kullanicinin arena_save'ine dokunulmaz (eski kural).
@@ -1714,6 +1866,13 @@ void aot_arena_release(void *blk, long long used_ll) {
   if (!a || !b || used_ll < 0) return;
   size_t used = (size_t)used_ll;
   if (used > b->used) return;
+  // Aradaki yazma turu sabitlediyse (tur_sabitle) nokta isareti ileri alindi:
+  // ucu onun altina cekme.
+  if (g_arena_checkpoint_top > 0) {
+    const AOTArenaCheckpoint &cp = g_arena_checkpoints[g_arena_checkpoint_top - 1];
+    if (cp.block == b && used < cp.used) used = cp.used;
+    else if (cp.block != b && cp.block == a->current) return;
+  }
   if (b != a->current) {
     // Once b'nin ucun ONUNDE oldugunu dogrula, sonra sifirla (olmamali, ama
     // yarim sifirlanmis bir zincir birakmaktansa hic dokunmamak).
@@ -2827,6 +2986,134 @@ VMValue aot_persist_derin(VMValue v, int derinlik) {
   return r;
 }
 
+// ---- DISARI TASIMA (2026-12-27) --------------------------------------------
+// Dongu noktasini program acmadi; varligi GOZLENEMEMELI. `push(l, o); o["i"] =
+// 5;` listede de gorunur, yani o noktalari asan deger kopyalanamaz: kap
+// YERINDE hedef derinlige iner, icindekiler de. Dizgi degismez, onun kopyasi
+// gorunmez (arena dizgisi zaten yerinde tasinamaz).
+//
+// Basligi arenada olan kap (fromJson / keys / split sonucu), kapanis ve
+// promise yerinde inemez: o zaman BUTUN TUR sabitlenir — isaretler uca alinir,
+// turda kurulan her sey hedef derinlikte sayilir. O tur geri almasiz donguyle
+// ayni bellegi tutar, sonraki turlar etkilenmez.
+static inline void derinlik_indir(Obj *o, int dk) {
+  if (dk > 0) { g_region_set[o] = dk; return; }
+  g_region_set.erase(o);
+  if (g_arena_isci) thread_region_track(o);
+  else if (o->type != OBJ_STRING) g_mem_untracked++;
+}
+static void tur_sabitle(int dk) {
+  AOTArenaCheckpoint &ilk = g_arena_checkpoints[dk];
+  for (size_t i = ilk.region_mark; i < g_region.size(); i++) {
+    auto it = g_region_set.find(g_region[i]);
+    if (it != g_region_set.end() && it->second > dk) derinlik_indir(g_region[i], dk);
+  }
+  if (dk == 0) g_region.resize(ilk.region_mark);
+  size_t w = ilk.ek_mark;
+  for (size_t i = ilk.ek_mark; i < g_region_ek.size(); i++) {
+    DerinEk e = g_region_ek[i];
+    if (e.derinlik > dk) {
+      if (e.nesne) {
+        auto it = g_region_set.find((Obj *)e.p);
+        if (it != g_region_set.end() && it->second > dk) derinlik_indir((Obj *)e.p, dk);
+      }
+      if (dk == 0) continue;
+      e.derinlik = dk;
+    }
+    g_region_ek[w++] = e;
+  }
+  g_region_ek.resize(w);
+  AOTArenaBlock *uc = g_aot_string_arena->current;
+  for (int k = dk; k < g_arena_checkpoint_top; k++) {
+    AOTArenaCheckpoint &cp = g_arena_checkpoints[k];
+    dongu_kalan(cp, (g_region.size() > cp.region_mark ? g_region.size() - cp.region_mark : 0) *
+                            DONGU_NESNE_BAYT +
+                        (uc ? uc->used - (cp.block == uc ? cp.used : 0) : 0));
+    cp.block = uc;
+    cp.used = uc ? uc->used : 0;
+    cp.region_mark = g_region.size();
+    cp.ek_mark = g_region_ek.size();
+  }
+}
+// Arena adresi `dk` derinliginden sonra mi ayrildi? (arena_derinligi butun
+// zinciri gezer; burada yalniz noktanin blogundan uca.)
+static inline bool arenada_derin(const void *p, int dk) {
+  const AOTArenaCheckpoint &cp = g_arena_checkpoints[dk];
+  const AOTArena *a = g_aot_string_arena;
+  const char *c = (const char *)p;
+  const AOTArenaBlock *b = cp.block ? cp.block : a->head;
+  size_t bas = cp.block ? cp.used : 0;
+  for (; b; b = b->next, bas = 0) {
+    if (c >= b->memory && c < b->memory + b->used) return c >= b->memory + bas;
+    if (b == a->current) break;
+  }
+  return false;
+}
+TULPAR_NOINLINE static VMValue aot_tasi(VMValue v, int dk) {
+  uint64_t bayt = 0;
+  bool sabit = false;
+  size_t tasinan = 0;
+  std::vector<Obj *> sira;  // ozyineleme yok: uzun bagli liste yigini tasirmasin
+  // Bir basvuruyu indir; dizgi kopyalandiysa yenisi doner.
+  auto indir = [&](Obj *o) -> Obj * {
+    if (!o || sabit) return o;
+    if (o->type == OBJ_STRING) {
+      if (o->arena_allocated) {
+        if (!arenada_derin(o, dk)) return o;
+        bayt += sizeof(ObjString) + (size_t)((ObjString *)o)->length + 1;
+        return AS_OBJ(aot_persist_derin(VM_OBJ(o), dk));
+      }
+      if (o->ref_count >= (1 << 28)) return o;  // olumsuz sabit
+    } else if (o->type != OBJ_ARRAY && o->type != OBJ_OBJECT && o->type != OBJ_STRUCT_ARRAY) {
+      if (deger_derinligi(o) > dk) sabit = true;
+      return o;
+    }
+    if (o->arena_allocated) {
+      if (arenada_derin(o, dk)) sabit = true;
+      return o;
+    }
+    auto it = g_region_set.find(o);
+    if (it == g_region_set.end() || it->second <= dk) return o;
+    derinlik_indir(o, dk);
+    if (dk > 0) g_region_ek.push_back(DerinEk{o, dk, 0, true});
+    bayt += DONGU_NESNE_BAYT;
+    // Turda kurulanin coguysa tek tek tasimak (rastgele erisim + dizgi
+    // kopyasi) sabitlemekten pahali; birakilacak bir sey de kalmamis.
+    if (++tasinan >= 1024 && (tasinan & 1023) == 0 &&
+        tasinan * 4 > g_region.size() - g_arena_checkpoints[dk].region_mark)
+      sabit = true;
+    if (o->type == OBJ_ARRAY || o->type == OBJ_OBJECT) sira.push_back(o);
+    return o;
+  };
+  auto indir_deger = [&](VMValue &x) {
+    if (!IS_OBJ(x) || !AS_OBJ(x)) return;
+    Obj *y = indir(AS_OBJ(x));
+    if (y != AS_OBJ(x)) x = VM_OBJ(y);
+  };
+  indir_deger(v);
+  while (!sira.empty() && !sabit) {
+    Obj *o = sira.back();
+    sira.pop_back();
+    if (o->type == OBJ_OBJECT) {
+      ObjObject *x = (ObjObject *)o;
+      for (int i = 0; i < x->count; i++) {
+        x->keys[i] = (ObjString *)indir((Obj *)x->keys[i]);
+        indir_deger(x->values[i]);
+      }
+    } else if (ObjArray *a = (ObjArray *)o; a->idata) {
+      if (a->elem_bits != ARR_ELEM_STR) continue;
+      ObjString **t = (ObjString **)a->idata;
+      for (int i = 0; i < a->count; i++) t[i] = (ObjString *)indir((Obj *)t[i]);
+    } else {
+      for (int i = 0; i < a->count; i++) indir_deger(a->items_[i]);
+    }
+  }
+  if (sabit) tur_sabitle(dk);
+  else if (bayt)
+    for (int k = dk; k < g_arena_checkpoint_top; k++) dongu_kalan(g_arena_checkpoints[k], bayt);
+  return v;
+}
+
 // THREAD omurlu derin kopya: yeni basliklar bu thread'in bolgesine girer.
 // Yalniz iscide anlamli (ana thread'de THREAD = SUREC, duz kopya).
 VMValue aot_persist_thread(VMValue v) {
@@ -3004,6 +3291,7 @@ extern "C" VMValue aot_yerel_derin(VMValue v, int32_t *d) {
   const int top = g_arena_checkpoint_top;
   if (top < *d) { *d = top; return v; }
   if (top == *d || !IS_OBJ(v) || !AS_OBJ(v)) return v;
+  if (hepsi_oto(*d)) return aot_tasi(v, *d);
   if (deger_derinligi(AS_OBJ(v)) <= *d) return v;
   return aot_persist_derin(v, *d);
 }
@@ -4053,7 +4341,7 @@ static inline int obj_find(const ObjObject *o, const char *key) {
 // yazma basina bir bosa kopya. Simdi:
 //   * once ARA: anahtar varsa yalniz deger yazilir, hicbir sey ayrilmaz;
 //   * yoksa TEK kopya, kabin omrune gore yerinde: gecici kap -> arena;
-//     kalici kap + acik checkpoint yok -> arena (arena_str_settled: o dizgi
+//     kalici kap + acik checkpoint yok -> arena (arena_yerlesmis: o dizgi
 //     artik geri alinamaz); kalici kap + checkpoint icinde -> dogrudan malloc
 //     (eskiden arena + malloc);
 //   * dizgi NESNESI anahtar olarak verildiyse (vm_object_set_key) ve

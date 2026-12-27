@@ -456,9 +456,9 @@ Ayrıntı: "RFC: Tulpar Bellek Sözleşmesi v0" ve [Memory Model](mindmap/Memory
 - **Kontrol noktası:** `int wm = arena_save(); ...; arena_drop(wm);` — arada üretilen geçici
   değerler drop'ta geri alınır. `arena_restore(wm)` aynı geri sarmayı yapar, kontrol noktasını
   bırakmaz. `@frame func f()` bunu otomatik yapar ve dönüş değerini kalıcılaştırır.
-- **Döngü geri alması (2026-12-27):** turda kurulan nesnesi dışarı kaçmayan döngüde derleyici geçicileri her turda
-  kendisi bırakır; program davranışı değişmez. Dışarıdaki kaba nesne ekleyen, dışarıdaki dizgiyi büyüten ya da kapanış
-  kuran döngü eskisi gibi biriktirir — orada `@frame` ya da `arena_save` kullan.
+- **Döngü geri alması (2026-12-27):** derleyici, döngü turunda kurulan geçicileri her turda kendisi bırakır; dışarıdaki
+  kaba yazılan nesne kalır ve paylaşılır, program davranışı değişmez. Dışarıdaki dizgiyi büyüten ya da kapanış kuran
+  döngü eskisi gibi biriktirir — orada `@frame` ya da `arena_save` kullan.
 - **Kural 2.1:** drop/restore'dan **sonra** o kontrol noktasında üretilmiş bir geçici değeri
   okumak tanımsızdır. `TULPAR_ARENA_ZEHIR=1` bu okumayı görünür kılar.
 - **İç içe kontrol noktaları (2026-11-30):** bir değer, yazıldığı kaptan derin bir noktada
