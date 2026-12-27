@@ -591,6 +591,9 @@ jobs:
     timeout-minutes: 40
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read   # PR aciklamasindaki `Hız-kabul:` satirlari
     steps:
       - uses: actions/checkout@v6
         timeout-minutes: 5
@@ -643,7 +646,14 @@ jobs:
       - name: main ile PR'i karsilastir
         if: steps.ilgili.outputs.olc == 'true'
         timeout-minutes: 15
-        run: python3 benchmarks/fair/gerileme.py --taban "$RUNNER_TEMP/taban/build/tulpar" --yeni build/tulpar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NO: ${{ github.event.pull_request.number }}
+        # Aciklama API'den: olay yukundeki govde, is yeniden kosturulunca eski kalir.
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NO" --jq '.body // ""' > "$RUNNER_TEMP/pr_govde.md"
+          python3 benchmarks/fair/gerileme.py --taban "$RUNNER_TEMP/taban/build/tulpar" --yeni build/tulpar \
+            --kabul-dosyasi "$RUNNER_TEMP/pr_govde.md"
 
   # ---------------------------------------------------------------------
   # WINDOWS (MSYS2 UCRT64) — 2026-09-21'de geri geldi; 2026-11-22'de MINGW64'ten UCRT64'e tasindi: MSYS2 MINGW64 ortamini

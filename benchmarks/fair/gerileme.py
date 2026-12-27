@@ -4,7 +4,14 @@
     python3 gerileme.py --taban <eski/tulpar> --yeni <yeni/tulpar>
     python3 gerileme.py --yeni <tulpar> --oz-sinama      # denetimin denetimi
 
-Çıkış: 0 gerileme yok, 1 gerileme var, 2 ölçülemedi.
+Çıkış: 0 gerileme yok (ya da hepsi kabul edilmiş), 1 gerileme var, 2 ölçülemedi.
+
+KABUL: kazancı açıkça büyük bir PR bir programı yavaşlatıyorsa, PR açıklamasına
+program başına bir satır yazılır ve iş yeniden koşturulur:
+
+    Hız-kabul: <program>: <gerekçe, kazanç ve kayıp ölçüleriyle>
+
+Yalnız adı yazılan program kabul edilir; başka bir gerileme yine kırmızıdır.
 
 NEDEN KAYITLI BİR SAYIYLA KARŞILAŞTIRMIYOR: CI koşucusunun işlemcisi koşumdan
 koşuma değişiyor. Taban ile yeni AYNI koşumda, dönüşümlü ölçülür.
@@ -25,7 +32,7 @@ yavaşsa gerileme sayılır.
 GÖRMEDİĞİ: eşiğin altında kalan yavaşlama (PR başına %3 birikebilir) ve
 benchmarks/fair dışındaki kod.
 """
-import argparse, os, shutil, statistics, subprocess, sys, tempfile
+import argparse, os, re, shutil, statistics, subprocess, sys, tempfile
 from pathlib import Path
 
 import run
@@ -45,6 +52,26 @@ TUR2 = (16, 112, 176, 304, 336, 464, 528, 656, 720, 912)
 
 class Olculemedi(Exception):
     pass
+
+
+def kabulleri_oku(metin):
+    """PR açıklamasındaki `Hız-kabul:` satırları: {program: gerekçe}.
+
+    Bozuk satır sessizce atlanmaz: yazım hatası "neden hâlâ kırmızı" diye
+    aratırdı."""
+    kabul = {}
+    for satir in metin.splitlines():
+        m = re.match(r"\s*H[ıi]z-kabul\s*:(.*)", satir, re.I)
+        if not m:
+            continue
+        program, _, gerekce = (x.strip() for x in m.group(1).partition(":"))
+        if program not in N:
+            raise Olculemedi(f"Hız-kabul satırında bilinmeyen program: {program!r} "
+                             f"(bilinenler: {', '.join(N)})")
+        if len(gerekce) < 20:
+            raise Olculemedi(f"Hız-kabul: {program} için gerekçe yok ya da çok kısa")
+        kabul[program] = gerekce
+    return kabul
 
 
 class Derleyici:
@@ -174,7 +201,7 @@ def denetle(taban, yeni, programlar, esik, tekrar):
     return satirlar, gerileyen
 
 
-def ozet_yaz(satirlar, gerileyen, esik):
+def ozet_yaz(satirlar, gerileyen, esik, kabul):
     yol = os.environ.get("GITHUB_STEP_SUMMARY")
     if not yol:
         return
@@ -186,19 +213,35 @@ def ozet_yaz(satirlar, gerileyen, esik):
             "|---|---:|---:|---:|---:|---|\n")
         for s in satirlar:
             f.write("| %s | %s | %s | %s | %s | %s |\n" % s)
+        for p in gerileyen:
+            if p in kabul:
+                f.write(f"\nKabul edildi: `{p}`. {kabul[p]}\n")
 
 
 def oz_sinama(yol, esik, tekrar):
     """Denetim ölçüyor mu? Gerçek bir gerileme KIRMIZI, aynı derleyici YEŞİL.
 
-    Gerileme yapay bekleme değil: nbody'yi 155'ten 134 ms'ye indiren sabit
-    dizi iyileştirmesi (#534) kendi anahtarıyla kapatılır.
+    Gerileme yapay bekleme değil: `split` dilimleri (#530) kendi anahtarıyla
+    kapatılır, `parse` %70 kadar yavaşlar. Boyu eşikten BÜYÜK olmalı: ilk sürüm
+    #534'ü (nbody) kullanıyordu, geliştirme makinesinde +%16, bir GitHub
+    koşucusunda +%7,8 çıktı ve öz sınama boş yere düştü.
     """
+    ornek = "metin\r\nHız-kabul: nbody: nbody +%16, on program -%30\r\nson"
+    if set(kabulleri_oku(ornek)) != {"nbody"} or kabulleri_oku("Hız-kabul yok"):
+        print("::error::öz sınama: kabul satırı yanlış okundu")
+        return 2
+    for bozuk in ("Hız-kabul: nbdy: yeterince uzun bir gerekçe", "Hız-kabul: nbody: olur"):
+        try:
+            kabulleri_oku(bozuk)
+        except Olculemedi:
+            continue
+        print(f"::error::öz sınama: bozuk kabul satırı geçti: {bozuk}")
+        return 2
     taban = Derleyici("taban", yol)
-    print("[öz sınama] #534 kapalı: nbody gerilemeli")
-    _, g = denetle(taban, Derleyici("yeni", yol, {"TULPAR_NO_SABIT_DIZI": "1"}),
-                   ["nbody"], esik, tekrar)
-    if g != ["nbody"]:
+    print("[öz sınama] #530 kapalı: parse gerilemeli")
+    _, g = denetle(taban, Derleyici("yeni", yol, {"TULPAR_NO_DILIM": "1"}),
+                   ["parse"], esik, tekrar)
+    if g != ["parse"]:
         print("::error::öz sınama: bilinen gerileme YAKALANMADI, denetim bir şey ölçmüyor")
         return 2
     print("[öz sınama] aynı derleyici iki kez: callfn gerilememeli")
@@ -217,6 +260,7 @@ def main():
     ap.add_argument("--program", action="append", choices=list(N))
     ap.add_argument("--esik", type=float, default=8.0, help="yüzde (varsayılan 8)")
     ap.add_argument("--tekrar", type=int, default=5, help="yerleşim başına koşum")
+    ap.add_argument("--kabul-dosyasi", help="PR açıklaması; `Hız-kabul:` satırları okunur")
     ap.add_argument("--oz-sinama", action="store_true")
     a = ap.parse_args()
     try:
@@ -224,16 +268,23 @@ def main():
             return oz_sinama(a.yeni, a.esik, a.tekrar)
         if not a.taban:
             ap.error("--taban gerekli")
+        kabul = {}
+        if a.kabul_dosyasi:
+            kabul = kabulleri_oku(Path(a.kabul_dosyasi).read_text(encoding="utf-8"))
         satirlar, gerileyen = denetle(Derleyici("taban", a.taban), Derleyici("yeni", a.yeni),
                                       a.program or list(N), a.esik, a.tekrar)
     except (Olculemedi, OSError) as e:  # 1 yalnız "gerileme" demek; araç eksikliği 2
         print(f"::error::hız denetimi ölçemedi: {e}")
         return 2
-    ozet_yaz(satirlar, gerileyen, a.esik)
-    if gerileyen:
-        print("::error::hız gerilemesi: " + ", ".join(gerileyen))
+    ozet_yaz(satirlar, gerileyen, a.esik, kabul)
+    for p in gerileyen:
+        if p in kabul:
+            print(f"::warning::hız gerilemesi kabul edildi: {p}: {kabul[p]}")
+    kalan = [p for p in gerileyen if p not in kabul]
+    if kalan:
+        print("::error::hız gerilemesi: " + ", ".join(kalan))
         return 1
-    print("gerileme yok")
+    print("kabul edilmemiş gerileme yok" if gerileyen else "gerileme yok")
     return 0
 
 
