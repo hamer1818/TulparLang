@@ -5,6 +5,7 @@
 #include "llvm_array_shape.hpp"
 #include "llvm_num_types.hpp"
 #include "llvm_backend.hpp"
+#include "../typeinfer/typeinfer.hpp"
 #include "../embedded_libs.h" // Embedded libraries
 #include "../lexer/lexer.hpp"
 #include "../parser/parser.hpp"
@@ -67,6 +68,9 @@ bool firlatabilir(const char *ad) {
       "aot_array_get_fast", "aot_array_set_fast", "aot_array_remove_at",
       "aot_sarr_elem_ptr", "aot_sarr_push_ptr",   "aot_sarr_pop",
       "aot_sarr_remove_at", "aot_math_mod_ptr",   "aot_dilim_index",
+      // Geri cagri yapar ama yeri giriste alip siler (runtime_bindings.cpp).
+      "aot_sort_ptr",      "aot_map_ptr",         "aot_filter_ptr",
+      "aot_reduce_ptr",
       "tulpar.pin_get",    "tulpar.pin_set",      "tulpar.sfa_get",
       "tulpar.sfa_set"};
   return kAdlar.count(ad) != 0;
@@ -1284,8 +1288,7 @@ static const struct {
     {"has", "contains"},        {"index_of", "indexOf"},     {"substr", "substring"},
     {"starts_with", "startsWith"}, {"startswith", "startsWith"},
     {"ends_with", "endsWith"},  {"endswith", "endsWith"},    {"readFile", "read_file"},
-    {"writeFile", "write_file"}, {"sort", nullptr},          {"sorted", nullptr},
-    {"map", nullptr},           {"filter", nullptr},         {"reduce", nullptr},
+    {"writeFile", "write_file"}, {"sorted", "sort"},
     {"slice", nullptr},
 };
 
@@ -1439,6 +1442,10 @@ typedef struct {
 // blogu yok. tests/dist_archive_audit.py bu satirlari da okuyor.
 // ---------------------------------------------------------------------------
 static const TabloBuiltin k_std_builtins[] = {
+    {"sort", "aot_sort_ptr", 2},
+    {"map", "aot_map_ptr", 2},
+    {"filter", "aot_filter_ptr", 2},
+    {"reduce", "aot_reduce_ptr", 3},
     {"bcrypt_hash", "aot_bcrypt_hash_ptr", 2},
     {"bcrypt_verify", "aot_bcrypt_verify_ptr", 2},
     {"bcrypt_cost", "aot_bcrypt_cost_ptr", 1},
@@ -13752,6 +13759,16 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       snprintf(msg, sizeof(msg),
                tulpar::i18n::tr_en("'%s' değişkeni tanımlanmamış", "undefined variable '%s'"),
                node->name);
+      // `map(xs, upper)`: yerlesik islev deger degildir, lambda ile sarilir.
+      if (typeinfer_is_builtin_name(node->name)) {
+        char ipucu[256];
+        snprintf(ipucu, sizeof ipucu,
+                 tulpar::i18n::tr_en("yerleşik işlev değer olarak geçirilemez; sarın: (x) => %s(x)",
+                                     "a built-in cannot be passed as a value; wrap it: (x) => %s(x)"),
+                 node->name);
+        report_codegen_error(backend, node->line, "hata", msg, node->name, ipucu);
+        return llvm_vm_val_int(backend, 0);
+      }
       report_codegen_error_with_suggestion(
           backend, node->line, "hata", msg, node->name,
           tulpar::i18n::tr_en("değişken adını yanlış yazmış olabilirsiniz veya henüz "

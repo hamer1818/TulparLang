@@ -319,6 +319,10 @@ const BuiltinEntry kBuiltins[] = {
     // --- Denetimin bulduğu eksikler (2026-08-25) ---
     // Bu adlar hem codegen'de hem typeinfer'da vardı ama LSP'de yoktu, yani
     // tamamlamada ve hover'da görünmüyorlardı. İmzalar ölçülerek yazıldı.
+    {"sort",         "sort(xs: array, cmp?: (a, b) => int|bool): array", "Diziyi YERINDE artan siralar ve ayni diziyi dondurur. cmp: <0 ya da true = a once; kararli."},
+    {"map",          "map(xs: array, fn: (x) => any): array",       "Her elemana fn uygular, YENI dizi dondurur."},
+    {"filter",       "filter(xs: array, fn: (x) => bool): array",   "fn'in dogru dondugu elemanlardan YENI dizi."},
+    {"reduce",       "reduce(xs: array, fn: (acc, x) => any, init: any): any", "Diziyi soldan tek degere indirger."},
     {"join",         "join(sep: str, xs: array): str",              "Diziyi ayırıcıyla birleştirir. ARGÜMAN SIRASI ayırıcı-önce: join(\"-\", dizi)."},
     {"repeat",       "repeat(s: str, n: int): str",                 "Dizeyi n kez tekrarlar."},
     {"isInt",        "isInt(v): bool",                              "Değer tamsayı mı?"},

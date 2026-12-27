@@ -9,6 +9,11 @@ tags: [moc, stdlib]
 ## Gömülü modüller
 [[Wings]] · [[Router]] · [[ORM]] · [[HTTP Client]] · `http_utils` · `async` · `middleware` · `socket` · `tulpar_api` · `test`
 
+## Dizi işlevleri (yerleşik, modül değil)
+`sort` / `map` / `filter` / `reduce`: `aot_sort_ptr` … (`src/vm/runtime_bindings.cpp`), bağlama `k_std_builtins` tablosundan.
+Karşılaştırıcısız `sort` kutusuz depoda `std::sort`; karşılaştırıcılı yol kendi birleştirme sıralaması, çünkü tutarsız bir
+kullanıcı karşılaştırıcısı `std::sort`'ta bellek dışına çıkar.
+
 ## Yeni modül eklemek
 1. `lib/<ad>.tpr` oluştur
 2. `cmake/EmbedLibraries.cmake`'e `embed_library(...)`

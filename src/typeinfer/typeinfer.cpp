@@ -2677,6 +2677,11 @@ static void register_builtin_signatures(TypeInferContext *ctx) {
       {"shared_get", TYPE_STRING, {TYPE_STRING}},
       {"shared_has", TYPE_BOOL, {TYPE_STRING}},
       {"shared_add", TYPE_BOOL, {TYPE_STRING, TYPE_UNKNOWN, TYPE_INT}},
+      // sort ayni diziyi dondurur; geri cagri alanlar tipsiz (fonksiyon tipi yok).
+      {"sort", TYPE_UNKNOWN, {TYPE_UNKNOWN, TYPE_UNKNOWN}},
+      {"map", TYPE_ARRAY, {TYPE_UNKNOWN, TYPE_UNKNOWN}},
+      {"filter", TYPE_UNKNOWN, {TYPE_UNKNOWN, TYPE_UNKNOWN}},
+      {"reduce", TYPE_UNKNOWN, {TYPE_UNKNOWN, TYPE_UNKNOWN, TYPE_UNKNOWN}},
       {"shared_incr", TYPE_INT, {TYPE_STRING, TYPE_INT}},
       {"shared_del", TYPE_BOOL, {TYPE_STRING}},
       {"shared_ttl", TYPE_INT, {TYPE_STRING}},

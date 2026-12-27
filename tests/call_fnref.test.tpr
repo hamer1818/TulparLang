@@ -115,9 +115,17 @@ func run_lambda_ve_kapanis() {
 var g_bir = (x) => x + 1;
 func _kapanis_fazla() { call(g_bir, 1, 2); }
 func _kapanis_eksik() { call(g_bir); }
+// Mesaj sistem diline bagli (tr_en): iki dilden birinin TAM metni, sayilariyla.
+func _sayi_hatasi(str fn, str beklenen, str alinan) {
+    str m = "";
+    try { call(fn); } catch (e) { m = toString(e); }
+    str tr = "Hatali parametre sayisi. Beklenen: " + beklenen + ", Alinan: " + alinan;
+    str en = "Wrong number of arguments. Expected: " + beklenen + ", got: " + alinan;
+    assert(contains(m, tr) || contains(m, en), fn + ": '" + m + "'");
+}
 func run_kapanis_yanlis_arguman_sayisi() {
-    assert_throws("_kapanis_fazla", "parametre sayisi");
-    assert_throws("_kapanis_eksik", "parametre sayisi");
+    _sayi_hatasi("_kapanis_fazla", "1", "2");
+    _sayi_hatasi("_kapanis_eksik", "1", "0");
 }
 
 // --- thread'ler ayni tabloyu okur -------------------------------------------

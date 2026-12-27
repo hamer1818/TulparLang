@@ -56,6 +56,8 @@ DURUMLAR = [
     ("ic_c_adi", {"a.tpr": 'printf("a");\naot_print_value(1);\n'}, [], 1,
      [("error", "compile", "a.tpr", 1, 1, "no function named 'printf'"),
       ("error", "compile", "a.tpr", 2, 1, "no function named 'aot_print_value'")]),
+    ("yerlesik_deger", {"a.tpr": 'json s = map(["a"], upper);\n'}, [], 1,
+     [("error", "compile", "a.tpr", 1, 21, "undefined variable 'upper'")]),
     ("utf8_yol", {"şehir.tpr": 'str s = "ğ\\"";\nprint(yokk);\n'}, [], 1,
      [("error", "compile", "şehir.tpr", 2, 7, "undefined variable 'yokk'")]),
 ]

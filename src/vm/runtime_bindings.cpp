@@ -13324,7 +13324,9 @@ VMValue aot_call_closure(ObjClosure *cls, VMValue *args, int argc) {
     {
       char _b[160];
       std::snprintf(_b, sizeof _b,
-                    "Calisma Zamani Hatasi: Hatali parametre sayisi. Beklenen: %d, Alinan: %d",
+                    tulpar::i18n::tr_en(
+                        "Calisma Zamani Hatasi: Hatali parametre sayisi. Beklenen: %d, Alinan: %d",
+                        "Runtime Error: Wrong number of arguments. Expected: %d, got: %d"),
                     cls->arity, argc);
       aot_runtime_error(_b);
     }
@@ -13337,6 +13339,292 @@ VMValue aot_call_closure(ObjClosure *cls, VMValue *args, int argc) {
                                              "closure parameter count"),
                          argc);
   return result;
+}
+
+// ============================================================================
+// sort / map / filter / reduce (2026-12-27)
+//
+//   sort(dizi)            yerinde, artan; ayni diziyi dondurur
+//   sort(dizi, fn(a, b))  fn sayi donerse JS gibi (<0: a once), bool donerse
+//                         "a, b'den once mi"; KARARLI (birlestirme siralamasi)
+//   map(dizi, fn(x)) / filter(dizi, fn(x))   YENI dizi
+//   reduce(dizi, fn(birikim, x), ilk)
+//
+// Geri cagri diziyi degistirebilir ya da firlatabilir (longjmp): gecislerde
+// uzunluk her adimda yeniden okunur; sort anlik goruntu uzerinde calisir ve
+// yalniz sonunda yazar, yani firlatan karsilastirici diziyi BOZMAZ (malloc'lu
+// gecici tampon o durumda sizar). Kutusuz depo (i32/i64/double/dizgi) ayni
+// kalir: siralama eleman turlerini degistirmez. Hata satiri: geri cagri
+// aot_hata_yeri'ni sildigi icin girisde saklanir.
+// ============================================================================
+static VMValue seq_hata(const char *yer, const char *tr, const char *en) {
+  aot_hata_yeri = yer;
+  aot_runtime_error(tulpar::i18n::tr_en(tr, en));
+  aot_hata_yeri = nullptr;
+  return VM_VOID();
+}
+
+static inline bool seq_dogru(VMValue v) {
+  return IS_BOOL(v) ? AS_BOOL(v) != 0 : v.as.int_val != 0;
+}
+
+static inline VMValue seq_cagir1(VMValue fn, VMValue x) {
+  return aot_call_dynamic_n(fn, &x, 1);
+}
+
+static inline bool seq_fn_mi(VMValue v) {
+  return IS_STRING(v) ||
+         (IS_OBJ(v) && AS_OBJ(v) && (fnref_of(AS_OBJ(v)) || AS_OBJ(v)->type == OBJ_CLOSURE));
+}
+
+// Geri cagrinin parametre sayisi tutmuyorsa ilk elemandan ONCE, cagri yeriyle
+// soyle (fnref eksik argumani sessizce 0 sayardi). Adla gecen (dizgi) ya da
+// arity'si bilinmeyen (-1) hedef denetlenmez.
+static bool seq_arite(const char *yer, VMValue fn, int argc, const char *ad) {
+  if (!IS_OBJ(fn)) return true;
+  int ar = -1;
+  if (AOTFnRef *e = fnref_of(AS_OBJ(fn))) ar = e->arity;
+  else if (AS_OBJ(fn)->type == OBJ_CLOSURE) ar = AS_CLOSURE(fn)->arity;
+  if (ar < 0 || ar == argc) return true;
+  char b[192];
+  snprintf(b, sizeof b,
+           tulpar::i18n::tr_en("Calisma Zamani Hatasi: %s() fonksiyonu %d parametre almali, verilen %d aliyor",
+                               "Runtime Error: %s() callback must take %d parameter(s), this one takes %d"),
+           ad, argc, ar);
+  seq_hata(yer, b, b);
+  return false;
+}
+
+// Dizi ya da struct dizisi; degilse -1.
+static inline long long seq_uzunluk(VMValue v) {
+  if (IS_ARRAY(v)) return AS_ARRAY(v)->count;
+  if (IS_STRUCT_ARRAY(v)) return AS_STRUCT_ARRAY(v)->count;
+  return -1;
+}
+static inline VMValue seq_al(VMValue v, long long i) {
+  if (IS_ARRAY(v)) return arr_get(AS_ARRAY(v), i);
+  return vm_get_element(v, VM_INT(i));
+}
+
+// Kararli birlestirme siralamasi. `once(a, b)`: a kesin olarak b'den once mi.
+// Tutarsiz karsilastirici yanlis sira verir ama bellek disina cikmaz
+// (std::sort'ta bu tanimsiz davranis).
+extern "C++" {  // sablon C baglantisinda olamaz
+template <class T, class Once>
+static void seq_birlestir(T *v, T *t, size_t n, Once once) {
+  const size_t kKosu = 8;
+  for (size_t b = 0; b < n; b += kKosu) {
+    const size_t son = b + kKosu < n ? b + kKosu : n;
+    for (size_t i = b + 1; i < son; i++) {
+      T x = v[i];
+      size_t j = i;
+      while (j > b && once(x, v[j - 1])) { v[j] = v[j - 1]; j--; }
+      v[j] = x;
+    }
+  }
+  T *kay = v, *hed = t;
+  for (size_t g = kKosu; g < n; g *= 2) {
+    for (size_t b = 0; b < n; b += 2 * g) {
+      const size_t m = b + g < n ? b + g : n, son = b + 2 * g < n ? b + 2 * g : n;
+      size_t i = b, j = m, k = b;
+      while (i < m && j < son) hed[k++] = once(kay[j], kay[i]) ? kay[j++] : kay[i++];
+      while (i < m) hed[k++] = kay[i++];
+      while (j < son) hed[k++] = kay[j++];
+    }
+    T *g2 = kay; kay = hed; hed = g2;
+  }
+  if (kay != v) memcpy((void *)v, (const void *)kay, n * sizeof(T));
+}
+
+}  // extern "C++"
+
+// NaN'lar sonda: `<` NaN'la tam sira degil.
+static inline bool seq_double_once(double a, double b) {
+  if (a != a) return false;
+  if (b != b) return true;
+  return a < b;
+}
+static inline bool seq_str_once(const ObjString *a, const ObjString *b) {
+  const int n = a->length < b->length ? a->length : b->length;
+  const int c = memcmp(a->chars, b->chars, (size_t)n);
+  return c ? c < 0 : a->length < b->length;
+}
+
+struct SeqKutu {
+  VMValue v;
+  int sira;  // eski yer (struct dizisi satirlari icin)
+};
+
+static bool seq_karsilastirici_once(VMValue fn, VMValue a, VMValue b) {
+  VMValue ar[2] = {a, b};
+  const VMValue r = aot_call_dynamic_n(fn, ar, 2);
+  if (IS_BOOL(r)) return AS_BOOL(r) != 0;
+  if (IS_INT(r)) return AS_INT(r) < 0;
+  if (IS_FLOAT(r)) return AS_FLOAT(r) < 0;
+  aot_runtime_error(tulpar::i18n::tr_en(
+      "Calisma Zamani Hatasi: sort karsilastiricisi sayi ya da bool dondurmeli",
+      "Runtime Error: sort comparator must return a number or a bool"));
+  return false;
+}
+
+VMValue aot_sort_ptr(VMValue *dizi, VMValue *fnp) {
+  const char *yer = aot_hata_yeri;
+  aot_hata_yeri = nullptr;
+  const VMValue d = *dizi, fn = *fnp;
+  const bool varsayilan = IS_INT(fn) && AS_INT(fn) == 0;  // eksik arguman 0 gelir
+  const long long n = seq_uzunluk(d);
+  if (n < 0)
+    return seq_hata(yer, "Calisma Zamani Hatasi: sort() bir dizi bekler",
+                    "Runtime Error: sort() expects an array");
+  if (!varsayilan && !seq_fn_mi(fn))
+    return seq_hata(yer, "Calisma Zamani Hatasi: sort() ikinci argumani bir fonksiyon olmali",
+                    "Runtime Error: sort() second argument must be a function");
+  if (varsayilan && IS_STRUCT_ARRAY(d))
+    return seq_hata(yer, "Calisma Zamani Hatasi: struct dizisi icin karsilastirici verin: sort(d, (a, b) => a.x - b.x)",
+                    "Runtime Error: sorting structs needs a comparator: sort(d, (a, b) => a.x - b.x)");
+  if (!varsayilan && !seq_arite(yer, fn, 2, "sort")) return VM_VOID();
+  if (n < 2) return d;
+
+  ObjArray *a = IS_ARRAY(d) ? AS_ARRAY(d) : nullptr;
+  if (varsayilan && a->idata) {
+    if (a->elem_bits == 32) {
+      int32_t *p = (int32_t *)a->idata;
+      std::sort(p, p + n);
+      return d;
+    }
+    if (a->elem_bits == ARR_ELEM_F64) {
+      double *p = (double *)a->idata;
+      std::sort(p, p + n, seq_double_once);
+      return d;
+    }
+    if (a->elem_bits == ARR_ELEM_STR) {
+      ObjString **p = (ObjString **)a->idata;
+      std::sort(p, p + n, seq_str_once);
+      return d;
+    }
+    std::sort(a->idata, a->idata + n);
+    return d;
+  }
+
+  if (varsayilan) {
+    bool sayi = true, dizgi = true, mantik = true;
+    for (long long i = 0; i < n; i++) {
+      const VMValue v = a->items_[i];
+      sayi = sayi && (IS_INT(v) || IS_FLOAT(v));
+      dizgi = dizgi && IS_STRING(v);
+      mantik = mantik && IS_BOOL(v);
+    }
+    if (!sayi && !dizgi && !mantik)
+      return seq_hata(yer, "Calisma Zamani Hatasi: sort() elemanlari ayni turden (sayi, dizgi ya da bool) olmali; yoksa karsilastirici verin",
+                      "Runtime Error: sort() needs elements of one kind (numbers, strings or bools), or a comparator");
+  }
+
+  SeqKutu *k = (SeqKutu *)malloc(sizeof(SeqKutu) * (size_t)n * 2);
+  if (!k) { dizi_bellek_hatasi(); return d; }
+  for (long long i = 0; i < n; i++) k[i] = {seq_al(d, i), (int)i};
+  if (varsayilan) {
+    seq_birlestir(k, k + n, (size_t)n, [](const SeqKutu &x, const SeqKutu &y) {
+      if (IS_STRING(x.v)) return seq_str_once(AS_STRING(x.v), AS_STRING(y.v));
+      if (IS_BOOL(x.v)) return AS_BOOL(x.v) < AS_BOOL(y.v);
+      if (IS_INT(x.v) && IS_INT(y.v)) return AS_INT(x.v) < AS_INT(y.v);
+      return seq_double_once(IS_INT(x.v) ? (double)AS_INT(x.v) : AS_FLOAT(x.v),
+                             IS_INT(y.v) ? (double)AS_INT(y.v) : AS_FLOAT(y.v));
+    });
+  } else {
+    seq_birlestir(k, k + n, (size_t)n, [fn](const SeqKutu &x, const SeqKutu &y) {
+      return seq_karsilastirici_once(fn, x.v, y.v);
+    });
+  }
+  // Karsilastirici diziyi degistirdiyse (push/pop) yazma: hangi eleman nerede
+  // artik belirsiz.
+  if (seq_uzunluk(d) != n) {
+    free(k);
+    return seq_hata(yer, "Calisma Zamani Hatasi: sort karsilastiricisi diziyi degistirdi",
+                    "Runtime Error: the sort comparator modified the array");
+  }
+  if (a) {
+    // vm_array_set: depo turu ve yazma bariyeri orada (elemanlar zaten kapta).
+    for (long long i = 0; i < n; i++) vm_array_set(a, (int)i, k[i].v);
+  } else {
+    ObjStructArray *sa = AS_STRUCT_ARRAY(d);
+    const size_t esz = sarr_esz(sa);
+    char *kopya = (char *)malloc(esz * (size_t)n + 1);
+    if (kopya) {
+      memcpy(kopya, sarr_elem_at(sa, 0), esz * (size_t)n);
+      for (long long i = 0; i < n; i++)
+        memcpy(sarr_elem_at(sa, i), kopya + esz * (size_t)k[i].sira, esz);
+      free(kopya);
+    } else {
+      dizi_bellek_hatasi();
+    }
+  }
+  free(k);
+  return d;
+}
+
+// map/filter/reduce ortak giris denetimi.
+static bool seq_giris(const char *yer, VMValue d, VMValue fn, const char *ad, int argc) {
+  const bool dizi = seq_uzunluk(d) >= 0;
+  if (dizi && seq_fn_mi(fn)) return seq_arite(yer, fn, argc, ad);
+  char b[192];
+  snprintf(b, sizeof b,
+           dizi ? tulpar::i18n::tr_en("Calisma Zamani Hatasi: %s() ikinci argumani bir fonksiyon olmali",
+                                      "Runtime Error: %s() second argument must be a function")
+                : tulpar::i18n::tr_en("Calisma Zamani Hatasi: %s() bir dizi bekler",
+                                      "Runtime Error: %s() expects an array"),
+           ad);
+  seq_hata(yer, b, b);
+  return false;
+}
+
+VMValue aot_map_ptr(VMValue *dizi, VMValue *fnp) {
+  const char *yer = aot_hata_yeri;
+  aot_hata_yeri = nullptr;
+  const VMValue d = *dizi, fn = *fnp;
+  if (!seq_giris(yer, d, fn, "map", 1)) return VM_VOID();
+  VMValue out = VM_OBJ((Obj *)vm_allocate_array_aot_wrapper(nullptr));
+  for (long long i = 0; i < seq_uzunluk(d); i++) {
+    VMValue r = seq_cagir1(fn, seq_al(d, i));
+    aot_array_push(&out, &r);
+  }
+  return out;
+}
+
+VMValue aot_filter_ptr(VMValue *dizi, VMValue *fnp) {
+  const char *yer = aot_hata_yeri;
+  aot_hata_yeri = nullptr;
+  const VMValue d = *dizi, fn = *fnp;
+  if (!seq_giris(yer, d, fn, "filter", 1)) return VM_VOID();
+  if (IS_STRUCT_ARRAY(d)) {  // sonuc da ayni yerlesimde struct dizisi
+    ObjStructArray *sa = AS_STRUCT_ARRAY(d);
+    VMValue out = sa->elem_size > 0
+                      ? aot_sarr_new_layout(sa->type_name, sa->field_count, sa->field_names,
+                                            sa->field_types, sa->elem_size)
+                      : aot_sarr_new(sa->type_name, sa->field_count, sa->field_names, sa->field_types);
+    for (long long i = 0; i < sa->count; i++)
+      if (seq_dogru(seq_cagir1(fn, seq_al(d, i))) && i < sa->count)
+        aot_sarr_push_ptr(&out, (const int64_t *)sarr_elem_at(sa, i));
+    return out;
+  }
+  VMValue out = VM_OBJ((Obj *)vm_allocate_array_aot_wrapper(nullptr));
+  for (long long i = 0; i < seq_uzunluk(d); i++) {
+    VMValue x = seq_al(d, i);
+    if (seq_dogru(seq_cagir1(fn, x))) aot_array_push(&out, &x);
+  }
+  return out;
+}
+
+VMValue aot_reduce_ptr(VMValue *dizi, VMValue *fnp, VMValue *ilk) {
+  const char *yer = aot_hata_yeri;
+  aot_hata_yeri = nullptr;
+  const VMValue d = *dizi, fn = *fnp;
+  if (!seq_giris(yer, d, fn, "reduce", 2)) return VM_VOID();
+  VMValue ar[2] = {*ilk, VM_VOID()};
+  for (long long i = 0; i < seq_uzunluk(d); i++) {
+    ar[1] = seq_al(d, i);
+    ar[0] = aot_call_dynamic_n(fn, ar, 2);
+  }
+  return ar[0];
 }
 
 #ifdef __cplusplus
