@@ -982,6 +982,9 @@ if [ "$ACTION" = "suites" ]; then
     # `tulpar check --json` (2026-12-27): yapay zeka araclarinin okudugu cikti.
     kapi_kuyruk "check --json kapisi basarisiz!" python3 tests/check_json.py
 
+    # Dongu turunda kurulan gecicilerin geri alinmasi (sarkan deger + pozitif kontrol).
+    kapi_kuyruk "Dongu geri almasi basarisiz!" bash tests/dongu_geri.sh ./tulpar
+
     # Yapay zeka yazim olcumunun gorevleri ve denetleyicisi (ucretsiz ayak, API yok).
     kapi_kuyruk "Yapay zeka olcum gorevleri basarisiz!" python3 benchmarks/ai/olc.py --dogrula
 

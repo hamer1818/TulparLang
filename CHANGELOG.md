@@ -13,6 +13,12 @@ tag still works;
 
 ## [Unreleased]
 
+### Eklendi — döngüde kendiliğinden bellek geri alma
+
+- Turda kurulan geçici dizgi, dizi ve nesneler dışarı kaçmıyorsa her turda bırakılıyor; `@frame` yazmak gerekmiyor.
+  2 milyon küçük nesne kuran döngü: 666 → 13 MB, 388 → 187 ms (aynı makinede C 93 ms).
+- Dışarıdaki listeye nesne ekleyen ya da dışarıdaki dizgiyi büyüten döngü eskisi gibi. Kapatma: `TULPAR_NO_DONGU_GERI=1`.
+
 ### Düzeltildi — bozuk JSON, uzun girdi satırı
 
 - **`fromJson("[}")` belleği bitene kadar büyüyordu**; `[[[[…` yığını taşırıyordu. HTTP gövdesi de bu yoldan geçtiği için

@@ -1,0 +1,169 @@
+import "test";
+// Dongu turunda kurulan geciciler tur sonunda kendiliginden birakilir
+// (src/aot/llvm_dongu_geri.cpp). Buradaki her deger geri almadan sag cikmali;
+// paket zehir kipinde de kosulur (tests/dongu_geri.sh).
+struct Kisi { str ad; int yas; }
+
+func kucuk(int i): str { return "k" + toString(i); }
+func ekle(json kap, int i) { push(kap, {"i": i}); }
+func yan(json kap) { push(kap, "yan"); return len(kap); }
+
+func bellek_sabit(): int {
+    int t = 0;
+    for (int i = 0; i < 200000; i++) {
+        json p = {"x": i, "ad": "n" + toString(i)};
+        t = t + p["x"] + len(p["ad"]);
+    }
+    return t;
+}
+func t_bellek() {
+    json a = mem_stats();
+    int once = a["arena_used"]; int nesne = a["untracked_objects"];
+    int t = bellek_sabit();
+    json b = mem_stats();
+    int sonra = b["arena_used"]; int nesne2 = b["untracked_objects"];
+    assert_eq_int(t, 20001188890);
+    assert(sonra - once < 100000, "dizgiler birikti");
+    assert(nesne2 - nesne < 100, "nesneler birikti");
+    assert_eq_int(b["checkpoint_depth"], a["checkpoint_depth"]);
+}
+func ara(json l, str ad) {
+    for (int i = 0; i < len(l); i++) {
+        str aranan = "k" + toString(i);
+        if (aranan == ad) { return l[i]; }
+    }
+    return null;
+}
+func kur(int n) {
+    int i = 0;
+    while (true) {
+        json o = {"no": i, "ic": [kucuk(i), kucuk(i + 1)]};
+        if (i == n) { return o; }
+        i++;
+    }
+}
+func t_donus() {
+    json l = [];
+    for (int i = 0; i < 50; i++) { push(l, {"ad": kucuk(i)}); }
+    json b = ara(l, "k7");
+    b["ad"] = "degisti";            // paylasim korunur: kopya degil
+    assert_eq_str(l[7]["ad"], "degisti");
+    json k = kur(40);
+    for (int i = 0; i < 1000; i++) { str c = "cop" + toString(i); if (len(c) < 0) { print(c); } }
+    assert_eq_str(toString(k), "{\"no\": 40, \"ic\": [\"k40\", \"k41\"]}");
+}
+func t_disari() {
+    json l = []; str son = ""; json m = {}; int say = 0;
+    for (int i = 0; i < 300; i++) {
+        json o = {"i": i};
+        push(l, o);
+        o["i"] = i * 2;             // paylasim: listede de gorunur
+        son = "s" + toString(i);
+        m["a" + toString(i % 5)] = i;
+        say = say + len(son);
+    }
+    assert_eq_int(l[299]["i"], 598);
+    assert_eq_str(son, "s299");
+    assert_eq_str(toString(m), "{\"a0\": 295, \"a1\": 296, \"a2\": 297, \"a3\": 298, \"a4\": 299}");
+    assert_eq_int(say, 1090);
+    json n = {};
+    for (int i = 0; i < 300; i++) { n["a" + toString(i % 5)] = i; }
+    assert_eq_str(toString(n), "{\"a0\": 295, \"a1\": 296, \"a2\": 297, \"a3\": 298, \"a4\": 299}");
+}
+func t_yardimci() {
+    json dis = []; int t = 0;
+    for (int i = 0; i < 200; i++) {
+        json ic = [];
+        ekle(ic, i); ekle(ic, i + 1); yan(ic);
+        t = t + ic[1]["i"] + len(ic);
+        if (i % 50 == 0) { ekle(dis, i); }
+    }
+    assert_eq_int(t, 20700);
+    assert_eq_str(toString(dis), "[{\"i\": 0}, {\"i\": 50}, {\"i\": 100}, {\"i\": 150}]");
+}
+// `int` yerele calisma zamaninda dizgi dusebilir: sarkmamali.
+func t_yanlis_tip() {
+    int x = 0; json son = null;
+    for (int i = 0; i < 20; i++) { json o = {"s": "metin" + toString(i)}; x = o["s"]; }
+    for (int i = 0; i < 100; i++) { str c = "cop-cop" + toString(i); if (len(c) < 0) { print(c); } }
+    assert_eq_str(toString(x), "metin19");
+}
+func patla(int i) {
+    for (int j = 0; j < 10; j++) {
+        str s = "ic" + toString(j);
+        if (j == 5 && i % 3 == 0) { throw {"neden": s, "i": i}; }
+    }
+}
+func t_istisna() {
+    int yakalanan = 0; str son = "";
+    for (int i = 0; i < 100; i++) {
+        try { patla(i); }
+        catch (e) { yakalanan++; if (i == 99) { son = e["neden"] + toString(e["i"]); } }
+    }
+    assert_eq_int(yakalanan, 34);
+    assert_eq_str(son, "ic599");
+    json e2 = null;
+    try { patla(3); } catch (e) { e2 = e; }
+    for (int i = 0; i < 1000; i++) { str c = "cop" + toString(i); if (len(c) < 0) { print(c); } }
+    assert_eq_str(toString(e2), "{\"neden\": \"ic5\", \"i\": 3}");
+    json m = mem_stats();
+    assert_eq_int(m["checkpoint_depth"], 0);
+    // Calisma zamani hatasi da ayni yoldan.
+    int h = 0;
+    for (int i = 0; i < 100; i++) {
+        try { json a = [toString(i)]; str q = a[i + 1]; } catch (e) { h++; }
+    }
+    assert_eq_int(h, 100);
+}
+func t_akis() {
+    int t = 0;
+    for (int i = 0; i < 100; i++) {
+        str s = "x" + toString(i);
+        if (i % 2 == 0) { continue; }
+        if (i > 90) { break; }
+        for (x in split("a,b,c", ",")) { str y = x + s; if (x == "b") { break; } t = t + len(y); }
+    }
+    assert_eq_int(t, 175);
+    int u = 0;
+    for (h in "merhaba") { str k = h + "!"; u = u + len(k); }
+    assert_eq_int(u, 14);
+    int n = 0;
+    while (len("a" + toString(n)) < 4) { str z = "z" + toString(n); n = n + 1; }
+    assert_eq_int(n, 100);
+}
+func ozyine(int d): int {
+    int t = 0;
+    for (int i = 0; i < 2; i++) {
+        str s = "d" + toString(d);
+        t = t + len(s);
+        if (d < 40 && i == 0) { t = t + ozyine(d + 1); }
+    }
+    return t;
+}
+func t_ozyine() {                    // 32 noktadan derin: birikir ama dogru
+    assert_eq_int(ozyine(0), 226);
+    json m = mem_stats();
+    assert_eq_int(m["checkpoint_depth"], 0);
+}
+func t_struct() {
+    json ks = []; int t = 0;
+    for (int i = 0; i < 100; i++) { Kisi k = {ad: kucuk(i), yas: i}; push(ks, k); }
+    for (k in ks) { str e = k.ad + "-" + toString(k.yas); t = t + len(e); }
+    assert_eq_str(ks[99]["ad"], "k99");
+    assert_eq_int(t, 580);
+}
+func t_nokta() {                     // kullanicinin noktasi icinde
+    int w = arena_save(); int t = bellek_sabit(); str s = persist(kucuk(t % 10)); arena_drop(w);
+    assert_eq_str(s, "k0");
+}
+test("bellek sabit", t_bellek);
+test("donus", t_donus);
+test("disari kacan", t_disari);
+test("yardimci fonksiyon", t_yardimci);
+test("yanlis tip", t_yanlis_tip);
+test("istisna", t_istisna);
+test("break/continue/for-in", t_akis);
+test("ozyineleme", t_ozyine);
+test("struct", t_struct);
+test("kullanici noktasi", t_nokta);
+test_summary();
