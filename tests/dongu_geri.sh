@@ -9,5 +9,5 @@ TULPAR_ARENA_ZEHIR=1 "$T" "$P" > /dev/null 2>&1 || { echo "HATA: zehir kipinde d
 if cikti=$(TULPAR_NO_DONGU_GERI=1 "$T" "$P" 2>&1); then
   echo "HATA: geri alma kapaliyken bellek testi yine gecti"; exit 1
 fi
-[ "$(printf '%s\n' "$cikti" | grep -c '^  FAIL')" = 1 ] || { echo "HATA: kapaliyken yalniz bellek testi dusmeliydi"; exit 1; }
-echo "dongu geri almasi: zehir temiz, kapali kipte bellek testi kirmizi"
+[ "$(printf '%s\n' "$cikti" | grep -c '^  FAIL')" = 2 ] || { echo "HATA: kapaliyken yalniz iki bellek testi dusmeliydi"; exit 1; }
+echo "dongu geri almasi: zehir temiz, kapali kipte iki bellek testi kirmizi"

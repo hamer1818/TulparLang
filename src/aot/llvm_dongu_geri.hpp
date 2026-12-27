@@ -28,9 +28,8 @@ struct DonguOrtam {
 struct DonguOzet {
   bool guvenli = true;
   bool ayirir = false;
-  unsigned long long yazilan = 0;  // icine nesne yazilan parametreler
   bool operator==(const DonguOzet &o) const {
-    return guvenli == o.guvenli && ayirir == o.ayirir && yazilan == o.yazilan;
+    return guvenli == o.guvenli && ayirir == o.ayirir;
   }
 };
 

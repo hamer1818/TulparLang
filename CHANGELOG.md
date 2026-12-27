@@ -15,9 +15,13 @@ tag still works;
 
 ### Eklendi — döngüde kendiliğinden bellek geri alma
 
-- Turda kurulan geçici dizgi, dizi ve nesneler dışarı kaçmıyorsa her turda bırakılıyor; `@frame` yazmak gerekmiyor.
+- Turda kurulan geçici dizgi, dizi ve nesneler her turda bırakılıyor; `@frame` yazmak gerekmiyor.
   2 milyon küçük nesne kuran döngü: 666 → 13 MB, 388 → 187 ms (aynı makinede C 93 ms).
-- Dışarıdaki listeye nesne ekleyen ya da dışarıdaki dizgiyi büyüten döngü eskisi gibi. Kapatma: `TULPAR_NO_DONGU_GERI=1`.
+- Dışarıdaki listeye ya da sözlüğe nesne ekleyen döngüde de geçiciler bırakılıyor, eklenen nesne paylaşılıyor.
+  1 milyon satırdan 10 binini saklayan döngü: 525 → 13 MB, 313 → 127 ms (C 155 ms).
+- `push(liste, p)` sonrası `p` üzerindeki değişiklik, `p` `fromJson` / `split` / `keys` sonucuysa listede görünmüyordu;
+  artık `{...}` ile kurulan nesne gibi paylaşılıyor.
+- Dışarıdaki dizgiyi büyüten döngü eskisi gibi. Kapatma: `TULPAR_NO_DONGU_GERI=1`.
 
 ### Düzeltildi — bozuk JSON, uzun girdi satırı
 

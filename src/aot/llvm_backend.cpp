@@ -3310,7 +3310,7 @@ static bool fonk_nokta_aciyor(LLVMBackend *backend) {
 struct AcikDongu {
   ASTNode_C *dongu;
   ASTNode_C *fn;
-  LLVMValueRef no;     // i32: aot_dongu_ac sonucu
+  LLVMValueRef no;     // i32: aot_dongu_basla sonucu
   LLVMValueRef yuva;   // i32 alloca
   const char *forin;   // tur degiskeni: her turda taze, bariyersiz
 };
@@ -17927,12 +17927,19 @@ static bool dongu_geri_ile_uret(LLVMBackend *backend, ASTNode_C *node) {
   for (const AcikDongu &d : g_acik_dongu)
     if (d.dongu == node) return false;
   if (!dongu_geri_uygun(backend, node)) return false;
-  LLVMTypeRef p[] = {backend->ptr_type};
-  LLVMTypeRef ft = LLVMFunctionType(backend->int32_type, p, 1, 0);
-  LLVMValueRef f = LLVMGetNamedFunction(backend->module, "aot_dongu_ac");
-  if (!f) f = LLVMAddFunction(backend->module, "aot_dongu_ac", ft);
+  LLVMTypeRef p[] = {backend->ptr_type, backend->ptr_type};
+  LLVMTypeRef ft = LLVMFunctionType(backend->int32_type, p, 2, 0);
+  LLVMValueRef f = LLVMGetNamedFunction(backend->module, "aot_dongu_basla");
+  if (!f) f = LLVMAddFunction(backend->module, "aot_dongu_basla", ft);
+  // Dongunun olcumu (runtime DonguYeri, 24 bayt sifir).
+  LLVMTypeRef yt = LLVMArrayType(LLVMInt64TypeInContext(backend->context), 3);
+  LLVMValueRef yer = LLVMAddGlobal(backend->module, yt, "dongu.yer");
+  LLVMSetInitializer(yer, LLVMConstNull(yt));
+  LLVMSetLinkage(yer, LLVMInternalLinkage);
+  LLVMSetAlignment(yer, 8);
   LLVMValueRef yuva = llvm_build_alloca_at_entry(backend, backend->int32_type, "dongu.derin");
-  LLVMValueRef no = LLVMBuildCall2(backend->builder, ft, f, &yuva, 1, "dongu.no");
+  LLVMValueRef args[] = {yuva, yer};
+  LLVMValueRef no = LLVMBuildCall2(backend->builder, ft, f, args, 2, "dongu.no");
   g_acik_dongu.push_back({node, backend->current_function_node, no, yuva, dongu_forin_adi(node)});
   codegen_statement(backend, node);
   g_acik_dongu.pop_back();
