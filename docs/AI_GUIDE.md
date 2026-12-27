@@ -227,6 +227,35 @@ print(total);
 // 7890
 ```
 
+## Sorting and transforming arrays
+
+`sort(xs)` sorts **in place** (ascending, stable) and returns the same array. `sort(xs, cmp)` takes a
+comparator returning a number (negative = `a` first) or a bool (`true` = `a` first).
+`map(xs, fn)` and `filter(xs, fn)` return a new array; `reduce(xs, fn, init)` takes `(acc, x)`.
+All four also work as methods. Callbacks get only the element (no index), and a built-in must be
+wrapped: `map(names, (s) => upper(s))`.
+
+```tpr
+struct User { str name; int age; }
+int[] xs = [5, 2, 9];
+sort(xs);
+print(xs, sort(xs, (a, b) => b - a));
+json us = [];
+User u1 = { name: "Ada", age: 36 };
+User u2 = { name: "Can", age: 20 };
+push(us, u1);
+push(us, u2);
+sort(us, (a, b) => a.age - b.age);
+print(us[0].name, map(us, (u) => u.name));
+print(xs.filter((x) => x > 2).map((x) => x * 10));
+print(reduce(xs, (sum, x) => sum + x, 0));
+// output:
+// [2, 5, 9] [9, 5, 2]
+// Can ["Can", "Ada"]
+// [90, 50]
+// 16
+```
+
 ## Concurrency
 
 ```tpr
@@ -280,7 +309,7 @@ Import your own file `utils.tpr` with `import "utils";`, or `import "utils" as u
 
 | You want | Write instead |
 |---|---|
-| `sort`, `map`, `filter`, `reduce` | A loop (insertion or quick sort by hand) |
+| `sorted`, `find`, `some`, `every`, `zip`, comprehensions | `sort`, `filter`, `reduce` or a loop |
 | `class`, `interface`, `trait`, inheritance | `struct` + methods + free functions |
 | Default, named or variadic parameters; overloading | Separate function names |
 | `a[1:3]`, `slice`, `x in xs` as a test, `...spread` | Loop with `push`, `contains(xs, x)` |

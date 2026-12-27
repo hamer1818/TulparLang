@@ -1,0 +1,182 @@
+import "test";
+
+struct V { int x; float y; }
+struct Kisi { str ad; int yas; }
+
+func buyuk(int n): bool { return n > 2; }
+func kare(int n): int { return n * n; }
+func topla(a, b) { return a + b; }
+func azalan(int a, int b): int { return b - a; }
+
+func t_sort_dogal() {
+    int[] a = [5, 3, 9, 1, 3];
+    sort(a);
+    assert_eq_str(toString(a), "[1, 3, 3, 5, 9]");
+    float[] f = [2.5, -1.0, 0.5];
+    sort(f);
+    assert_eq_str(toString(f), "[-1, 0.5, 2.5]");
+    str[] s = ["pera", "elma", "el", "Zeytin"];
+    sort(s);
+    assert_eq_str(join(",", s), "Zeytin,el,elma,pera");
+    json k = [3, 1.5, 2];
+    sort(k);
+    assert_eq_str(toString(k), "[1.5, 2, 3]");
+    int[] genis = [9000000000, 5, -9000000000];
+    sort(genis);
+    assert_eq_str(toString(genis), "[-9000000000, 5, 9000000000]");
+    json b = [true, false, true];
+    sort(b);
+    assert_eq_str(toString(b), "[false, true, true]");
+    int[] bos = [];
+    assert_eq_int(len(sort(bos)), 0);
+}
+
+func t_sort_karsilastirici() {
+    int[] a = [5, 3, 9, 1];
+    sort(a, (x, y) => y - x);
+    assert_eq_str(toString(a), "[9, 5, 3, 1]");
+    sort(a, (x, y) => x < y);
+    assert_eq_str(toString(a), "[1, 3, 5, 9]");
+    sort(a, azalan);
+    assert_eq_str(toString(a), "[9, 5, 3, 1]");
+    a.sort();
+    assert_eq_int(a[0], 1);
+    float[] f = [0.2, 0.1, 0.3];
+    sort(f, (x, y) => x - y);
+    assert_eq_str(toString(f), "[0.1, 0.2, 0.3]");
+}
+
+func t_sort_kararli() {
+    json xs = [];
+    for (int i = 0; i < 200; i++) { push(xs, {"k": i % 7, "s": i}); }
+    sort(xs, (a, b) => a["k"] - b["k"]);
+    bool tamam = true;
+    for (int i = 1; i < 200; i++) {
+        int ka = xs[i - 1]["k"];
+        int kb = xs[i]["k"];
+        int sa = xs[i - 1]["s"];
+        int sb = xs[i]["s"];
+        if (ka > kb || (ka == kb && sa > sb)) { tamam = false; }
+    }
+    assert(tamam, "kararli ve sirali");
+}
+
+func t_sort_buyuk() {
+    int[] a = [];
+    int x = 12345;
+    int toplam = 0;
+    for (int i = 0; i < 5000; i++) {
+        x = (x * 1103515245 + 12345) % 2147483648;
+        push(a, x % 1000);
+        toplam += x % 1000;
+    }
+    sort(a, (p, q) => p - q);
+    bool sirali = true;
+    int t2 = a[0];
+    for (int i = 1; i < len(a); i++) {
+        if (a[i - 1] > a[i]) { sirali = false; }
+        t2 += a[i];
+    }
+    assert(sirali, "sirali");
+    assert_eq_int(t2, toplam);
+}
+
+func t_struct() {
+    V[] vs = [];
+    for (int i = 0; i < 5; i++) { V v = { x: (i * 3) % 5, y: 0.5 }; push(vs, v); }
+    sort(vs, (a, b) => a.x - b.x);
+    assert_eq_int(vs[0].x, 0);
+    assert_eq_int(vs[4].x, 4);
+    V[] iki = filter(vs, (v) => v.x >= 3);
+    assert_eq_int(len(iki), 2);
+    assert_eq_int(iki[1].x, 4);
+    assert_eq_str(toString(map(vs, (v) => v.x * 10)), "[0, 10, 20, 30, 40]");
+
+    json kisiler = [];
+    Kisi a = { ad: "Ada", yas: 36 };
+    Kisi b = { ad: "Can", yas: 20 };
+    push(kisiler, a);
+    push(kisiler, b);
+    sort(kisiler, (p, q) => p.yas - q.yas);
+    str ilk = kisiler[0].ad;
+    assert_eq_str(ilk, "Can");
+}
+
+func t_map_filter_reduce() {
+    int[] a = [1, 2, 3, 4];
+    assert_eq_str(toString(map(a, (x) => x * 2)), "[2, 4, 6, 8]");
+    assert_eq_str(toString(map(a, kare)), "[1, 4, 9, 16]");
+    assert_eq_str(toString(filter(a, buyuk)), "[3, 4]");
+    assert_eq_int(reduce(a, topla, 0), 10);
+    assert_eq_str(reduce(a, (s, x) => s + x, ""), "1234");
+    assert_eq_str(toString(a), "[1, 2, 3, 4]");
+    assert_eq_str(toString(a.filter((x) => x % 2 == 0).map((x) => x + 1)), "[3, 5]");
+    assert_eq_str(join("-", map(a, (x) => "n" + x)), "n1-n2-n3-n4");
+    int esik = 2;
+    assert_eq_int(len(filter(a, (x) => x > esik)), 2);
+    int[] kareler = map(a, kare);
+    int t = 0;
+    for (int i = 0; i < len(kareler); i++) { t += kareler[i]; }
+    assert_eq_int(t, 30);
+}
+
+func t_hatalar() {
+    int[] a = [3, 1, 2];
+    str m = "";
+    try { sort(a, (x, y) => boz(x)); } catch (e) { m = toString(e); }
+    assert_eq_str(m, "bozuk");
+    assert_eq_str(toString(a), "[3, 1, 2]");
+    json karisik = [1, "a"];
+    m = "";
+    try { sort(karisik); } catch (e) { m = toString(e); }
+    assert_contains(m, "sort()");
+    m = "";
+    try { map(5, kare); } catch (e) { m = toString(e); }
+    assert_contains(m, "map()");
+    m = "";
+    try { filter(a, 5); } catch (e) { m = toString(e); }
+    assert_contains(m, "filter()");
+    m = "";
+    try { map(a, azalan); } catch (e) { m = toString(e); }
+    assert_contains(m, "map()");
+    m = "";
+    try { sort(a, (x) => x); } catch (e) { m = toString(e); }
+    assert_contains(m, "sort()");
+    m = "";
+    try { sort(a, (x, y) => ekle(a)); } catch (e) { m = toString(e); }
+    assert_contains(m, "sort");
+}
+func boz(x) { throw "bozuk"; return 0; }
+func ekle(a) { push(a, 7); return 0; }
+
+// Dongu icinde siralama: onbelleklenen dizi sekli bayatlamamali.
+func t_dongude() {
+    int[] a = [3, 2, 1];
+    int t = 0;
+    for (int r = 0; r < 3; r++) {
+        for (int i = 0; i < len(a); i++) { t = t * 10 + a[i]; }
+        sort(a);
+        a[0] = a[0] + 5;
+    }
+    assert_eq_int(t, 321623736);
+}
+
+@frame func cerceve(): int[] {
+    int[] a = [3, 1, 2];
+    return sort(map(a, (x) => x * 10));
+}
+func t_frame() {
+    int[] r = cerceve();
+    assert_eq_str(toString(r), "[10, 20, 30]");
+}
+
+test("sort dogal", t_sort_dogal);
+test("sort karsilastirici", t_sort_karsilastirici);
+test("sort kararli", t_sort_kararli);
+test("sort buyuk", t_sort_buyuk);
+test("struct dizisi", t_struct);
+test("map filter reduce", t_map_filter_reduce);
+test("hatalar", t_hatalar);
+test("dongude", t_dongude);
+test("frame", t_frame);
+test_summary();

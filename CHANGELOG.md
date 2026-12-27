@@ -13,6 +13,14 @@ tag still works;
 
 ## [Unreleased]
 
+### Eklendi — `sort`, `map`, `filter`, `reduce`
+
+- `sort(dizi)` yerinde ve artan; `sort(dizi, (a, b) => a - b)` kararlı, karşılaştırıcı sayı ya da `bool` döndürür.
+  `map` / `filter` yeni dizi, `reduce(dizi, fn, ilk)` tek değer. Yöntem olarak da yazılır: `d.filter(f).map(g)`.
+- Tipli, `json` ve struct dizilerinde çalışır; struct dizisi karşılaştırıcı ister.
+- Aynı adlı kendi fonksiyonunuz varsa o kullanılır (gölgeleme uyarısıyla).
+- `map(xs, upper)` gibi yerleşik işlevi değer olarak geçirmek artık nasıl sarılacağını söyleyen bir hata veriyor.
+
 ### Eklendi — çalışma zamanı hatasında satır numarası
 
 - Yakalanmayan hata artık yerini basıyor: `Uncaught Exception: ... Division by zero` + `  --> app.tpr:12`. Dizi/json
@@ -24,7 +32,7 @@ tag still works;
 
 - Programı çalıştırmadan bütün tanılar (ayrıştırma, tip, kod üretimi) tek JSON nesnesinde: önem, dosya, satır, sütun,
   mesaj, ipucu, kaynak satırı. `--strict` tip uyarılarını hata sayar; çıkış kodu 0 / 1 / 2.
-- `println`, `parseInt`, `append`, `sort` gibi başka dillerden gelen adlarda hata Tulpar karşılığını söylüyor.
+- `println`, `parseInt`, `append` gibi başka dillerden gelen adlarda hata Tulpar karşılığını söylüyor.
 - Yalnız Türkçe basılan kod üretimi hataları artık sistem diline uyuyor.
 
 ### Düzeltildi

@@ -358,6 +358,23 @@ print(call(golge[0]), call(golge[1]), call(golge[2]));
 // 7 8 1
 ```
 
+Dizi işlevleri (2026-12-27): `sort(d [, kars])` **yerinde** ve kararlı sıralar, aynı diziyi döndürür;
+karşılaştırıcı sayı (negatif = ilk argüman önce) ya da `bool` (`true` = ilk argüman önce) döndürür.
+Karşılaştırıcı hata fırlatırsa dizi değişmez. Karşılaştırıcısız sıralama yalnız tek türden (sayı,
+dizgi, bool) dizide geçerlidir; `NaN` sona gider. `map(d, f)` ve `filter(d, f)` yeni dizi,
+`reduce(d, f, ilk)` tek değer verir (`f(birikim, x)`). Aynı adlı kullanıcı fonksiyonu yerleşiği gölgeler.
+
+```tpr
+int[] d = [3, 1, 2];
+print(sort(d), d);
+print(sort(d, (a, b) => b - a));
+print(d.filter((x) => x > 1).map((x) => x * 10), reduce(d, (t, x) => t + x, 0));
+// cikti:
+// [1, 2, 3] [1, 2, 3]
+// [3, 2, 1]
+// [30, 20] 6
+```
+
 `catch` değişkeni de yakalanır: dıştaki aynı adlı değişkenden ayrıdır, döngüde her iterasyonun
 kapanışı kendi istisnasını görür.
 
