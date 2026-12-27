@@ -140,13 +140,14 @@ derle() {  # derle <kaynak> <cikti> [env...]
 }
 bolum_satiri() { grep -m1 'AOT-BOLUM' "$TMP/$1.log"; }
 
-# denetle <ad> <kaynak> <asgari_bolum> <azami_pay> <kos: evet|hayir> [BENCH_N]
+# denetle <ad> <kaynak> <asgari_bolum> <azami_pay> <kos: evet|hayir> [BENCH_N] [env...]
 denetle() {
     local ad=$1 src=$2 asg=$3 pay_azami=$4 kos=$5 bn=${6:-}
-    if ! derle "$src" "${ad}_tek" TULPAR_AOT_BOLUM=1; then
+    local -a ek=("${@:7}")
+    if ! derle "$src" "${ad}_tek" TULPAR_AOT_BOLUM=1 ${ek[@]+"${ek[@]}"}; then
         dustu "$ad: tek nesne derlemesi dustu"; tail -5 "$TMP/${ad}_tek.log" | sed 's/^/         /'; return
     fi
-    if ! derle "$src" "${ad}_bol"; then
+    if ! derle "$src" "${ad}_bol" ${ek[@]+"${ek[@]}"}; then
         dustu "$ad: bolumlu derleme dustu"; tail -5 "$TMP/${ad}_bol.log" | sed 's/^/         /'; return
     fi
     if bolum_satiri "${ad}_tek" >/dev/null; then dustu "$ad: TULPAR_AOT_BOLUM=1 iken bolundu"
@@ -213,7 +214,10 @@ fi
 # nbody'de tek dev fonksiyon (`t_advance.f`) bolunemez: payi 2026-10-05'te %52,
 # okuma sonrasi sekil tazelemesi kalkinca (2026-10-06) modul kuculdu ve pay
 # %71 oldu (bolum sayisi yine 2). Esik o fonksiyonun payini izliyor.
-denetle nbody "$KOK/benchmarks/fair/nbody.tpr" 2 75 evet 1000
+# 2026-12-26: global float dizileri sabit depoya alininca nbody'nin kodu tek
+# bolume sigacak kadar kuculdu (bolunmuyor, dogru). Buradaki olcum nbody'nin
+# hizi degil "bolunemeyen dev fonksiyon" durumu: o yol kapali derleniyor.
+denetle nbody "$KOK/benchmarks/fair/nbody.tpr" 2 75 evet 1000 TULPAR_NO_SABIT_DIZI=1
 denetle sekil "$KOK/tests/array_shape_cache.test.tpr" 2 60 evet
 
 # POZITIF KONTROL: ters link sirasi yerlesimi kaydirir — karsilastirici

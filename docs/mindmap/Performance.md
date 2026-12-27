@@ -2657,3 +2657,32 @@ linker sabit havuzuyla harmanlıyor ve bölümlü nesne üretimi tek nesneden fa
 
 **Kapılar:** `tests/sayi_dizisi.test.tpr` (anlam, sızıntı, thread), `tests/sayi_dizisi.sh` (eleman
 başına bayt, kapatma anahtarları, IR). Eski/yeni derleyici rastgele A/B: 300 program, zehir kipi dahil.
+
+## Sabit boylu global `float[]` — C'nin `static double x[N]`i (2026-12-26)
+
+(Xeon 2,3 GHz 4 çekirdek, LLVM 18, `benchmarks/fair/nbody` 3M adım, en iyi 8–12.)
+
+| | önce | sonra | gcc -O2 | clang -O3 |
+|---|--:|--:|--:|--:|
+| nbody | 155 ms | **134 ms** | 132 | 140 |
+
+İkili 1408 → 1359 KB (biçim sınavının genel kopyaları siliniyor).
+
+- **Farkın yeri:** iç gövde C ile neredeyse aynıydı; fark (~7 ns/`advance` çağrısı) ① her çağrıda 7 + 6 dizi biçimi
+  sınavı (`f64_probe`), ② yedi dizinin ayrı bellek olduğunun bilinmemesi (her yazmadan sonra `x[i]`, `mass[j]` yeniden
+  okunuyor) idi. Sınavı ucuzlatmak ikisini birden çözmez; sabit adres çözer.
+- **Mekanizma** (`llvm_backend.cpp` `sfa_*`): eleman deposu `@tpr_sd_<ad>`, `ObjArray` başlığı `@tpr_sa_<ad>` (sabit,
+  `idata` depoya bakar). Hızlı yollar depoya doğrudan, genel yollar (`print`, sınır dışı hatası, ondalık indeks) aynı
+  nesneye gider. `fv`/`fvn` sürüm sınavları adres ve boyu sabit görür, LLVM katlar.
+- **Kanıt** (`llvm_num_types.cpp` `num_static_float_arrays`): iyimser küme + sabit nokta. Ad programda ve modüllerde tek;
+  kullanımlar yalnız `x[e]`, kesin-float yazma, `len`/`print`/`toString`. "Kesin float" statik `float`tan **sıkı**:
+  `float` parametre dinamik çağrıyla dizgi taşıyabilir. Ama `-`, `*`, `/` her zaman sayı verir (`vm_binary_op`), yalnız `+`
+  dizgi üretebilir; bu yüzden `x[i] + dt * v` parametreyle de kesin float. Bu kural olmadan 7 diziden 1'i giriyordu.
+- **Modül:** import edilen modülün üst düzey kodu ana programın **bütün** deyimlerinden önce koşar (import satırının
+  yerinde değil). Orada saf olmayan bir çağrı varsa ana dosyanın fonksiyonuna girip diziyi kurulmadan görebilir → aday yok.
+- **Bütçe:** programda toplam 512K eleman (4 MB); webde statik veri başlangıç belleğine sığmalı.
+
+**Kapsam dışı:** `int[]` (32 → 64 genişleme depoyu taşır), yerel diziler, `float[]` parametreler.
+
+**Kapılar:** `tests/sabit_dizi.test.tpr` (anlam), `tests/sabit_dizi.sh` (IR'da var/yok, kapatma anahtarı, modül, yumuşak
+kip, sınır sabotajı). Eski/yeni/kapalı rastgele A/B: 470 program, tek fark `a[i]++` düzeltmesi.

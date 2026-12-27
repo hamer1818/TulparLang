@@ -13,6 +13,22 @@ tag still works;
 
 ## [Unreleased]
 
+### Hızlandı — üst düzeyde sabit boyla kurulan `float[]` (N-cisim)
+
+- `float[] x = array_fill(5, 0.0);` ya da `float[] k = [0.5, 1.0];` programda yalnız `x[i]` okuma, kesin ondalık değer
+  yazma, `len`, `print` ve `toString` ile kullanılıyorsa artık C'nin `static double x[5]`i gibi sabit bellekte duruyor:
+  erişimde dizi biçimi sınanmıyor. `benchmarks/fair/nbody`: 155 → 134 ms (gcc 132, clang 140). Kaynak kodda değişiklik
+  gerekmez, sonuç ve hatalar aynı.
+- Dizi bir fonksiyona argüman geçiyorsa, `push` / yeniden atama / `for (v in x)` / `x[i]++` varsa ya da türü kesin
+  olmayan bir değer yazılıyorsa (`x[0] = 1`, `x[0] = parametre`) eski yol çalışır.
+- Kapatma: `TULPAR_NO_SABIT_DIZI=1` (derlerken); `--debug`'da zaten kapalı.
+- Kapı: `tests/sabit_dizi.test.tpr`, `tests/sabit_dizi.sh`.
+
+### Düzeltildi — ondalık elemanda `a[i]++` / `a[i]--`
+
+- `float[] a = [1.5]; a[0]++;` (ve `json` alanında `j["n"]++`) sayının bit desenini artırıp 4609434218613702657 gibi
+  bir tamsayı yazıyordu. Artık 2.5.
+
 ### Hızlandı — `push`, `[5, 3]`, `range` ve `fromJson` ile kurulan sayı dizileri
 
 - Bu diziler artık eleman başına 16 yerine 4 bayt (32 bite sığan int) ya da 8 bayt (büyük int, float) tutuyor ve
