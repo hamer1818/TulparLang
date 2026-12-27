@@ -233,6 +233,11 @@ static bool ensure_extensions_loaded() {
 int main(int argc, char **argv) {
   // Locale setup
   setlocale(LC_ALL, ".UTF8");
+  // Ondalik ayrac HER ZAMAN nokta. Windows'ta ".UTF8" kullanicinin bolge
+  // ayarini alir; Turkce'de ayrac virgul oldugu icin parser'in strtod'u
+  // "0.35"i 0, "9.5"i 9 okuyordu ve derleme hata vermiyordu
+  // (2026-12-26, tests/ondalik_ayraci.sh).
+  setlocale(LC_NUMERIC, "C");
 
 #ifdef _WIN32
   // Windows console defaults to OEM code page (CP437/CP850), which renders

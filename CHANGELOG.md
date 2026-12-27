@@ -23,6 +23,14 @@ tag still works;
 - `benchmarks/http_vs_node.sh`: `evented_workers` çifti, log kapalı çift ve aç kalan bağlantı sayısı (`ac`).
 - Kapı: `tests/wings_istek_yolu_smoke.py`.
 
+### Düzeltildi — Windows'ta ondalık ayracı virgül olan bölge ayarı
+
+- Türkçe Windows'ta (ayraç virgül) ondalık sabitler sessizce kesiliyordu: `0.35` → `0`, `9.5` → `9`, `1.0e-3` → `1`.
+  Derleme hata vermiyordu; o makinede derlenen Android APK'leri de etkileniyordu. Çalışma zamanında `toFloat("2.75")` 2,
+  `print(9.5)` ise `9,5` veriyordu. Artık ayraç bölge ayarından bağımsız olarak nokta.
+- Etkilenen bir makinede daha önce derlenmiş programları yeniden derleyin.
+- Kapı: `tests/ondalik_ayraci.sh`; Windows CI'ı onu `tr-TR` bölge ayarıyla da koşar.
+
 ### Hızlandı — üst düzeyde sabit boyla kurulan `float[]` (N-cisim)
 
 - `float[] x = array_fill(5, 0.0);` ya da `float[] k = [0.5, 1.0];` programda yalnız `x[i]` okuma, kesin ondalık değer
