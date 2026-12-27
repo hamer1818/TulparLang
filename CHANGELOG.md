@@ -13,6 +13,16 @@ tag still works;
 
 ## [Unreleased]
 
+### Hızlandı — Wings istek yolu ve Linux'ta `try`
+
+- Çok çekirdekli Wings (`evented_workers(4)` + `listen_evented`) Node cluster'ı geçti: 0,95× → 1,21–1,23× (erişim logu
+  açık), log kapalıyken 1,33–1,43× (4 vCPU, 50 bağlantı). İstek başına sistem çağrısı 8'den 2,4'e indi. Kaynak kodda
+  değişiklik gerekmez, log biçimi aynı.
+- `listen_evented`'de log satırları olay döngüsünün tur sonunda topluca yazılır (sunucu beklemeye geçmeden önce).
+- Linux'ta `try` artık sistem çağrısı yapmıyor: 5M `try` 444 → 29 ms.
+- `benchmarks/http_vs_node.sh`: `evented_workers` çifti, log kapalı çift ve aç kalan bağlantı sayısı (`ac`).
+- Kapı: `tests/wings_istek_yolu_smoke.py`.
+
 ### Düzeltildi — Windows'ta ondalık ayracı virgül olan bölge ayarı
 
 - Türkçe Windows'ta (ayraç virgül) ondalık sabitler sessizce kesiliyordu: `0.35` → `0`, `9.5` → `9`, `1.0e-3` → `1`.
@@ -20,6 +30,14 @@ tag still works;
   `print(9.5)` ise `9,5` veriyordu. Artık ayraç bölge ayarından bağımsız olarak nokta.
 - Etkilenen bir makinede daha önce derlenmiş programları yeniden derleyin.
 - Kapı: `tests/ondalik_ayraci.sh`; Windows CI'ı onu `tr-TR` bölge ayarıyla da koşar.
+
+### Eklendi — `tulpar analyze`: tipi yazılmamış struct dizisi önerisi
+
+- `var ps = []` (ya da `json` / `array`) yalnız bir struct tutuyorsa `tulpar analyze` artık `P[] ps` yazmayı öneriyor:
+  tipsiz dizide her eleman ayrı bir nesne ve alan erişimi onlarca kat yavaş. Dizi fonksiyonlardan geçiyorsa birlikte
+  tiplenmesi gereken parametre, dönüş tipi ve değişkenler de satır numarasıyla yazılıyor.
+- Tipi yazmak programın davranışını değiştirecekse öneri çıkmaz. Derleyici diziyi kendisi çevirmez; çıkış kodu aynı.
+- Kapı: `tests/struct_dizi_oneri.sh`.
 
 ### Hızlandı — üst düzeyde sabit boyla kurulan `float[]` (N-cisim)
 

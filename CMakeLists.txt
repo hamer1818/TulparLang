@@ -288,6 +288,8 @@ set(TYPEINFER_SOURCES
     src/typeinfer/typeinfer_warn.hpp
     src/typeinfer/thread_lint.cpp
     src/typeinfer/thread_lint.hpp
+    src/typeinfer/struct_dizi_oneri.cpp
+    src/typeinfer/struct_dizi_oneri.hpp
 )
 
 # Runtime Support (needed for AOT binaries)

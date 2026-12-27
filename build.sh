@@ -560,11 +560,14 @@ if [ "$ACTION" = "suites" ]; then
         # geciyor; ilerleyen yavas govde kesilmiyor. Kontrol: sure 0 iken pool
         # KILITLENMELI (kurgu kilidi uretiyor mu). Evented bloklayan okumaya
         # geri dondurulunce kirmiziya donuyor (4 yavas istemci = 4,5 s durma).
+        # wings_istek_yolu_smoke (2026-12-27): accept'te saklanan adres fd
+        # yeniden kullanilinca bayat kalmiyor, ertelenen erisim logu eksiksiz
+        # ve sirali, Linux'ta try -> _setjmp.
         # wings_baglanti_bellek_smoke (2026-11-27): dort modda 2000 YENI
         # baglanti heap'i buyutmuyor. listen_async baglanti basina thread
         # aciyor; iscinin arenasi + 64 KB baslik tamponu thread bitince
         # birakilmiyordu (eski: +2,2 GB). Heap yoksa (Windows) SKIP.
-        for smoke in ws_masked_client_smoke wings_tls_smoke smtp_smoke wings_rate_limit_smoke wings_tasima_smoke wings_kapanis_smoke wings_slowloris_smoke wings_yazma_smoke wings_baglanti_bellek_smoke; do
+        for smoke in ws_masked_client_smoke wings_tls_smoke smtp_smoke wings_rate_limit_smoke wings_tasima_smoke wings_kapanis_smoke wings_slowloris_smoke wings_yazma_smoke wings_istek_yolu_smoke wings_baglanti_bellek_smoke; do
             SMOKE_OUT=$(DISPLAY= WAYLAND_DISPLAY= python3 "tests/$smoke.py" 2>&1)
             SMOKE_RC=$?
             SMOKE_LAST=$(printf '%s\n' "$SMOKE_OUT" | tail -1)
@@ -926,6 +929,12 @@ if [ "$ACTION" = "suites" ]; then
     # fonksiyon AYNI mi, hizli yol ipucu + kontrol, cikis kodlari.
     if [ -x tests/analyze_smoke.sh ]; then
         kapi_kuyruk "analyze kapisi basarisiz!" bash tests/analyze_smoke.sh ./tulpar
+    fi
+
+    # TIPSIZ STRUCT DIZISI ONERISI (2026-12-27): `var ps = []` -> `P[] ps`.
+    # Oneri uygulaninca cikti ayni mi; anlam degisecekse susuyor mu.
+    if [ -x tests/struct_dizi_oneri.sh ]; then
+        kapi_kuyruk "struct dizisi onerisi kapisi basarisiz!" bash tests/struct_dizi_oneri.sh ./tulpar
     fi
 
     # arr_debox YARISI (FINDINGS T4): N thread ayni kutusuz int[]'i ayni anda

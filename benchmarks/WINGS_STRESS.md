@@ -36,6 +36,41 @@ AMD Ryzen 7 9800X3D (16 iş parçacığı), Linux, node v26.10.0, tulpar main
 üretilemedi; olgunluk kriteri 2'nin "HTTP Node'u 2×+ geçiyor" ayağı
 karşılanmıyor.
 
+### Çok çekirdek yeniden ölçüldü: `evented_workers(n)` (2026-12-27)
+
+Intel Xeon 4 vCPU, node v22.24.0, 50 keep-alive bağlantı, 3 sn × 5 tur, ortanca,
+`benchmarks/http_vs_node.sh 5 3 50`. "Önce" aynı gün, aynı betikle eski derleyici.
+
+| Wings ↔ `cluster` | yol | önce | sonra |
+|---|---|---:|---:|
+| `evented_workers(4)`, log açık (varsayılan) | `/ping` | 189k / 198k = 0,95× | 223k / 182k = **1,23×** |
+| | `/users` | 191k / 201k = 0,95× | 217k / 179k = **1,21×** |
+| `evented_workers(4)`, `TULPAR_HTTP_QUIET=1` | `/ping` | 286k / 227k = 1,26× | 253k / 177k = **1,43×** |
+| | `/users` | 282k / 230k = 1,23× | 267k / 201k = **1,33×** |
+
+Tek döngü ↔ tek süreç: 1,17× / 1,13× → **1,31× / 1,26×**.
+
+İki tablo sütunu ayrı zamanlarda koştu; mutlak RPS makinenin o anki durumuyla
+oynuyor. Eski, yeni ve Node'u **aynı turda** sırayla ölçen koşu (`/ping`, 5 tur):
+
+| | RPS | sunucu CPU / istek | p99,9 |
+|---|---:|---:|---:|
+| log açık — eski | 172 551 | 13,6 µs | 1,5 ms |
+| log açık — yeni | **209 787** (+%22) | **10,6 µs** | 2,3 ms |
+| log kapalı — eski | 220 987 | 10,5 µs | 4,2 ms |
+| log kapalı — yeni | **232 554** (+%5) | **9,9 µs** | 4,2 ms |
+| node cluster | 180–190k | 13,9–14,4 µs | 3,2 ms |
+
+2× hâlâ yok ve bu düzenekte zor: istemci çekirdekleri paylaşıyor, isteğin
+sunucu CPU'sunun ~üçte ikisi çekirdeğin TCP yolunda ve o kısım iki tarafta aynı.
+
+**`listen_pool` ↔ `cluster` adil bir çift değil.** Pool işçisi bağlantı
+kapanana kadar tek bağlantıya bakar. 4 işçi, 50 keep-alive bağlantıda **46
+bağlantı koşunun üçte birinden uzun tek bir yanıt bekledi** (betiğin yeni `ac`
+sütunu; evented ve Node'da 0/50) ve toplam RPS turdan tura 95k–351k oynadı.
+2026-09-28'in 0,81–0,83×'ı da bu eşlemeyle alınmıştı. Çok sayıda keep-alive
+istemci için `evented_workers(n)` + `listen_evented` kullanın.
+
 **Ölçüm tuzağı (betikte kapatıldı):** ilk koşumda Node'un bütün "RPS"i
 hataydı — iki ayrı sebeple: arka planda `node` stdin bir TTY olduğu için
 SIGTTIN ile DURDU; ve `writeHead` + `end` Node'u chunked kodlamaya

@@ -2544,6 +2544,9 @@ static void register_builtin_signatures(TypeInferContext *ctx) {
       {"http_send_queued", TYPE_INT, {TYPE_INT, TYPE_STRING, TYPE_UNKNOWN}},
       {"http_send_pending", TYPE_INT, {TYPE_UNKNOWN}},
       {"http_poll", TYPE_ARRAY, {TYPE_ARRAY, TYPE_INT}},
+      {"http_access_log", TYPE_INT,
+       {TYPE_STRING, TYPE_STRING, TYPE_INT, TYPE_FLOAT, TYPE_INT, TYPE_INT,
+        TYPE_INT}},
       {"make_dirs", TYPE_BOOL, {TYPE_STRING}},
       // Sockets — handles + buffers are opaque to typeinfer; we still
       // catch arg-count typos via the wildcard params.

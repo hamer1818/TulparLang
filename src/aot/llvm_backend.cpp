@@ -1312,6 +1312,7 @@ static const TabloBuiltin k_std_builtins[] = {
     {"http_send_queued", "aot_http_send_queued_ptr", 3},
     {"http_send_pending", "aot_http_send_pending_ptr", 1},
     {"http_poll", "aot_http_poll_ptr", 2},
+    {"http_access_log", "aot_http_access_log_ptr", 7},
     {"make_dirs", "aot_make_dirs_ptr", 1},
     {"mem_stats", "aot_mem_stats_ptr", 0},
 };
@@ -2059,8 +2060,19 @@ void declare_runtime_functions(LLVMBackend *backend) {
     LLVMTypeRef setjmp_params[] = {backend->ptr_type};
     LLVMTypeRef setjmp_type =
         LLVMFunctionType(backend->int32_type, setjmp_params, 1, 0);
+    // Linux'ta `setjmp` SEMBOLU sinyal maskesini de saklar (BSD anlami):
+    // her `try`a bir rt_sigprocmask sistem cagrisi. C'nin setjmp MAKROSU da
+    // bu yuzden `_setjmp`e acilir. longjmp maskeyi yalniz saklandiysa geri
+    // yukler, runtime tarafi degismez. macOS'ta longjmp maskeyi KOSULSUZ
+    // yukler (`_longjmp` esi gerekir), bionic/web'de olculmedi: orada setjmp.
+#if defined(__linux__)
+    const char *setjmp_sym =
+        backend->target_web || backend->target_android ? "setjmp" : "_setjmp";
+#else
+    const char *setjmp_sym = "setjmp";
+#endif
     backend->func_setjmp =
-        LLVMAddFunction(backend->module, "setjmp", setjmp_type);
+        LLVMAddFunction(backend->module, setjmp_sym, setjmp_type);
   }
   LLVMAddAttributeAtIndex(
       backend->func_setjmp, LLVMAttributeFunctionIndex,

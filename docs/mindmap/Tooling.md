@@ -76,6 +76,21 @@ sırayla (`Tip.f(p)` → `m__f` → alıcının struct tipine göre `Tip.f` → 
 Alıcının tipi statik bilinmiyor ve bu adda bir yöntem varsa tanı bunu adıyla söylüyor
 (`tests/typeinfer/{pass/24,fail/31}_no_alloc_yontem*.tpr`).
 
+### Struct dizisi önerisi (2026-12-27)
+Raporun üçüncü bölümü: `var` / `json` / `array ps = []` yalnız düz bir struct tutuyorsa `P[] ps` yazmayı önerir
+(`src/typeinfer/struct_dizi_oneri.cpp`). Çıkış kodunu değiştirmez; derleme sırasında basılmaz, yalnız `analyze`'da.
+
+- **Grup:** `P[]`'i tipsiz parametreye vermek sessizce anlam değiştirir (`func f(d) { d[0].k = 7; }` diziye ulaşmaz).
+  Bu yüzden değişken, parametre ve dönüş yerleri tek gruptur; öneri hepsini `birlikte:` satırlarıyla sayar.
+- **Kural beyaz liste:** tanınmayan her kullanım susturur. Ölçülmüş anlam farkları: `for (e in ps) { e.k = 1; }`,
+  `var e = ps[0]` sonra eleman yazma, elemanı ikinci diziye koyup değiştirme, float alana int yazma (`3 / 2`),
+  struct'ta olmayan alan, `var p` push etme (P[]'te derlenmez), `pop` (boş dizide var sessiz, P[] hata verir).
+- **Bilerek kaçırdıkları:** `ps = kept` (iki ad aynı dizi), kapanışın yakaladığı dizi, `call("f", ps)`, modül fonksiyonuna
+  geçen dizi, döngüde hiç kullanılmayan dizi, str / iç içe struct alanlı struct (`P[]` kurulamaz).
+- **Kapı** `tests/struct_dizi_oneri.sh`: önerilen satırlar kaynağa makineyle uygulanır, çıktı aynı kalmalı; susulan
+  durumlarda `P[]` yazmanın gerçekten başka davrandığı da ölçülür. Geliştirirken 1.900 rastgele programda 1.297 öneri
+  uygulandı, çıktı farkı 0.
+
 ## Profilleyici — `tulpar --profile` (2026-11-26)
 `tulpar --profile prog.tpr` (ya da `tulpar build --profile`) her Tulpar fonksiyon gövdesine
 giriş/çıkış kancası koyar; program bitince stderr'e fonksiyon başına **öz %, öz ms,

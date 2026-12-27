@@ -53,6 +53,24 @@ Eskiden `http_recv_request` recv'i **sınırsız** bekliyordu: başlığı damla
   kilitli), 8 MB eksiksiz + kapanış, pipelining sırası, 4 işçide CPU yoğun 4 istek 1.0x (kontrol:
   1 işçide 4.0x).
 
+### İstek başına sistem çağrısı: 8 → 2,4 (2026-12-27)
+`strace -c -f`, 4 döngü, 50 keep-alive bağlantı, `/ping`. Node cluster aynı işte ~2 yapıyor.
+
+| çağrı | neden vardı | şimdi |
+|---|---|---|
+| `poll` (istek başına 1) | `http_recv_ready` okumadan önce soruyordu | `recv(MSG_DONTWAIT)` (`tulpar_socket_recv_nb`) |
+| `getpeername` | `remote_addr` her istekte | adres `accept`te saklanıyor (`g_peer_ip4[fd]`), kapanışta siliniyor |
+| `rt_sigprocmask` | `try` → `setjmp` **sembolü** maskeyi de saklar | Linux'ta `_setjmp` ([[Tuzaklar]] 7aq) |
+| `write` + 2 `futex` | her log satırı `print` + `fflush`, döngüler stdout kilidinde çekişiyor | `http_access_log`, tur sonunda tek boşaltma |
+
+- Log satırları stdio tamponunda bekler, `http_poll` **beklemeye geçmeden önce** boşaltır: `print()`
+  ile sıra korunur, boştaki sunucuda satır kalmaz. Süreç tur ortasında SIGKILL yerse o turun
+  satırları kaybolur. `listen` / `listen_pool` / `listen_async` her satırı hemen boşaltır.
+- Kazanç: log açık 173k → 210k RPS, log kapalı 221k → 233k (`benchmarks/WINGS_STRESS.md`).
+- Kapı `tests/wings_istek_yolu_smoke.py`: yeniden kullanılan fd'de doğru adres, log eksiksiz ve
+  sıralı, `_setjmp`. Üç sabotajda da kırmızı.
+- Kalan: profil düz; en büyük tek kalem nesne anahtarı araması (`obj_find_h`, kullanıcı süresinin ~%12'si).
+
 ### Gecikme histogramı (2026-11-26, Ryzen 7 9800X3D, `tools/wings_gecikme.py`)
 32 keep-alive istemci × 200 `GET /ping`; **kötü** = aynı yük + 2 yavaş okuyucu (8 MB isteyip
 okumayan) + 2 slowloris. Çalışma başına 10 s tavan. İstemci Python: mutlak RPS istemcinin
