@@ -221,8 +221,10 @@ def ozet_yaz(satirlar, gerileyen, esik, kabul):
 def oz_sinama(yol, esik, tekrar):
     """Denetim ölçüyor mu? Gerçek bir gerileme KIRMIZI, aynı derleyici YEŞİL.
 
-    Gerileme yapay bekleme değil: nbody'yi 155'ten 134 ms'ye indiren sabit
-    dizi iyileştirmesi (#534) kendi anahtarıyla kapatılır.
+    Gerileme yapay bekleme değil: `split` dilimleri (#530) kendi anahtarıyla
+    kapatılır, `parse` %70 kadar yavaşlar. Boyu eşikten BÜYÜK olmalı: ilk sürüm
+    #534'ü (nbody) kullanıyordu, geliştirme makinesinde +%16, bir GitHub
+    koşucusunda +%7,8 çıktı ve öz sınama boş yere düştü.
     """
     ornek = "metin\r\nHız-kabul: nbody: nbody +%16, on program -%30\r\nson"
     if set(kabulleri_oku(ornek)) != {"nbody"} or kabulleri_oku("Hız-kabul yok"):
@@ -236,10 +238,10 @@ def oz_sinama(yol, esik, tekrar):
         print(f"::error::öz sınama: bozuk kabul satırı geçti: {bozuk}")
         return 2
     taban = Derleyici("taban", yol)
-    print("[öz sınama] #534 kapalı: nbody gerilemeli")
-    _, g = denetle(taban, Derleyici("yeni", yol, {"TULPAR_NO_SABIT_DIZI": "1"}),
-                   ["nbody"], esik, tekrar)
-    if g != ["nbody"]:
+    print("[öz sınama] #530 kapalı: parse gerilemeli")
+    _, g = denetle(taban, Derleyici("yeni", yol, {"TULPAR_NO_DILIM": "1"}),
+                   ["parse"], esik, tekrar)
+    if g != ["parse"]:
         print("::error::öz sınama: bilinen gerileme YAKALANMADI, denetim bir şey ölçmüyor")
         return 2
     print("[öz sınama] aynı derleyici iki kez: callfn gerilememeli")

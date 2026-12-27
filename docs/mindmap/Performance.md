@@ -2710,4 +2710,7 @@ Son satır 26 Aralık'taki 91 → 157 ms olayının kendisi: tek ikiliyle bakıl
 - **Tuzak — dolgu hiçbir şeyi kaydırmıyordu:** ilk sürümde dolgu nesnesi link satırındaydı ama `--gc-sections` onu
   uyarısız atıyordu; altı "yerleşimin" `main` adresi aynıydı ve denetim yine yeşildi. Bölüm bayrağı `"axR"` (retain) oldu
   ve betik her programda adreslerin gerçekten farklı olduğunu denetliyor, değilse çıkış 2.
+- **Tuzak — kazancın boyu işlemciye bağlı:** #534'ün kapatılması geliştirme makinesinde nbody'yi +%16, bir GitHub
+  koşucusunda yalnız +%7,8 yavaşlattı. Eşiğe yakın bir gerileme koşucuya göre yakalanır ya da kaçar; öz sınama bu
+  yüzden `parse`'a geçti (#530 kapalı, +%73).
 - **Açık kalan:** %8'in altındaki yavaşlamalar birikebilir; onu `run.py` tablosunun elle yenilenmesi gösterir.
