@@ -112,6 +112,16 @@ print(q.cevre());
 // 12
 ```
 
+Bildirilmemiş alan **derleme hatasıdır** (`--strict` gerekmez): `p.z`, `p.z = 1` ve
+`P p = { z: 1 }`. Tüm alanları skaler olmayan (kutulu) struct'ta `k.z` okuma/yazması bugün
+yalnız `[typecheck]` uyarısıdır, `--strict` ile hata.
+
+```tpr
+struct Nokta { int x; int y; }
+Nokta p = { x: 1, z: 2 };
+// hata: struct 'Nokta' has no field 'z'
+```
+
 ### 2.2 Enum
 
 `enum Renk { KIRMIZI, YESIL = 5, MAVI }` → 0, 5, 6. `Renk.YESIL` ayrıştırıcıda tamsayı
@@ -305,6 +315,8 @@ print(match {"x": 3, "y": 4} { {x, y} => x * x + y * y, _ => 0 });
 - `func ad(int a, b): int { ... }` — tipsiz parametre (`b`) dinamik değerdir. Eksik sondaki
   argümanlar varsayılan değeri (0) alır; fazla argüman hatadır. **Aşırı yükleme yoktur**: aynı
   adlı ikinci üst düzey fonksiyon hatadır.
+- Dönüş tipi yazılmış fonksiyonun her yolu `return`, `throw` ya da `exit()` ile bitmelidir; sona
+  düşen yol 0 döner ve `[typecheck]` uyarısı verir (`--strict` ile hata, 2026-12-27).
 - Fonksiyon adı bir **değer** olarak geçirilebilir; `call(f, a, b)` adıyla çağırır.
 - Lambda: `(x) => x * 2`. Kapanış çevreleyen yerelleri **referansla** yakalar.
 - **Döngü kapanışları iterasyon başına bağlanır** (JS `let`, 2026-11-26): `for` başlığında ya da

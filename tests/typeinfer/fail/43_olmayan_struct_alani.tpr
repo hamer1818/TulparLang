@@ -1,0 +1,33 @@
+// Statik tipi bilinen struct'ta olmayan alan. Eskiden --strict bile susuyordu;
+// ust duzeyde fazladan alanli literal `p.x`i bozuyordu (10 yerine 4).
+// EXPECT: struct 'P' has no field 'fazla' (fields: x, y) at line 23
+// EXPECT: struct 'P' has no field 'yaz' (fields: x, y) at line 24
+// EXPECT: struct 'P' has no field 'oku' (fields: x, y) at line 25
+// EXPECT: struct 'P' has no field 'artir' (fields: x, y) at line 26
+// EXPECT: struct 'P' has no field 'ata' (fields: x, y) at line 27
+// EXPECT: struct 'P' has no field 'arg' (fields: x, y) at line 28
+// EXPECT: struct 'P' has no field 'geri' (fields: x, y) at line 20
+// EXPECT: struct 'K' has no field 'kutulu' (fields: ad, ic) at line 29
+// EXPECT: struct 'P' has no field 'ic_lit' (fields: x, y) at line 30
+// EXPECT: struct 'P' has no field 'ic_yaz' (fields: x, y) at line 31
+
+
+
+
+struct P { int x; int y; }
+struct K { str ad; P ic; }
+func f(P p): int { return p.x; }
+func g(): P { return { x: 1, geri: 2 }; }
+func main_() {
+    P r;
+    P p = { x: 10, fazla: 5 };
+    p.yaz = 3;
+    print(p.oku);
+    p.artir += 1;
+    r = { x: 1, ata: 2 };
+    print(f({ x: 1, arg: 2 }), g().x);
+    K k = { ad: "a", kutulu: 1 };
+    K m = { ad: "a", ic: { x: 1, ic_lit: 2 } };
+    m.ic.ic_yaz = 4;
+}
+main_();

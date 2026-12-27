@@ -1,0 +1,31 @@
+// 43/44'un yanlis pozitif kontrolu: hicbiri tani vermemeli.
+struct P { int x; int y; }
+struct K { str ad; P ic; }
+struct Kutu<T> { T deger; }
+func P.topla(): int { return self.x + self.y; }
+func ikili(): (int, int) { return 3, 4; }
+func sonsuz(int a): int { while (true) { if (a > 3) { return a; } a = a + 1; } }
+func ic_kiran(int a): int {
+    while (true) {
+        for (int i = 0; i < 3; i++) { if (i == 1) { break; } }
+        return a;
+    }
+}
+func atar(int a): int { if (a > 0) { return a; } else { throw "negatif"; } }
+func tutar(int a): int { try { return atar(a); } catch (e) { return 0; } }
+func son(int a): int { try { a = a + 1; } catch (e) { print(e); } finally { return a; } }
+func cik(int a): int { if (a > 0) { return a; } exit(3); }
+@frame func kare(int a): str { return "k" + toString(a); }
+func tipsiz(a) { if (a > 5) { return 1; } }
+func dinamik(json j): int { return j.yok; }
+P p = { x: 1 };
+K k = { ad: "a", ic: { x: 5, y: 6 } };
+k.ic.y = 7;
+Kutu<int> kt = { deger: 9 };
+kt.deger = 10;
+int a, b = ikili();
+json j = { x: 1, zz: 2 };
+j.yeni = 3;
+if (true) { json p = { zz: 8 }; print(p.zz); }
+print(p.topla(), k.ic.y, kt.deger, a + b, j.zz, j.yeni);
+print(sonsuz(1), ic_kiran(2), tutar(-1), son(1), cik(1), kare(1), tipsiz(1), dinamik({ yok: 4 }));

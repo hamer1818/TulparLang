@@ -123,6 +123,10 @@ struct TypeInferContext {
   DataType current_return_type;
   std::string current_function_name;
 
+  // Bilinmeyen alan tanisi verilmis dugumler: ayni ifade birkac kez
+  // cikarilabiliyor (atama degeri), tani bir kez basilsin.
+  std::set<const void *> field_reported;
+
   // Error tracking
   int error_count;
   std::string last_error;

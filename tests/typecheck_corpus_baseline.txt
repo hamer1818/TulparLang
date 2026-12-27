@@ -1,3 +1,5 @@
+tests/async_struct.test.tpr :: Type Error: function 'donussuz' returns Dort but not every path ends with `return`; such a path yields 0 - declared at line 127
+tests/native_sayilar.test.tpr :: Type Error: function 'dusen' returns float but not every path ends with `return`; such a path yields 0 - declared at line 8
 tests/native_sayilar.test.tpr :: Type Error: Type mismatch in assignment to 'g_dizi': expected arrayFloat, got arrayInt at line 127
 tests/native_sayilar.test.tpr :: Type Error: Argument 1 of 'topla': expected arrayFloat, got arrayInt at line 170
 tests/native_sayilar.test.tpr :: Type Error: Argument 1 of 'doldur': expected arrayFloat, got arrayInt at line 172
