@@ -1,0 +1,296 @@
+# Tulpar in one page — a guide for AI assistants
+
+Read this before writing Tulpar (`.tpr`) code. Do not guess from other languages: Tulpar looks
+like C/Java with JavaScript-style lambdas and JSON, but the differences below matter. Every
+example here is compiled and run by the test suite, so the outputs are real.
+`tulpar guide` prints this page for the installed version.
+
+## Workflow
+
+```bash
+tulpar app.tpr                # compile and run (native, ahead-of-time; no interpreter, no REPL)
+tulpar --strict app.tpr       # same, but [typecheck] warnings are errors: ALWAYS use this
+tulpar typecheck app.tpr      # check only
+tulpar build app.tpr app      # standalone binary
+tulpar fmt app.tpr            # format
+tulpar analyze app.tpr        # allocation report and speed hints
+```
+
+Without `--strict` a type mismatch is only a warning and the program still runs with a wrong
+value. Set `strict = true` in `tulpar.toml` to make it permanent.
+
+## Core syntax
+
+Statements end with `;`. Types come before names. Top-level code runs in order; there is no
+`main`. Comments are `//` and `/* */`.
+
+```tpr
+int n = 7;
+float f = 2.5;
+str name = "Ada";
+bool ok = true;
+var guessed = n + 1;            // type inferred once, then fixed
+const int LIMIT = 3;
+
+func add(int a, int b): int { return a + b; }
+func log_it(str msg) { print("log:", msg); }     // no return type: returns nothing useful
+
+print(add(n, 1), f * 2, guessed, LIMIT);
+print(t"{name} has {n + 1} items, ok={ok}");     // interpolation: t"...", not f"..." or `...`
+print("n = " + n);
+print(7 / 2, 7 / 2.0, 7 % 3);                    // int / int truncates
+log_it(ok ? "yes" : "no");
+// output:
+// 8 5 8 3
+// Ada has 8 items, ok=true
+// n = 7
+// 3 3.5 1
+// log: yes
+```
+
+Control flow: `if / else if / else`, `while`, `for (int i = 0; i < n; i++)`, `for (x in xs)`,
+`break`, `continue`.
+
+```tpr
+for (i in range(3)) { print(i); }
+int n = 5;
+str size = match n {
+    1 | 2 => "small",
+    3..6  => "medium",          // inclusive range
+    _     => "large"
+};
+print(size);
+// output:
+// 0
+// 1
+// 2
+// medium
+```
+
+## Arrays, strings, JSON
+
+```tpr
+int[] a = [3, 1, 2];            // also float[], str[], bool[], json[]
+push(a, 9);
+print(len(a), pop(a), a[0], contains(a, 2), indexOf(a, 1));
+float[] zeros = array_fill(3, 0.0);
+print(len(zeros));
+
+print(split("a,b", ","), join("-", ["a", "b"]));          // join(separator, array)
+print(substring("abcdef", 1, 3), replace("a.b", ".", "/"), trim("  x "), upper("abc"));
+print(toInt("42") + 1, toFloat("1.5"), toString(5) + "!");
+// output:
+// 4 9 3 true 1
+// 3
+// ["a", "b"] a-b
+// bc a/b x ABC
+// 43 1.5 5!
+```
+
+An out-of-range index throws (there is no `a[-1]`). `len` and indexing on strings count
+**bytes**, not characters: `len("ş")` is 2.
+
+`json` is the dynamic type and the only dictionary. Keys are strings.
+
+```tpr
+json user = { "name": "Ada", "tags": ["x", "y"] };
+user["age"] = 36;
+print(user.name, user["tags"][1], len(user));
+for (k in keys(user)) { print(k, user[k]); }
+print(contains(user, "email"), json_get(user, "email", "none"));
+json counts = {};
+int[] nums = [5, 5, 7];
+for (x in nums) {
+    str key = toString(x);      // int keys are not allowed
+    counts[key] = json_get(counts, key, 0) + 1;
+}
+print(counts);
+json parsed = fromJson("{\"a\": [1, 2]}");
+print(parsed["a"][0], toJson(parsed));
+// output:
+// Ada y 3
+// name Ada
+// tags ["x", "y"]
+// age 36
+// false none
+// {"5": 2, "7": 1}
+// 1 {"a":[1,2]}
+```
+
+A missing key reads as `0`, not null and not an error. Use `contains` or `json_get`.
+`fromJson` does not throw on invalid text; it gives `{}`.
+
+## Structs, methods, enums
+
+```tpr
+struct Vec { float x; float y; }
+func Vec.len2(): float { return self.x * self.x + self.y * self.y; }
+enum Color { RED, GREEN = 5, BLUE }
+
+Vec v = { x: 3.0, y: 4.0 };     // no `new`, no constructor, no `Vec { ... }`
+print(v.len2());
+Vec[] many = [];                // write the type: `var many = []` is about 50x slower
+push(many, v);
+many[0].x = 1.5;
+print(many[0].x, v.x, len(many));
+Color c = Color.BLUE;
+print(c, match c { Color.RED => "r", Color.GREEN => "g", Color.BLUE => "b" });
+// output:
+// 25
+// 1.5 3 1
+// 6 b
+```
+
+A field that does not exist is a compile error:
+
+```tpr
+struct Vec { float x; float y; }
+Vec v = { x: 1.0, z: 2.0 };
+// error: struct 'Vec' has no field 'z'
+```
+
+- `Name[]` works only when every field is `int`, `float` or `bool`. For structs with strings or
+  arrays, keep the elements in a `json` array.
+- Passing a struct to a function **copies** it when all fields are `int`/`float`/`bool`.
+  Structs with string or array fields, arrays and `json` are **shared**: the callee's changes
+  are visible to the caller.
+- Any free function can be called as a method: `area(r)` and `r.area()` are the same.
+
+## Functions as values, tuples, generics
+
+```tpr
+var twice = (x) => x * 2;
+func apply(fn, int n): int { return fn(n); }     // a function parameter has no type
+print(twice(4), apply(twice, 5));
+
+func divmod(int a, int b): (int, int) { return a / b, a % b; }
+int q, r = divmod(17, 5);
+print(q, r);
+
+func first<T>(T[] xs): T { return xs[0]; }
+print(first(["a", "b"]));
+// output:
+// 8 10
+// 3 2
+// a
+```
+
+## Errors
+
+Every path of a function with a return type must `return` or `throw`.
+
+```tpr
+import "result";
+func parse_age(str s): int {
+    int n = toInt(s);           // toInt does not throw: bad input gives 0
+    if (n <= 0) { throw "bad age: " + s; }
+    return n;
+}
+try { print(parse_age("x")); } catch (e) { print("caught", e); } finally { print("done"); }
+
+func half(int n): json {
+    if (n % 2 != 0) { return err("odd"); }
+    return ok(n / 2);
+}
+func quarter(int n): json {
+    int h = half(n)?;           // `?` returns the error early; only at the end of a statement
+    return half(h);
+}
+print(unwrap(quarter(8)), unwrap_err(quarter(6)));
+// output:
+// caught bad age: x
+// done
+// 2 odd
+```
+
+Division by zero and bad indexes throw. Uncaught exceptions exit with code 1.
+
+## Memory
+
+There is no garbage collector. Short programs need nothing. In a long loop, put the work that
+creates temporary strings, arrays or json into a function marked `@frame`: its temporaries are
+freed on return, and the return value is kept. The web server does this per request.
+
+```tpr
+@frame func work(int i): int {
+    json tmp = { "id": i, "text": "item-" + i };
+    return len(tmp["text"]);
+}
+int total = 0;
+for (int i = 0; i < 1000; i++) { total += work(i); }
+print(total);
+// output:
+// 7890
+```
+
+## Concurrency
+
+```tpr
+async func job(int id): int { await sleep_async(1); return id * 10; }
+var results = await gather(job(1), job(2));      // concurrent, one thread
+print(results);
+
+func square(n) { return n * n; }
+int t = thread_create(square, 12);               // OS thread; argument and result are copied
+print(thread_join(t));
+// output:
+// [10, 20]
+// 144
+```
+
+Shared mutable globals need `mutex_create/lock/unlock` or `atomic_add`.
+
+## Files, HTTP, database, tests
+
+`read_file(path)`, `write_file(path, text)`, `append_file`, `file_exists`, `file_glob(pattern)`,
+`make_dirs`, `args()`, `env(name)`, `input(prompt)`, `exit(code)`, `sys_run(command)`.
+
+A JSON API backed by SQLite (compiles as is; serves CRUD, validation and `/docs`):
+
+```tpr
+import "wings";
+import "orm";
+database("app.db");
+json Note = model("notes", { "id": "pk", "title": "str!", "done": "bool" });
+resource("/notes", Note);
+func hello(req) { return ok({ "hello": req.query("name", "world") }); }
+get("/hello", hello);
+serve(8080);
+```
+
+Always pass SQL values as parameters: `db_query(db, "SELECT * FROM t WHERE id = ?", [id])`.
+
+Tests need `test_summary()` at the end, otherwise a failure does not change the exit code:
+
+```tpr
+import "test";
+func adds() { assert_eq_int(1 + 1, 2); assert(contains("abc", "b"), "has b"); }
+test("adds", adds);
+test_summary();
+```
+
+Import your own file `utils.tpr` with `import "utils";`, or `import "utils" as u;` and call
+`u.helper()`.
+
+## Things you may expect that do NOT exist
+
+| You want | Write instead |
+|---|---|
+| `sort`, `map`, `filter`, `reduce` | A loop (insertion or quick sort by hand) |
+| `class`, `interface`, `trait`, inheritance | `struct` + methods + free functions |
+| Default, named or variadic parameters; overloading | Separate function names |
+| `a[1:3]`, `slice`, `x in xs` as a test, `...spread` | Loop with `push`, `contains(xs, x)` |
+| `??`, `?.`, `int?` | `json_get(o, "k", fallback)`, `contains(o, "k")` |
+| `Map<K, V>`, `Set` | `json` with string keys |
+| `switch`, `do ... while`, `for (;;)`, labelled `break` | `match`, `while (true) { ... break; }` |
+| `private`, `defer`, macros, `yield` | Not available |
+| `format("%.2f", x)`, `toFixed` | Not available; `round(x * 100.0) / 100.0` rounds |
+| Deleting a file | `sys_run` |
+
+## Reserved words that surprise
+
+Turkish keywords are reserved too, so these cannot be variable, function or unquoted field names:
+`dur`, `don`, `devam`, `dene`, `yakala`, `firlat`, `sonunda`, `tip`, `sayim`, `metin`, `dizi`,
+`ondalik`, `tamsayi`, `mantiksal`, `icin`, `iken`, `tekrar`, `eger`, `yoksa`, `degilse`, `icinde`,
+`fonksiyon`, `fonk`, `islev`, `degisken`, `tasi`, `esle`, `bekle`, `dogru`, `yanlis`. Also `type`,
+`move`, `array`, `json`, `str`, `match`, `in`.

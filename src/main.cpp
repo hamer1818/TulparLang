@@ -31,6 +31,7 @@
 #include "cli/typecheck_cmd.hpp"
 #include "cli/analyze_cmd.hpp"
 #include "cli/update_cmd.hpp"
+#include "tulpar_ai_guide.h"  // uretilir: docs/AI_GUIDE.md
 #include "typeinfer/typeinfer_warn.hpp"
 #include "typeinfer/typeinfer.hpp"
 #include "ext/extensions.hpp"
@@ -193,6 +194,9 @@ static void print_help() {
 
   std::printf("\n%s\n",
               tulpar::i18n::tr_en("Yardim:", "Help:"));
+  std::printf("  tulpar guide                     %s\n",
+              tulpar::i18n::tr_en("- Yapay zeka yardimcilari icin dil kilavuzu (Markdown)",
+                                  "- Language guide for AI assistants (Markdown)"));
   std::printf("  tulpar --help, -h, help, ?       %s\n",
               tulpar::i18n::tr_en("- Bu yardim metnini goster",
                                   "- Show this help"));
@@ -323,6 +327,13 @@ int main(int argc, char **argv) {
                     std::strcmp(argv[1], "help") == 0 ||
                     std::strcmp(argv[1], "?") == 0)) {
     print_help();
+    return 0;
+  }
+
+  // `tulpar guide` — yapay zeka yardimcilari icin tek sayfalik dil kilavuzu
+  // (docs/AI_GUIDE.md, gomulu): kurulu surumle hep ayni.
+  if (argc >= 2 && std::strcmp(argv[1], "guide") == 0) {
+    std::fputs(kTulparAiGuide, stdout);
     return 0;
   }
 

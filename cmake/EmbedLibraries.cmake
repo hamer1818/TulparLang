@@ -110,4 +110,19 @@ static const char *kTulparGdbPrinters = R\"TPGDB(${TULPAR_GDB_SCRIPT_CONTENT})TP
 configure_file("${CMAKE_BINARY_DIR}/generated/tulpar_gdb_printers.h.tmp"
                "${CMAKE_BINARY_DIR}/generated/tulpar_gdb_printers.h" COPYONLY)
 include_directories("${CMAKE_BINARY_DIR}/generated")
+
+# docs/AI_GUIDE.md -> `tulpar guide` (kurulu bir tulpar'in yaninda docs/ yok).
+# Ayni desen: derleme dizininde uretilir, icerik ayniysa dokunulmaz. Kapisi:
+# tests/spec_ornekleri.py (ornekler + `tulpar guide` ciktisi dosyayla ayni).
+set(TULPAR_AI_GUIDE "${CMAKE_SOURCE_DIR}/docs/AI_GUIDE.md")
+set_property(DIRECTORY "${CMAKE_SOURCE_DIR}" APPEND PROPERTY
+    CMAKE_CONFIGURE_DEPENDS "${TULPAR_AI_GUIDE}")
+file(READ "${TULPAR_AI_GUIDE}" TULPAR_AI_GUIDE_CONTENT)
+file(WRITE "${CMAKE_BINARY_DIR}/generated/tulpar_ai_guide.h.tmp"
+"// URETILMIS — docs/AI_GUIDE.md'den (cmake/EmbedLibraries.cmake). Elle duzenleme.
+#pragma once
+static const char *kTulparAiGuide = R\"TPGUIDE(${TULPAR_AI_GUIDE_CONTENT})TPGUIDE\";
+")
+configure_file("${CMAKE_BINARY_DIR}/generated/tulpar_ai_guide.h.tmp"
+               "${CMAKE_BINARY_DIR}/generated/tulpar_ai_guide.h" COPYONLY)
 endif()

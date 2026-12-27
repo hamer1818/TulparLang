@@ -26,3 +26,4 @@ Kısa yol:
 - Testler: `./build.sh test` (örnekler) ve `./build.sh suites` (paketler ve
   kapılar). Pencere açan hiçbir şeyi `DISPLAY=` olmadan koşmayın.
 - Belge ve commit dili Türkçe; ayrıntı ve bütün kurallar `CLAUDE.md`'de.
+- Tulpar dilinde kod yazacaksanız önce [docs/AI_GUIDE.md](docs/AI_GUIDE.md) (`tulpar guide`).
