@@ -106,7 +106,18 @@ def main():
         check("thread iscisi sayildi", g("isci", "cagri") == 1 and "2 iplik" in r.stderr)
         check("oz arena: dizgici > 100 KB", (g("dizgici", "kb") or 0) > 100, "(%s KB)" % g("dizgici", "kb"))
         check("oz arena: saf int 0", g("meşgul", "kb") == 0.0)
-        oz_az, oz_cok = g("az", "kap_ms"), g("cok", "kap_ms")
+        # Duvar saati: paralel kosan kapilar ikisine de ayni kadar bekleme
+        # ekliyor ve orani 3'ten 2'nin altina indirebiliyordu (CI 2026-12-27:
+        # 32,2 / 59,7 ms). Ayni program 5 kez kosar, her fonksiyonun EN KISA
+        # suresi alinir; esik ayni.
+        sureler = [(g("az", "kap_ms"), g("cok", "kap_ms"))]
+        for _ in range(4):
+            r2 = subprocess.run([TUL, "--profile", src], cwd=d, capture_output=True, text=True,
+                                env=env, timeout=300)
+            t2 = tablo(r2.stderr)
+            sureler.append(tuple(t2.get(ad, {}).get("kap_ms") for ad in ("az", "cok")))
+        oz_az = min((x[0] for x in sureler if x[0]), default=None)
+        oz_cok = min((x[1] for x in sureler if x[1]), default=None)
         check("sure orani 3x is >= 2x sure", oz_az and oz_cok and oz_cok >= 2.0 * oz_az,
               "(az %.2f ms, cok %.2f ms)" % (oz_az or 0, oz_cok or 0))
         lines = open(folded, encoding="utf-8").read().splitlines() if os.path.exists(folded) else []
