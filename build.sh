@@ -978,6 +978,9 @@ if [ "$ACTION" = "suites" ]; then
     # docs/SPEC.md (2026-11-26) calistirilabilir: her ```tpr ornegi derlenir,
     # cikti / hata beklentisiyle karsilastirilir — belge eskiyemez.
     kapi_kuyruk "Dil tanimi ornekleri basarisiz!" python3 tests/spec_ornekleri.py
+
+    # `tulpar check --json` (2026-12-27): yapay zeka araclarinin okudugu cikti.
+    kapi_kuyruk "check --json kapisi basarisiz!" python3 tests/check_json.py
     fi
 
     # `tulpar update` YERLESTIRME yolu. Gercek bir guncelleme AG ister, bu

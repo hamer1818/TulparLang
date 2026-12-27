@@ -128,12 +128,11 @@ MINGW*|MSYS*|CYGWIN*) printf "  \033[0;33mATLANDI\033[0m  uzun yol (Windows MAX_
     kos "$TMP/u" 5 "uzun dizin yolu (${#uzun} karakter) kesilmez" ana.tpr ;;
 esac
 
-# Pozitif kontrol: hicbir yerde olmayan import hala "acilamadi" der (kural her
-# yolu cozulur yapmiyor). Not: kullanilmayan bir import'un bulunamamasi bugun
-# de derlemeyi DURDURMUYOR (cikis 0) — ayri konu, burada olculmuyor.
+# Pozitif kontrol: hicbir yerde olmayan import derlemeyi DURDURUR (2026-12-27;
+# onceden mesaj basip cikis 0 donuyordu — yanlis yazilmis import gizleniyordu).
 printf '%s\n' 'import "yok/boyle.tpr";' 'print(1);' > "$TMP/a/b/yok.tpr"
 OUT=$(cd "$TMP" && "$TUL" a/b/yok.tpr 2>&1); RC=$?
-if icerir "$OUT" "Could not import file 'yok/boyle.tpr'"; then gecti "bulunamayan import hala hata basar (pozitif kontrol)"
+if [ $RC -ne 0 ] && icerir "$OUT" "Could not import file 'yok/boyle.tpr'"; then gecti "bulunamayan import derleme hatasi (pozitif kontrol)"
 else dustu "bulunamayan import (rc=$RC)"; goster "$OUT"; fi
 
 [ "$fail" -eq 0 ] && echo "import_yolu: $n/$n"

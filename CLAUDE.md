@@ -80,6 +80,7 @@ A multi-language micro-benchmark harness lives in `benchmarks/` — `run_benchma
 # --vm / --run: removed (ignored with a warning). --repl / -i: removed (exits with a notice).
 
 ./tulpar fmt script.tpr         # Source formatter (src/fmt/)
+./tulpar check --json script.tpr # All diagnostics (parse + types + codegen) as JSON, no run/link (src/cli/check_cmd.cpp, gate tests/check_json.py)
 ./tulpar typecheck script.tpr   # Standalone type checker in error mode (src/cli/typecheck_cmd.cpp)
 ./tulpar analyze script.tpr     # Per-function allocation report (@no_alloc rule) + fast-path hints (src/cli/analyze_cmd.cpp)
 ./tulpar --profile script.tpr   # Instrumented profile: per-function self/incl time, calls, arena bytes (TULPAR_PROFILE_OUT=folded)

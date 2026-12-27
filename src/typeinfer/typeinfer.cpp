@@ -4,6 +4,7 @@
 #include "typeinfer.hpp"
 #include "../common/import_resolve.hpp"
 #include "thread_lint.hpp"
+#include "../common/diagnostics.hpp"
 #include <algorithm>
 #include <cstring>
 #include "../common/localization.hpp"
@@ -33,6 +34,35 @@ template <typename T> const T *as_node(const ASTNode *node) {
 DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr);
 void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt);
 
+// Yapili toplama kipi (`tulpar check --json`): tani stderr yerine havuza.
+// `severity`: "typecheck" = sayilan (--strict'te hata), "warning" = sayilmayan.
+// line 0 ise satir numarasi metinden okunur (tulpar check yapar).
+static bool push_diagnostic(const char *severity, int line, const char *message) {
+  if (!tulpar::diag_sink_active()) return false;
+  tulpar::diag_sink_push(line, 1, 0, severity, message, nullptr);
+  return true;
+}
+
+// Sayilmayan `[typecheck] dosya...: metin` uyarisi: basilir ya da toplanir.
+static void emit_note(int line, const char *format, ...) {
+  char buffer[1024];
+  va_list args;
+  va_start(args, format);
+  vsnprintf(buffer, sizeof(buffer), format, args);
+  va_end(args);
+  if (!tulpar::diag_sink_active()) {
+    fputs(buffer, stderr);
+    return;
+  }
+  // "[typecheck] <dosya>[:satir]: " onekini at (Windows'ta "C:" da olabilir:
+  // ayrac iki nokta + bosluk).
+  std::string m = buffer;
+  const size_t ayrac = m.find(": ");
+  if (ayrac != std::string::npos) m.erase(0, ayrac + 2);
+  while (!m.empty() && m.back() == '\n') m.pop_back();
+  push_diagnostic("warning", line, m.c_str());
+}
+
 static void report_error(TypeInferContext *ctx, const char *format, ...) {
   if (ctx->silent) return;  // K053 on-gecisi: bkz. typeinfer.hpp
   char buffer[512];
@@ -43,6 +73,7 @@ static void report_error(TypeInferContext *ctx, const char *format, ...) {
 
   ctx->last_error = buffer;
   ctx->error_count++;
+  if (push_diagnostic("typecheck", 0, buffer)) return;
   if (ctx->warning_mode) {
     // Pre-pass mode: tag as informational so users / editors know the build
     // is still continuing. Include source path when known so jump-to works.
@@ -939,7 +970,7 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
         }
         if (!missing.empty() && !ctx->silent) {
           const char *src = ctx->source_path.empty() ? "<kaynak>" : ctx->source_path.c_str();
-          fprintf(stderr,
+          emit_note(mt->loc.line,
                   tulpar::i18n::tr_en(
                       "[typecheck] %s: match (satir %d): '%s' sayiminin su uyeleri "
                       "karsilanmiyor: %s — eslesmeyen degerde HICBIR kol calismaz; "
@@ -2938,6 +2969,7 @@ static void register_module_exports(TypeInferContext *ctx,
       // elinde olmayan bir sebeple kirmiziya cevirirdi. Gorunur ama sayilmaz.
       auto warn = [&](const std::string &msg) {
         const char *src = ctx->source_path.empty() ? "<kaynak>" : ctx->source_path.c_str();
+        if (push_diagnostic("warning", 0, msg.c_str())) return;
         fprintf(stderr, "[typecheck] %s: %s\n", src, msg.c_str());
       };
       if (alias.empty()) {
@@ -3515,7 +3547,7 @@ void typeinfer_program(TypeInferContext *ctx, const ASTNode *program) {
       // ice aktarilan stdlib dahil — yani `func len(...)` tanimlamak
       // wings/router icindeki len cagrilarini da senin surumune yonlendirir.
       if (builtin_names.count(func->name)) {
-        fprintf(stderr,
+        emit_note(func->loc.line,
                 tulpar::i18n::tr_en(
                     "[typecheck] %s:%d: '%s' bir yerlesigin adi; tanimin onu "
                     "programin TAMAMINDA (ice aktarilan kutuphaneler dahil) "

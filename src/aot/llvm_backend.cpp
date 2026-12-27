@@ -1,3 +1,4 @@
+#include <cstdarg>
 // Tulpar LLVM Backend - Implementation
 // Phase 3 Fix: Printf types
 
@@ -1117,6 +1118,33 @@ static void emit_perf_hint(LLVMBackend *backend, int line, const char *arr, cons
   fprintf(stderr, "    = %s: %s\n", tulpar::i18n::tr_en("ipucu", "hint"), fix);
 }
 
+// Tek satirlik bicimli hata ("Hata: ...\n"). Toplama kipinde (LSP,
+// `tulpar check --json`) yapili taniya donusur, yoksa metin aynen basilir.
+static void report_plain_error(LLVMBackend *backend, int line, const char *fmt, ...) {
+  char buf[1536];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  backend->had_error = 1;
+  if (!tulpar::diag_sink_active()) {
+    fputs(buf, stderr);
+    return;
+  }
+  std::string m = buf;
+  for (const char *on : {"Hata: ", "Error: "})
+    if (m.rfind(on, 0) == 0) m.erase(0, strlen(on));
+  while (!m.empty() && m.back() == '\n') m.pop_back();
+  tulpar::diag_sink_push(line, 1, 0, "error", m.c_str(), nullptr,
+                         backend->source_filename ? backend->source_filename : "");
+}
+
+static std::string import_acilamadi_metni(const char *ad) {
+  char b[1024];
+  snprintf(b, sizeof b, tulpar::i18n::tr_for_en("Error: Could not import file '%s'\n"), ad);
+  return b;
+}
+
 // Suggestion-aware error reporter. Wraps report_codegen_error and appends
 // a second `= ipucu:` line when a near-match is found in scope.
 static void report_codegen_error_with_suggestion(LLVMBackend *backend,
@@ -1136,16 +1164,53 @@ static void report_codegen_error_with_suggestion(LLVMBackend *backend,
   if (suggestion) {
     char combined[512];
     if (base_hint && *base_hint) {
-      snprintf(combined, sizeof(combined), "%s — bunu mu demek istediniz: '%s'?",
+      snprintf(combined, sizeof(combined), tulpar::i18n::tr_en("%s — bunu mu demek istediniz: '%s'?", "%s — did you mean '%s'?"),
                base_hint, suggestion);
     } else {
-      snprintf(combined, sizeof(combined), "bunu mu demek istediniz: '%s'?",
+      snprintf(combined, sizeof(combined), tulpar::i18n::tr_en("bunu mu demek istediniz: '%s'?", "did you mean '%s'?"),
                suggestion);
     }
     report_codegen_error(backend, line, kind, message, caret_token, combined);
   } else {
     report_codegen_error(backend, line, kind, message, caret_token, base_hint);
   }
+}
+
+// Baska dillerden tasinan adlar -> Tulpar karsiligi (nullptr = dilde yok).
+// Yapay zeka araclari ve yeni gelenler en cok bunlari yaziyor. Karsiligin
+// gercekten var oldugunu tests/check_json.py denetler.
+static const struct {
+  const char *foreign, *tulpar;
+} kForeignNames[] = {
+    {"println", "print"},       {"printf", "print"},         {"puts", "print"},
+    {"echo", "print"},          {"append", "push"},          {"add_last", "push"},
+    {"push_back", "push"},      {"size", "len"},
+    {"count", "len"},           {"strlen", "len"},           {"parseInt", "toInt"},
+    {"to_int", "toInt"},        {"parse_int", "toInt"},      {"parseFloat", "toFloat"},
+    {"to_float", "toFloat"},    {"to_string", "toString"},   {"tostring", "toString"},
+    {"stringify", "toJson"},    {"to_json", "toJson"},       {"json_encode", "toJson"},
+    {"from_json", "fromJson"},  {"json_decode", "fromJson"}, {"parse_json", "fromJson"},
+    {"toUpperCase", "upper"},   {"to_upper", "upper"},       {"toLowerCase", "lower"},
+    {"to_lower", "lower"},      {"strip", "trim"},           {"includes", "contains"},
+    {"has", "contains"},        {"index_of", "indexOf"},     {"substr", "substring"},
+    {"starts_with", "startsWith"}, {"startswith", "startsWith"},
+    {"ends_with", "endsWith"},  {"endswith", "endsWith"},    {"readFile", "read_file"},
+    {"writeFile", "write_file"}, {"sort", nullptr},          {"sorted", nullptr},
+    {"map", nullptr},           {"filter", nullptr},         {"reduce", nullptr},
+    {"slice", nullptr},
+};
+
+static std::string missing_function_hint(const char *name) {
+  if (!name) return "";
+  for (const auto &f : kForeignNames) {
+    if (strcmp(f.foreign, name) != 0) continue;
+    if (f.tulpar)
+      return std::string(tulpar::i18n::tr_en("Tulpar'da karsiligi: ", "in Tulpar use: ")) + f.tulpar +
+             "()";
+    return tulpar::i18n::tr_en("Tulpar'da yerlesigi yok; dongu ile yazin (`tulpar guide`)",
+                               "Tulpar has no such built-in; write a loop (see `tulpar guide`)");
+  }
+  return "";
 }
 
 // Rust-style codegen error reporter. Prints a header like
@@ -3294,8 +3359,9 @@ int struct_type_field_index(StructTypeEntry *st, const char *field_name) {
 static void report_unknown_field(LLVMBackend *backend, StructTypeEntry *st, const char *field,
                                  int line) {
   char msg[320];
-  snprintf(msg, sizeof(msg), "'%s' struct'inda '%s' alani yok / struct '%s' has no field '%s'",
-           st->name, field, st->name, field);
+  snprintf(msg, sizeof(msg),
+           tulpar::i18n::tr_en("'%s' struct'inda '%s' alani yok", "struct '%s' has no field '%s'"),
+           st->name, field);
   std::string hint = tulpar::i18n::tr_en("alanlar: ", "fields: ");
   for (int i = 0; i < st->field_count; i++) {
     if (i) hint += ", ";
@@ -12016,10 +12082,7 @@ static bool sf_target_resolve(LLVMBackend *backend, ASTNode_C *acc, int line, Sf
   }
   t->fi = struct_type_field_index(t->st, field);
   if (t->fi < 0) {
-    char msg[320];
-    snprintf(msg, sizeof(msg), "'%s' struct'inda '%s' alani yok / struct '%s' has no field '%s'", t->st->name, field, t->st->name,
-             field);
-    report_codegen_error(backend, line, "hata", msg, field, nullptr);
+    report_unknown_field(backend, t->st, field, line);
   }
   return true;
 }
@@ -12215,8 +12278,11 @@ static LLVMValueRef codegen_elem_compound(LLVMBackend *backend,
   if (!acc || acc->type != AST_ARRAY_ACCESS) {
     report_codegen_error_with_suggestion(
         backend, node->line, "hata",
-        "bileşik atama yalnız değişkene ya da dizi/nesne elemanına uygulanabilir",
-        nullptr, "hedefi bir değişken ya da a[i] biçimine getirin");
+        tulpar::i18n::tr_en(
+            "bileşik atama yalnız değişkene ya da dizi/nesne elemanına uygulanabilir",
+            "compound assignment needs a variable or an array/object element as its target"),
+        nullptr, tulpar::i18n::tr_en("hedefi bir değişken ya da a[i] biçimine getirin",
+                                       "make the target a variable or a[i]"));
     return llvm_vm_val_int(backend, 0);
   }
   {
@@ -12808,12 +12874,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       if (est) {
         int fi = struct_type_field_index(est, node->index->value.string_value);
         if (fi < 0) {
-          char msg[320];
-          snprintf(msg, sizeof(msg), "'%s' struct'inda '%s' alani yok / struct '%s' has no field '%s'",
-                   est->name, node->index->value.string_value, est->name,
-                   node->index->value.string_value);
-          report_codegen_error(backend, node->line, "hata", msg,
-                               node->index->value.string_value, nullptr);
+          report_unknown_field(backend, est, node->index->value.string_value, node->line);
           return llvm_vm_val_int(backend, 0);
         }
         LLVMValueRef ep = sarr_elem_ptr(backend, node->left->left->name,
@@ -12884,10 +12945,12 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       } else {
         char msg[256];
         snprintf(msg, sizeof(msg),
-                 "'%s' değişkeni dizi/sözlük erişiminde tanımsız",
+                 tulpar::i18n::tr_en("'%s' değişkeni dizi/sözlük erişiminde tanımsız",
+                                     "undefined variable '%s' in an index access"),
                  node->name);
         report_codegen_error_with_suggestion(backend, node->line, "hata", msg, node->name,
-                             "değişkenin önce tanımlandığından emin olun");
+                             tulpar::i18n::tr_en("değişkenin önce tanımlandığından emin olun",
+                                                 "declare the variable before using it"));
       }
     } else if (node->left) {
       // Nested access uses node->left
@@ -13257,9 +13320,10 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     {
       char msg[256];
       snprintf(msg, sizeof(msg),
-               "'%s' değişkeni artırılamaz — tanımlı değil", node->name);
+               tulpar::i18n::tr_en("'%s' değişkeni artırılamaz — tanımlı değil",
+                                   "cannot increment '%s': it is not defined"), node->name);
       report_codegen_error_with_suggestion(backend, node->line, "hata", msg, node->name,
-                           "kullanmadan önce tanımlayın");
+                           tulpar::i18n::tr_en("kullanmadan önce tanımlayın", "declare it first"));
     }
     return llvm_vm_val_int(backend, 0);
   }
@@ -13294,9 +13358,10 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     {
       char msg[256];
       snprintf(msg, sizeof(msg),
-               "'%s' değişkeni azaltılamaz — tanımlı değil", node->name);
+               tulpar::i18n::tr_en("'%s' değişkeni azaltılamaz — tanımlı değil",
+                                   "cannot decrement '%s': it is not defined"), node->name);
       report_codegen_error_with_suggestion(backend, node->line, "hata", msg, node->name,
-                           "kullanmadan önce tanımlayın");
+                           tulpar::i18n::tr_en("kullanmadan önce tanımlayın", "declare it first"));
     }
     return llvm_vm_val_int(backend, 0);
   }
@@ -13408,9 +13473,11 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     if (!val_ptr) {
       char msg[256];
       snprintf(msg, sizeof(msg),
-               "'%s' değişkeni bileşik atamada tanımsız", node->name);
+               tulpar::i18n::tr_en("'%s' değişkeni bileşik atamada tanımsız",
+                                   "undefined variable '%s' in a compound assignment"), node->name);
       report_codegen_error_with_suggestion(backend, node->line, "hata", msg, node->name,
-                           "değişkenin önce tanımlandığından emin olun");
+                           tulpar::i18n::tr_en("değişkenin önce tanımlandığından emin olun",
+                                                 "declare the variable before using it"));
       return llvm_vm_val_int(backend, 0);
     }
 
@@ -13591,11 +13658,14 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
 
     {
       char msg[256];
-      snprintf(msg, sizeof(msg), "'%s' değişkeni tanımlanmamış", node->name);
+      snprintf(msg, sizeof(msg),
+               tulpar::i18n::tr_en("'%s' değişkeni tanımlanmamış", "undefined variable '%s'"),
+               node->name);
       report_codegen_error_with_suggestion(
           backend, node->line, "hata", msg, node->name,
-          "değişken adını yanlış yazmış olabilirsiniz veya henüz "
-          "tanımlamadınız");
+          tulpar::i18n::tr_en("değişken adını yanlış yazmış olabilirsiniz veya henüz "
+                              "tanımlamadınız",
+                              "check the spelling, or declare it before this line"));
     }
     // `had_error` is now set, so the driver aborts after codegen. Return a
     // safe placeholder VMValue rather than nullptr so consumers that don't
@@ -15288,7 +15358,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
           // Dogru duzeltme her aday icin shim uretmek; o ayri bir is. Bu arada
           // SESSIZ COP yerine DERLEME ZAMANI HATASI veriyoruz.
           if (LLVMGetNamedFunction(backend->module, raw)) {
-            fprintf(stderr, tulpar::i18n::tr_en(
+            report_plain_error(backend, node->line, tulpar::i18n::tr_en(
                 "Hata: thread_create() TAM TIPLI bir fonksiyonla kullanilamaz "
                 "('%s'). Donus/parametre tipini kaldirin: `func %s(x) { ... }`\n",
                 "Error: thread_create() cannot take a fully typed function "
@@ -15299,7 +15369,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
         }
         if (func) func_ptr = thread_entry_of(backend, raw, boxed_entry_of(backend, raw, func));
         if (!func && !backend->had_error) {
-          fprintf(stderr, tulpar::i18n::tr_en(
+          report_plain_error(backend, node->line, tulpar::i18n::tr_en(
               "Hata: thread_create(): '%s' adinda bir fonksiyon yok\n",
               "Error: thread_create(): no function named '%s'\n"), raw);
           backend->had_error = 1;
@@ -15307,7 +15377,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       } else {
         // Degiskende tutulan fonksiyon referansi / ifade: ad derleme
         // zamaninda bilinmiyor. Eskiden bos isaretci -> sessiz no-op.
-        fprintf(stderr, "%s", tulpar::i18n::tr_en(
+        report_plain_error(backend, node->line, "%s", tulpar::i18n::tr_en(
             "Hata: thread_create() ilk argumani fonksiyon adi olmali "
             "(`thread_create(isci, x)` ya da `thread_create(\"isci\", x)`)\n",
             "Error: thread_create() first argument must name a function "
@@ -16226,6 +16296,16 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     if (!func) {
       func = LLVMGetNamedFunction(backend->module, node->name);
     }
+    // Govdesi ve kaydi olmayan ad = calisma zamaninin ic C bildirimi
+    // (`printf`, `aot_*`): kullanici adi degil. Eskiden asagidaki LEGACY ABI
+    // yoluna dusup VMValue'yu C imzasina zorluyordu — `printf("a")` dogrulayici
+    // dokumu basip SIGSEGV veriyordu (olculdu 2026-12-27).
+    if (func && LLVMIsDeclaration(func)) {
+      bool kayitli = false;
+      for (int i = 0; i < backend->function_count && !kayitli; i++)
+        kayitli = strcmp(backend->functions[i].name, node->name) == 0;
+      if (!kayitli) func = nullptr;
+    }
     if (func) {
       // Check if it is a registered user function (uses NEW ABI: void
       // func(ret*, args*...))
@@ -16619,7 +16699,8 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     if (!backend->import_parse_failed) {
       char msg[256];
       snprintf(msg, sizeof(msg),
-               "'%s' adında bir fonksiyon bulunamadı", node->name);
+               tulpar::i18n::tr_en("'%s' adında bir fonksiyon bulunamadı",
+                                   "no function named '%s'"), node->name);
       // Ad import agacindaki BASKA bir modulde tanimli ama o modul henuz
       // islenmedi: ice aktaran onu bu dosyadan SONRA ice aktariyor
       // (kardes modul). Kural (oyun geri bildirimi #5): bir modul kendi
@@ -16638,10 +16719,15 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
                  node->name, sonraki.c_str(), sonraki.c_str());
         report_codegen_error(backend, node->line, "hata", msg, node->name, hint);
       } else {
+        std::string ipucu = missing_function_hint(node->name);
+        if (!ipucu.empty())
+          report_codegen_error(backend, node->line, "hata", msg, node->name, ipucu.c_str());
+        else
         report_codegen_error_with_suggestion(
             backend, node->line, "hata", msg, node->name,
-            "fonksiyon adını doğru yazdığınızdan ve gerekli modülü import "
-            "ettiğinizden emin olun");
+            tulpar::i18n::tr_en("fonksiyon adını doğru yazdığınızdan ve gerekli modülü import "
+                                "ettiğinizden emin olun",
+                                "check the spelling, or import the module that defines it"));
       }
     } else {
       backend->had_error = 1;
@@ -18115,10 +18201,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
         if (est) {
           int fi = struct_type_field_index(est, t->index->value.string_value);
           if (fi < 0) {
-            char msg[320];
-            snprintf(msg, sizeof(msg), "'%s' struct'inda '%s' alani yok / struct '%s' has no field '%s'",
-                     est->name, t->index->value.string_value, est->name, t->index->value.string_value);
-            report_codegen_error(backend, node->line, "hata", msg, t->index->value.string_value, nullptr);
+            report_unknown_field(backend, est, t->index->value.string_value, node->line);
             return llvm_vm_val_int(backend, 0);
           }
           LLVMValueRef v = codegen_expression(backend, node->right);
@@ -18649,10 +18732,12 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       else {
         char msg[256];
         snprintf(msg, sizeof(msg),
-                 "'%s' değişkeni atamada tanımsız", node->name);
+                 tulpar::i18n::tr_en("'%s' değişkeni atamada tanımsız",
+                                     "assignment to undefined variable '%s'"), node->name);
         report_codegen_error_with_suggestion(backend, node->line, "hata", msg, node->name,
-                             "atadığınız değişkeni önce 'int x = ...' "
-                             "veya benzer bir bildirimle tanımlayın");
+                             tulpar::i18n::tr_en("atadığınız değişkeni önce 'int x = ...' "
+                                                 "veya benzer bir bildirimle tanımlayın",
+                                                 "declare it first, e.g. 'int x = ...'"));
       }
     }
     return val;
@@ -19541,12 +19626,16 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       warn_import_ambiguity(backend, node, imod);
 
     if (!imod || !imod->found) {
-      fprintf(stderr, tulpar::i18n::tr_for_en("Error: Could not import file '%s'\n"), rel_path);
+      // HATA (2026-12-27): eskiden yalniz basiliyor, program yine de derlenip
+      // cikis 0 donuyordu — yanlis yazilmis bir import'u gizliyordu.
+      std::string ipucu;
       // Yol gibi gorunmeyen ad (`import "x"`, `.tpr`/`/` yok) bir eklenti
       // modulu olabilir: nereden verilecegini soyle (K303).
       if (rel_path && !strchr(rel_path, '/') && !strchr(rel_path, '\\') &&
           !strstr(rel_path, ".tpr"))
-        fprintf(stderr, "%s\n", tulpar::ext::unresolved_import_hint(rel_path).c_str());
+        ipucu = tulpar::ext::unresolved_import_hint(rel_path) + "\n";
+      report_plain_error(backend, node->line, "%s%s",
+                         import_acilamadi_metni(rel_path).c_str(), ipucu.c_str());
       return nullptr;
     }
     ASTNode_C *module_ast = imod->ast;

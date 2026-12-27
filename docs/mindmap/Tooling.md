@@ -116,6 +116,13 @@ Kapı `tests/profil_smoke.py`: kesin çağrı sayıları (fib(20) = 21891, dağ�
 throw, thread, exit), arena baytı, süre oranı, folded biçimi; kontrol: profilsiz ikilide
 kanca yok.
 
+## Bütün tanılar — `tulpar check [--json] [--strict]`
+`src/cli/check_cmd.cpp` (2026-12-27) — LSP'nin tanı havuzunu (`diagnostics.hpp`) açıp `aot_check_only` + tip ön
+geçişini koşar; link ve çalıştırma yok. JSON: `version, file, ok, errors, warnings, diagnostics[severity, kind
+(compile|type), file, line, column, length, message, hint, source]`; stdout'ta yalnız JSON. Çıkış 0/1/2. Yapılı
+olmayan bir yer hata verirse yakalanan stderr tanı olur, "ok değil ama nedeni yok" çıkmaz. Kapı: `tests/check_json.py`.
+`typecheck` yalnız tipleri denetler, bilinmeyen fonksiyonu görmez.
+
 ## Type checker — `tulpar typecheck`
 `src/cli/typecheck_cmd.cpp` — ön-geçişteki (`[typecheck]` uyarıları) aynı denetleyici,
 **hata kipinde**. Her `tulpar`/`tulpar build` çağrısında zaten koşuyor;

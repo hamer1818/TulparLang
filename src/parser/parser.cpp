@@ -2696,6 +2696,13 @@ std::unique_ptr<ASTNode> Parser::parse_primary() {
         try {
             value = std::stoll(tok);
         } catch (const std::out_of_range&) {
+            if (tulpar::diag_sink_active()) {
+                if (!g_parser_quiet)
+                    tulpar::diag_sink_push(current().line(), 1, 0, "warning",
+                        tulpar::i18n::tr_en("sayi i64 araligi disinda; INT64_MAX'a kirpildi",
+                                            "integer literal does not fit in i64; clamped to INT64_MAX"),
+                        nullptr);
+            } else
             std::fprintf(stderr,
                 "Uyari (Satir %d): '%s' i64 aralik disinda; INT64_MAX'a kirpildi.\n",
                 current().line(), tok.c_str());

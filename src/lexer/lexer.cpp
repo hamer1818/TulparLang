@@ -598,6 +598,12 @@ Token Lexer::read_string() {
     
     if (current_char_ == '"') {
         advance(); // Skip closing "
+    } else {
+        // Eskiden sessizdi: tani bir sonraki "Expected ';'" oluyordu.
+        lexer_report(start_line, start_column > 0 ? start_column : 1,
+                     tulpar::i18n::tr_en("Sozcuk hatasi: dizgi kapanmamis (satir %d'de acildi)\n",
+                                         "Lexer Error: string not terminated (opened at line %d)\n"),
+                     start_line);
     }
     
     return Token(TOKEN_STRING_LITERAL, buffer, start_line, start_column);

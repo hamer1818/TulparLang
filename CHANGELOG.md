@@ -13,6 +13,19 @@ tag still works;
 
 ## [Unreleased]
 
+### Eklendi — `tulpar check --json`
+
+- Programı çalıştırmadan bütün tanılar (ayrıştırma, tip, kod üretimi) tek JSON nesnesinde: önem, dosya, satır, sütun,
+  mesaj, ipucu, kaynak satırı. `--strict` tip uyarılarını hata sayar; çıkış kodu 0 / 1 / 2.
+- `println`, `parseInt`, `append`, `sort` gibi başka dillerden gelen adlarda hata Tulpar karşılığını söylüyor.
+- Yalnız Türkçe basılan kod üretimi hataları artık sistem diline uyuyor.
+
+### Düzeltildi
+
+- **Bulunamayan `import` artık derleme hatası.** Mesaj basılıp program yine de çalışıyor, çıkış kodu 0 dönüyordu.
+- `printf(...)` gibi çalışma zamanının iç C adlarını çağırmak çöküyordu; artık "fonksiyon bulunamadı" hatası.
+- Kapanmayan dizgi açıldığı satırla bildiriliyor (eskiden yalnız "Expected ';'").
+
 ### Eklendi — yapay zeka kılavuzu: `tulpar guide`
 
 - Tek sayfada dil: iş akışı, sözdizimi, sık yapılan yanlışlar, dilde **olmayan** özelliklerin karşılığı, ayrılmış Türkçe
