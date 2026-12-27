@@ -40,6 +40,7 @@ typedef struct {
     long *hist;                   // [HIST_MAX+1]
     long c2xx, cother, cerr;
     long bytes;
+    long max_us;                  // slowest request, NOT capped at HIST_MAX
 } TStat;
 
 static double now_sec(void) {
@@ -130,6 +131,7 @@ static void *worker(void *arg) {
         int status = read_response(fd, buf, &have, &rsz);
         if (status < 0) { close(fd); fd = -1; st->cerr++; continue; }
         long dt = now_us() - t0;
+        if (dt > st->max_us) st->max_us = dt;
         if (dt < 0) dt = 0; if (dt > HIST_MAX) dt = HIST_MAX;
         st->hist[dt]++;
         if (status >= 200 && status < 300) st->c2xx++; else st->cother++;
@@ -201,6 +203,13 @@ int main(int argc, char **argv) {
     printf("conc=%d dur=%.1fs req=%ld 2xx=%ld other=%ld err=%ld\n",
            conc, elapsed, total, c2xx, cother, cerr);
     printf("  RPS        : %.0f\n", total / elapsed);
+    // Connections that spent over a third of the run waiting for ONE answer.
+    // Total RPS hides them: a server that pins a worker to each connection can
+    // post a high number while the connections beyond its worker count starve.
+    int starved = 0;
+    for (int i = 0; i < conc; i++)
+        if (stats[i].max_us > (long)dur * 1000000L / 3) starved++;
+    printf("  starved    : %d/%d\n", starved, conc);
     printf("  throughput : %.1f MB/s\n", bytes / elapsed / 1e6);
     if (total > 0) {
         printf("  latency us : avg=%.0f p50=%ld p90=%ld p99=%ld p99.9=%ld max=%ld\n",

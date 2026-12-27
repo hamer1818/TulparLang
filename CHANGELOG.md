@@ -13,6 +13,16 @@ tag still works;
 
 ## [Unreleased]
 
+### Hızlandı — Wings istek yolu ve Linux'ta `try`
+
+- Çok çekirdekli Wings (`evented_workers(4)` + `listen_evented`) Node cluster'ı geçti: 0,95× → 1,21–1,23× (erişim logu
+  açık), log kapalıyken 1,33–1,43× (4 vCPU, 50 bağlantı). İstek başına sistem çağrısı 8'den 2,4'e indi. Kaynak kodda
+  değişiklik gerekmez, log biçimi aynı.
+- `listen_evented`'de log satırları olay döngüsünün tur sonunda topluca yazılır (sunucu beklemeye geçmeden önce).
+- Linux'ta `try` artık sistem çağrısı yapmıyor: 5M `try` 444 → 29 ms.
+- `benchmarks/http_vs_node.sh`: `evented_workers` çifti, log kapalı çift ve aç kalan bağlantı sayısı (`ac`).
+- Kapı: `tests/wings_istek_yolu_smoke.py`.
+
 ### Hızlandı — üst düzeyde sabit boyla kurulan `float[]` (N-cisim)
 
 - `float[] x = array_fill(5, 0.0);` ya da `float[] k = [0.5, 1.0];` programda yalnız `x[i]` okuma, kesin ondalık değer

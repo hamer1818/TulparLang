@@ -2834,3 +2834,12 @@ Kapı: `tests/struct_esitlik.test.tpr`. [[AOT Backend]]
 **Kural:** `llvm_extract_vm_val_int` yalnız etiket INT iken anlamlı; genel okuma sonucunda FLOAT dalı da olmalı.
 **Aynı turda:** import edilen modülün üst düzey kodu import satırında değil, ana programın **ilk** deyiminden önce koşar.
 "Bildirimden önce kim koşabilir?" kanıtı satır sırasına değil buna bakmalı. Kapı: `tests/sabit_dizi.sh`. [[AOT Backend]]
+
+## 7aq. C'nin `setjmp` makrosu ile `setjmp` sembolü aynı şey değil — her `try` bir sistem çağrısı (2026-12-27)
+glibc başlığında `setjmp(b)` `_setjmp(b)`'e açılır (sinyal maskesi saklanmaz). Codegen ise sembolü adıyla çağırıyordu ve
+`setjmp` **sembolü** maskeyi saklar: her `try`'a bir `rt_sigprocmask`. Doğru çalıştığı için kimse görmedi; `strace -c`
+istek başına tam 1 çağrı gösterince çıktı (5M `try`: 444 → 29 ms).
+**Kural:** LLVM'den bir C "fonksiyonu" çağırırken başlıkta makro mu diye bak. macOS'ta yalnız `_setjmp`'e geçmek yetmez:
+`longjmp` maskeyi koşulsuz geri yükler, `_longjmp` eşi gerekir (yapılmadı). [[AOT Backend]]
+**Aynı turda, ölçüm:** toplam RPS aç kalan bağlantıyı gizler. `listen_pool` 50 bağlantının 4'üne bakarken yüksek sayı
+verebiliyordu; `loadtest` artık `starved` basıyor.

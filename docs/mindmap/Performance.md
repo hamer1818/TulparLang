@@ -333,6 +333,11 @@ Enjeksiyon sonuçları ve sınanamayan koşul: [[Tuzaklar#6o]].
 
 **Asıl tavan: SQLite paylaşımlı-handle serileştirmesi, HTTP değil.** evented (tek thread) read'de pool'u geçer (mutex çekişmesi yok). WAL write'ı 2.3× yapar (artık [[SQLite and DB]] varsayılanı).
 
+## Çok çekirdek HTTP ve `try` (2026-12-27)
+`evented_workers(4)` ↔ node cluster 0,95× → **1,21–1,23×** (log açık), 1,33–1,43× (log kapalı). İstek başına 8 sistem
+çağrısı 2,4'e indi: [[Wings Serve Modes]]; sayılar `benchmarks/WINGS_STRESS.md`. Yan kazanç: Linux'ta her `try` bir
+`rt_sigprocmask` yapıyordu; `try { return i + 1; } catch (e) {…}` ×5M: **444 → 29 ms** (4 vCPU Xeon).
+
 ## Kıyas
 FastAPI'yi 5–15× geçer (Node Fastify ligi); Go/Rust altında. Asıl koz: **düşük bellek (8 MB) + sub-ms latency + tek dosya binary**.
 
