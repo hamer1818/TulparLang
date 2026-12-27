@@ -1457,6 +1457,7 @@ std::unique_ptr<ASTNode> Parser::parse_type_decl(bool repr_c) {
         // varsa o kazanir. Degerin dildeki tipi float/int; depolama 4 bayt.
         unsigned char bits = 0;
         DataType field_type;
+        std::optional<std::string> field_custom;   // `P ic;` -> "P"
         if (check(TOKEN_IDENTIFIER) &&
             (current().value() == "f32" || current().value() == "i32") &&
             peek(1).type() == TOKEN_IDENTIFIER && !user_type_declared(current().value())) {
@@ -1465,7 +1466,9 @@ std::unique_ptr<ASTNode> Parser::parse_type_decl(bool repr_c) {
             has_small = true;
             advance();
         } else {
+            if (check(TOKEN_IDENTIFIER)) field_custom = current().value();
             field_type = parse_type();
+            if (field_type != TYPE_CUSTOM) field_custom.reset();
         }
         Token field_name = expect(TOKEN_IDENTIFIER, "Expected field name");
 
@@ -1490,7 +1493,7 @@ std::unique_ptr<ASTNode> Parser::parse_type_decl(bool repr_c) {
         }
         type_decl.field_types.push_back(field_type);
         type_decl.field_names.push_back(field_name.value());
-        type_decl.field_custom_types.push_back(std::nullopt);
+        type_decl.field_custom_types.push_back(std::move(field_custom));
         type_decl.field_defaults.push_back(nullptr);
         type_decl.field_bits.push_back(bits);
 

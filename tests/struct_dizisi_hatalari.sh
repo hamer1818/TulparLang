@@ -94,6 +94,29 @@ C c;
 c.x = 3.5;
 print(c.x);'
 
+# Olmayan alan (2026-12-27): derleme hatasi. Eskiden ust duzey literal kutulu
+# VMValue'yu struct yerlesimli global'in ustune yaziyor, `p.x` 10 yerine 4
+# basiyordu; `p.zz = 3` sessizce kayboluyordu.
+reddedilmeli olmayan_alan_literal "has no field 'zz'" \
+'struct P { int x; }
+P p = { x: 10, zz: 5 };
+print(p.x);'
+
+reddedilmeli olmayan_alan_kutulu_literal "has no field 'zz'" \
+'struct K { str ad; }
+K k = { ad: "a", zz: 5 };
+print(k.ad);'
+
+reddedilmeli olmayan_alan_yazma "has no field 'zz'" \
+'struct P { int x; }
+func f() { P p; p.zz = 3; }
+f();'
+
+reddedilmeli olmayan_alan_okuma "has no field 'zz'" \
+'struct P { int x; }
+P p;
+print(p.zz);'
+
 printf '%s\n' 'struct V { float x; float y; }
 V[] vs = [];
 V v; v.x = 1.5; v.y = 2.5;

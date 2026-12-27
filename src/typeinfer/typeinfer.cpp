@@ -462,6 +462,116 @@ static bool custom_mismatch(TypeInferContext *ctx, DataType want, const std::str
 
 static std::string type_label(DataType t, const std::string &cname);
 
+// ---- Olmayan struct alani ve eksik `return` (2026-12-27) --------------------
+static void check_field_exists(TypeInferContext *ctx, const std::string &sname,
+                               const std::string &field, const void *node, int line) {
+  auto st = ctx->struct_types.find(sname);
+  if (st == ctx->struct_types.end()) return;
+  const auto &names = st->second.field_names;
+  if (std::find(names.begin(), names.end(), field) != names.end()) return;
+  if (ctx->silent || !ctx->field_reported.insert(node).second) return;
+  std::string list;
+  for (const auto &n : names) list += (list.empty() ? "" : ", ") + n;
+  report_error(ctx,
+               tulpar::i18n::tr_en("'%s' struct'inda '%s' alani yok (alanlar: %s; satir %d)",
+                                   "struct '%s' has no field '%s' (fields: %s) at line %d"),
+               sname.c_str(), field.c_str(), list.c_str(), line);
+}
+
+// Alicinin struct adi; ic ice erisim (`k.ic`) alanin bildirilen tipinden.
+static std::string struct_name_of(TypeInferContext *ctx, const ASTNode *expr) {
+  const auto *acc = as_node<ArrayAccess>(expr);
+  const auto *key = acc ? as_node<StringLiteral>(acc->index.get()) : nullptr;
+  if (!key) return custom_name_of(ctx, expr);
+  auto st = ctx->struct_types.find(struct_name_of(ctx, acc->object.get()));
+  if (st == ctx->struct_types.end()) return "";
+  const StructTypeInfo &info = st->second;
+  for (size_t i = 0; i < info.field_names.size() && i < info.field_custom_types.size(); i++)
+    if (info.field_names[i] == key->value && info.field_types[i] == TYPE_CUSTOM &&
+        info.field_custom_types[i])
+      return *info.field_custom_types[i];
+  return "";
+}
+
+// `p.zz` — yalniz struct adi statik olarak bilinen alicida.
+static void check_field_access(TypeInferContext *ctx, const ArrayAccess *acc) {
+  const auto *key = as_node<StringLiteral>(acc->index.get());
+  if (!key) return;
+  const std::string sname = struct_name_of(ctx, acc->object.get());
+  if (!sname.empty()) check_field_exists(ctx, sname, key->value, acc, acc->loc.line);
+}
+
+// `{ x: 1, zz: 5 }` bir `sname` struct'ina yaziliyor; struct tipli alanlar
+// ozyinelemeli.
+static void check_struct_literal(TypeInferContext *ctx, const std::string &sname,
+                                 const ASTNode *value) {
+  const auto *lit = as_node<ObjectLiteral>(value);
+  auto st = ctx->struct_types.find(sname);
+  if (!lit || st == ctx->struct_types.end()) return;
+  const StructTypeInfo &info = st->second;
+  for (const auto &f : lit->fields) {
+    check_field_exists(ctx, sname, f.first, &f, lit->loc.line);
+    for (size_t i = 0; i < info.field_names.size() && i < info.field_custom_types.size(); i++)
+      if (info.field_names[i] == f.first && info.field_types[i] == TYPE_CUSTOM &&
+          info.field_custom_types[i])
+        check_struct_literal(ctx, *info.field_custom_types[i], f.second.get());
+  }
+}
+
+// Donguyu kiran `break` var mi (ic dongulerinkiler sayilmaz).
+static bool breaks_loop(const ASTNode *n) {
+  if (!n) return false;
+  if (as_node<BreakStatement>(n)) return true;
+  if (const auto *b = as_node<Block>(n))
+    return std::any_of(b->statements.begin(), b->statements.end(),
+                       [](const std::unique_ptr<ASTNode> &s) { return breaks_loop(s.get()); });
+  if (const auto *i = as_node<IfStatement>(n))
+    return breaks_loop(i->then_branch.get()) || breaks_loop(i->else_branch.get());
+  if (const auto *t = as_node<TryCatch>(n))
+    return breaks_loop(t->try_block.get()) || breaks_loop(t->catch_block.get()) ||
+           breaks_loop(t->finally_block.get());
+  return false;
+}
+
+// Deyimin SONUNA ulasilamaz mi: her yol `return` / `throw` / `exit()` ile ya da
+// kirilmayan sonsuz donguyle bitiyor.
+static bool never_falls_through(const ASTNode *n) {
+  if (!n) return false;
+  if (as_node<ReturnStatement>(n) || as_node<ThrowStatement>(n)) return true;
+  if (const auto *b = as_node<Block>(n))
+    return std::any_of(
+        b->statements.begin(), b->statements.end(),
+        [](const std::unique_ptr<ASTNode> &s) { return never_falls_through(s.get()); });
+  if (const auto *i = as_node<IfStatement>(n))
+    return never_falls_through(i->then_branch.get()) && never_falls_through(i->else_branch.get());
+  if (const auto *t = as_node<TryCatch>(n))
+    return never_falls_through(t->finally_block.get()) ||
+           (never_falls_through(t->try_block.get()) && never_falls_through(t->catch_block.get()));
+  if (const auto *w = as_node<WhileLoop>(n)) {
+    const auto *b = as_node<BoolLiteral>(w->condition.get());
+    const auto *i = as_node<IntLiteral>(w->condition.get());
+    return ((b && b->value) || (i && i->value != 0)) && !breaks_loop(w->body.get());
+  }
+  if (const auto *f = as_node<ForLoop>(n)) return !f->condition && !breaks_loop(f->body.get());
+  if (const auto *c = as_node<FunctionCall>(n)) return !c->receiver && c->name == "exit";
+  return false;
+}
+
+// Donus tipi yazilmis fonksiyonun sonuna dusen yol sessizce 0 donuyor.
+static void check_missing_return(TypeInferContext *ctx, const FunctionDecl *func) {
+  if (func->return_type == TYPE_VOID || func->return_type == TYPE_UNSPECIFIED ||
+      func->return_type == TYPE_UNKNOWN || !func->body || never_falls_through(func->body.get()))
+    return;
+  const std::string label = type_label(
+      func->return_type, func->return_custom_type ? *func->return_custom_type : std::string());
+  report_error(ctx,
+               tulpar::i18n::tr_en("'%s' fonksiyonu %s donduruyor ama her yol `return` ile "
+                                   "bitmiyor; o yolda 0 doner (satir %d)",
+                                   "function '%s' returns %s but not every path ends with "
+                                   "`return`; such a path yields 0 - declared at line %d"),
+               func->name.c_str(), label.c_str(), func->loc.line);
+}
+
 // Fonksiyonun donus / parametre struct adlarini kaydet (K061).
 static void register_fn_custom(TypeInferContext *ctx, const std::string &name,
                                const FunctionDecl *func) {
@@ -1342,7 +1452,10 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
             auto pit = ctx->fn_param_custom.find(effective_name);
             if (pit != ctx->fn_param_custom.end() && i < (int)pit->second.size())
               pname = pit->second[i];
-            if (i < (int)arg_nodes.size()) aname = custom_name_of(ctx, arg_nodes[i]);
+            if (i < (int)arg_nodes.size()) {
+              aname = custom_name_of(ctx, arg_nodes[i]);
+              check_struct_literal(ctx, pname, arg_nodes[i]);
+            }
             if (custom_mismatch(ctx, param_type, pname, arg_type, aname)) {
               report_error(ctx, "Argument %d of '%s': expected %s, got %s at line %d", i + 1,
                            call->name.c_str(), type_label(param_type, pname).c_str(),
@@ -1424,6 +1537,7 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
       if (const StructTypeInfo *st = tuple_field_of(ctx, expr, &fi)) return st->field_types[fi];
     }
     DataType arr_type = infer_expr(ctx, access->object.get());
+    check_field_access(ctx, access);
     switch (arr_type) {
     case TYPE_ARRAY_INT:
       return TYPE_INT;
@@ -1530,6 +1644,7 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
     // baslaticinin adi.
     std::string declared_cname =
         (decl->data_type == TYPE_CUSTOM && decl->custom_type) ? *decl->custom_type : "";
+    if (decl->initializer) check_struct_literal(ctx, declared_cname, decl->initializer.get());
     const std::string init_cname =
         decl->initializer ? custom_name_of(ctx, decl->initializer.get()) : std::string();
     if ((declared_type == TYPE_VOID || declared_type == TYPE_UNKNOWN) &&
@@ -1645,6 +1760,7 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
     if (ca->target) {
       if (const auto *acc = as_node<ArrayAccess>(ca->target.get())) {
         // Eleman tipi kabin tipinden gelir; `int[]` -> int.
+        check_field_access(ctx, acc);
         switch (infer_expr(ctx, acc->object.get())) {
         case TYPE_ARRAY_INT:   lt = TYPE_INT;    break;
         case TYPE_ARRAY_FLOAT: lt = TYPE_FLOAT;  break;
@@ -1703,6 +1819,7 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
     if (assign->name.empty() && assign->target) {
       if (const auto *acc = as_node<ArrayAccess>(assign->target.get())) {
         DataType cont = infer_expr(ctx, acc->object.get());
+        check_field_access(ctx, acc);
         DataType want = TYPE_UNKNOWN;
         switch (cont) {
         case TYPE_ARRAY_INT:   want = TYPE_INT;    break;
@@ -1803,6 +1920,7 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
         if (sit != ctx->symbols.end() && sit->second.custom_type_name)
           var_cname = *sit->second.custom_type_name;
       }
+      check_struct_literal(ctx, var_cname, assign->value.get());
       const std::string expr_cname = custom_name_of(ctx, assign->value.get());
       if (custom_mismatch(ctx, var_type, var_cname, expr_type, expr_cname)) {
         report_error(ctx, "Type mismatch in assignment to '%s': expected %s, got %s at line %d",
@@ -1824,6 +1942,11 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
   if (const auto *ret = as_node<ReturnStatement>(stmt)) {
     if (ret->value) {
       DataType ret_type = infer_expr(ctx, ret->value.get());
+      if (ctx->current_return_type == TYPE_CUSTOM) {
+        auto rc = ctx->fn_return_custom.find(ctx->current_function_name);
+        if (rc != ctx->fn_return_custom.end())
+          check_struct_literal(ctx, rc->second, ret->value.get());
+      }
       // K068: async OLMAYAN, somut donus tipli fonksiyon await'siz future
       // donduruyor (async fonksiyonun kendi `return`u zaten T).
       if (concrete_slot(ctx->current_return_type) && !ctx->current_is_async &&
@@ -2011,6 +2134,7 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
         set_symbol_custom(ctx, param.name, *param.custom_type);
     }
     infer_stmt(ctx, func->body.get());
+    check_missing_return(ctx, func);
 
     ctx->current_return_type = prev_return;
     ctx->current_function_name = prev_func;

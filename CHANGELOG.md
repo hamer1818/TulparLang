@@ -13,6 +13,14 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — olmayan struct alanı sessizce geçiyordu
+
+- Üst düzeyde `P p = { x: 10, zz: 5 };` gibi fazladan alanlı bir literal doğru alanları da bozuyordu (`p.x` 10 yerine 4).
+  `p.zz = 3` ise sessizce kayboluyordu. İkisini de `--strict` bile söylemiyordu.
+- Artık derleme hatası: `struct 'P' has no field 'zz'`, struct'ın alan listesiyle. Dizgi/dizi alanlı struct'ta literal hata,
+  `k.zz` okuma/yazması `[typecheck]` uyarısı (`--strict` ile hata). **Olmayan alana yazan program artık derlenmez.**
+- Yeni uyarı: dönüş tipi yazılmış ama her yolu `return` / `throw` / `exit()` ile bitmeyen fonksiyon (`--strict` ile hata).
+
 ### Düzeltildi — `evented_workers(n)`: eşzamanlı istekler aynı işçide birikiyordu
 
 - İsteği henüz gelmemiş bir bağlantıyı alan işçi sonraki bağlantıları da alabiliyor, istekleri sırayla işlerken diğer

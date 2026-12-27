@@ -2843,3 +2843,11 @@ istek başına tam 1 çağrı gösterince çıktı (5M `try`: 444 → 29 ms).
 `longjmp` maskeyi koşulsuz geri yükler, `_longjmp` eşi gerekir (yapılmadı). [[AOT Backend]]
 **Aynı turda, ölçüm:** toplam RPS aç kalan bağlantıyı gizler. `listen_pool` 50 bağlantının 4'üne bakarken yüksek sayı
 verebiliyordu; `loadtest` artık `starved` basıyor.
+
+## 7ar. "Tipli yola uymuyor → kutulu yola düş" depo tipi sabitse bellek bozar (2026-12-27)
+
+`P p = { x: 10, zz: 5 };`: yabancı anahtar tipli yolu kapatıyor, kutulu VMValue (etiket 4 + işaretçi) struct yerleşimli
+global'in **üstüne** yazılıyordu; `p.x` → 4, ikinci alan → işaretçi. Fonksiyon içinde yerel kutulu açıldığı için doğru
+görünüyordu. 2026-12-26'daki `P z = await mk()` düzeltmesiyle aynı sınıf. Ders: geri düşüş dalı yazarken deponun tipini
+sor; statik tipi bilinen bir yanlışta geri düşme, hata ver (`report_unknown_field`). Kapılar:
+`tests/struct_dizisi_hatalari.sh`, `tests/typeinfer/fail/43_*`.

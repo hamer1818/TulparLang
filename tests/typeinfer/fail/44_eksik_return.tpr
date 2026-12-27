@@ -1,0 +1,10 @@
+// Donus tipi yazilmis fonksiyonda sona dusen yol sessizce 0 donuyordu.
+// EXPECT: function 'eksik_if' returns int but not every path ends with `return`
+// EXPECT: function 'eksik_dongu' returns str but not every path ends with `return`
+// EXPECT: function 'eksik_catch' returns int but not every path ends with `return`
+// EXPECT: function 'kirilan' returns int but not every path ends with `return`
+func eksik_if(int a): int { if (a > 5) { return 1; } }
+func eksik_dongu(int a): str { while (a > 0) { return "x"; } }
+func eksik_catch(int a): int { try { return a; } catch (e) { print(e); } }
+func kirilan(int a): int { while (true) { if (a > 1) { break; } a = a + 1; } }
+print(eksik_if(1), eksik_dongu(0), eksik_catch(1), kirilan(1));

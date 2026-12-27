@@ -3286,6 +3286,35 @@ int struct_type_field_index(StructTypeEntry *st, const char *field_name) {
   return -1;
 }
 
+// Statik tipi bilinen struct'ta olmayan alan: DERLEME HATASI (struct
+// dizisinin `d[i].zz`si gibi). Eskiden kutulu yola dusuyordu: ust duzeyde
+// `P p = { x: 10, zz: 5 };` kutulu VMValue'yu (etiket + isaretci) struct
+// yerlesimli global'in USTUNE yaziyor, `p.x` 4 okunuyordu; `p.zz = 3` ise
+// sessizce hicbir sey yazmiyordu (olculdu 2026-12-27, --strict de susuyordu).
+static void report_unknown_field(LLVMBackend *backend, StructTypeEntry *st, const char *field,
+                                 int line) {
+  char msg[320];
+  snprintf(msg, sizeof(msg), "'%s' struct'inda '%s' alani yok / struct '%s' has no field '%s'",
+           st->name, field, st->name, field);
+  std::string hint = tulpar::i18n::tr_en("alanlar: ", "fields: ");
+  for (int i = 0; i < st->field_count; i++) {
+    if (i) hint += ", ";
+    hint += st->field_names[i];
+  }
+  report_codegen_error(backend, line, "hata", msg, field, hint.c_str());
+}
+
+// Nesne literalinin her anahtari `st`nin alani mi; degilse ilk yabanciyi bildirir.
+static bool struct_literal_keys_ok(LLVMBackend *backend, StructTypeEntry *st, ASTNode_C *lit) {
+  if (!st || !lit) return false;
+  for (int k = 0; k < lit->object_count; k++) {
+    if (struct_type_field_index(st, lit->object_keys[k]) >= 0) continue;
+    report_unknown_field(backend, st, lit->object_keys[k], lit->line);
+    return false;
+  }
+  return true;
+}
+
 // "Kutusuz" = her alan 8 baytlik SKALER yuva: int/bool -> i64, float -> double
 // (P0.3, 2026-09-21). Oncesinde yalniz int/bool kabul ediliyordu ve tek bir
 // float alan struct'in tamamini string anahtarli VM_OBJECT'e dusuruyordu —
@@ -3779,15 +3808,14 @@ static LLVMValueRef emit_boxed_decl_init(LLVMBackend *backend, ASTNode_C *node) 
 
 // Yakalanan yerel bildiriminin ilk degeri. `*struct_name`: degisken kutusuz
 // struct olarak tutuluyorsa adi. Tipli yerel yolunun almadigi baslaticilar
-// (`P p = null`, yabanci anahtarli literal) orada oldugu gibi kutulu kalir.
+// (`P p = null`) orada oldugu gibi kutulu kalir.
 static LLVMValueRef emit_captured_decl_init(LLVMBackend *backend, ASTNode_C *node,
                                             const char **struct_name) {
   ASTNode_C *rhs = node->right;
   StructTypeEntry *st = decl_unboxed_struct(backend, node);
   if (st && rhs) {
     if (rhs->type == AST_OBJECT_LITERAL) {
-      for (int k = 0; st && k < rhs->object_count; k++)
-        if (struct_type_field_index(st, rhs->object_keys[k]) < 0) st = nullptr;
+      if (!struct_literal_keys_ok(backend, st, rhs)) st = nullptr;
     } else if (rhs->type != AST_ARRAY_ACCESS && rhs->type != AST_IDENTIFIER &&
                rhs->type != AST_FUNCTION_CALL) {
       st = nullptr;
@@ -12835,6 +12863,10 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
             return struct_field_load_boxed(backend, st, alloca_ptr, idx,
                                            "struct.field");
           }
+          if (st) {
+            report_unknown_field(backend, st, node->index->value.string_value, node->line);
+            return llvm_vm_val_int(backend, 0);
+          }
         }
       }
     }
@@ -16391,15 +16423,8 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
             // pointer. Same shape as the VAR_DECL literal path.
             if (arg && arg->type == AST_OBJECT_LITERAL) {
               StructTypeEntry *st = find_struct_type(backend, expected_struct);
-              bool keys_ok = st && struct_is_trivially_unboxable(st);
-              if (keys_ok) {
-                for (int k = 0; k < arg->object_count; k++) {
-                  if (struct_type_field_index(st, arg->object_keys[k]) < 0) {
-                    keys_ok = false;
-                    break;
-                  }
-                }
-              }
+              const bool keys_ok = st && struct_is_trivially_unboxable(st) &&
+                                   struct_literal_keys_ok(backend, st, arg);
               if (keys_ok) {
                 LLVMValueRef tmp = llvm_build_alloca_at_entry(
                     backend, st->llvm_type, "arg.struct.lit");
@@ -17714,18 +17739,10 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       StructTypeEntry *st = find_struct_type(backend, struct_name);
       bool can_take_typed_path = st && struct_is_trivially_unboxable(st);
       // For a literal init, every key must resolve to a known field of the
-      // struct. If any key is bogus (`Point p = { z: 1 };`), fall through to
-      // the boxed Object path so the existing object_set runtime can still
-      // store it — that's the path codegen already uses for boxed json
-      // assignments and produces a sensible runtime error today.
-      if (can_take_typed_path && init_is_object_literal) {
-        for (int k = 0; k < node->right->object_count; k++) {
-          if (struct_type_field_index(st, node->right->object_keys[k]) < 0) {
-            can_take_typed_path = false;
-            break;
-          }
-        }
-      }
+      // struct, boxed structs (str/array fields) included: a bogus key is a
+      // compile error (see report_unknown_field).
+      if (st && init_is_object_literal && !struct_literal_keys_ok(backend, st, node->right))
+        can_take_typed_path = false;
       // Struct-call init must agree on the struct name — otherwise we'd
       // pin the wrong alloca and the function would write a different
       // layout into our slot.
@@ -18060,13 +18077,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
         }
         // (c) nesne literali: anahtarlar alan olmali, sonra sifirla + alan yaz.
         if (rv->type == AST_OBJECT_LITERAL) {
-          bool keys_ok = true;
-          for (int k = 0; k < rv->object_count; k++) {
-            if (struct_type_field_index(dst_st, rv->object_keys[k]) < 0) {
-              keys_ok = false;
-              break;
-            }
-          }
+          const bool keys_ok = struct_literal_keys_ok(backend, dst_st, rv);
           if (keys_ok) {
             LLVMBuildStore(backend->builder, LLVMConstNull(dst_st->llvm_type), dst);
             for (int k = 0; k < rv->object_count; k++) {
@@ -18243,6 +18254,10 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
             // sakliyordu.
             struct_field_store_from_boxed(backend, st, alloca_ptr, idx, val,
                                           "struct.field");
+            return val;
+          }
+          if (st) {
+            report_unknown_field(backend, st, node->left->index->value.string_value, node->line);
             return val;
           }
         }
@@ -19223,15 +19238,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
         // `return { x: 1, y: 2 };` — same field-validation + zero-init +
         // GEP+store pattern as the VAR_DECL literal path, but we write
         // straight into the caller-supplied result pointer.
-        bool keys_ok = struct_is_trivially_unboxable(st);
-        if (keys_ok) {
-          for (int k = 0; k < rv->object_count; k++) {
-            if (struct_type_field_index(st, rv->object_keys[k]) < 0) {
-              keys_ok = false;
-              break;
-            }
-          }
-        }
+        const bool keys_ok = struct_literal_keys_ok(backend, st, rv);
         if (keys_ok) {
           LLVMBuildStore(backend->builder, LLVMConstNull(st->llvm_type),
                          res_ptr);
