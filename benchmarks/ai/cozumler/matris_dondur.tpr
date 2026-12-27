@@ -1,0 +1,8 @@
+int[] rc = map(split(input(), " "), (s) => toInt(s));
+var m = [];
+for (int i = 0; i < rc[0]; i++) { push(m, split(input(), " ")); }
+for (int j = 0; j < rc[1]; j++) {
+    str[] satir = [];
+    for (int i = rc[0] - 1; i >= 0; i--) { push(satir, m[i][j]); }
+    print(join(" ", satir));
+}

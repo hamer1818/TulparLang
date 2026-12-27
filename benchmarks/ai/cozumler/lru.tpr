@@ -1,0 +1,21 @@
+var bas = split(input(), " ");
+int kap = toInt(bas[0]);
+int n = toInt(bas[1]);
+json deger = {};
+str[] sira = [];
+func cikar(str k) { sira = filter(sira, (x) => x != k); }
+for (int i = 0; i < n; i++) {
+    var p = split(input(), " ");
+    str k = p[1];
+    if (p[0] == "put") {
+        cikar(k);
+        push(sira, k);
+        deger[k] = p[2];
+        if (len(sira) > kap) { cikar(sira[0]); }
+    } else if (indexOf(sira, k) >= 0) {
+        cikar(k);
+        push(sira, k);
+        print(deger[k]);
+    } else { print("-"); }
+}
+print(join(" ", sira));

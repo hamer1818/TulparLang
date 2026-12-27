@@ -1,0 +1,13 @@
+json xs = fromJson(input());
+json top = {};
+json say = {};
+for (o in xs) {
+    if (json_get(o, "active", true)) {
+        str t = o["team"];
+        top[t] = json_get(top, t, 0) + o["score"];
+        say[t] = json_get(say, t, 0) + 1;
+    }
+}
+var ks = sort(keys(top));
+sort(ks, (a, b) => top[b] - top[a]);
+for (k in ks) { print(k, top[k], say[k]); }

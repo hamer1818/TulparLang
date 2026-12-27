@@ -1,0 +1,18 @@
+struct Aralik { int a; int b; }
+int n = toInt(input());
+Aralik[] xs = [];
+for (int i = 0; i < n; i++) {
+    var p = split(input(), " ");
+    Aralik r = { a: toInt(p[0]), b: toInt(p[1]) };
+    push(xs, r);
+}
+sort(xs, (p, q) => p.a - q.a);
+Aralik[] out = [];
+for (int i = 0; i < n; i++) {
+    int son = len(out) - 1;
+    if (son >= 0 && xs[i].a <= out[son].b) { if (xs[i].b > out[son].b) { out[son].b = xs[i].b; } }
+    else { push(out, xs[i]); }
+}
+int t = 0;
+for (int i = 0; i < len(out); i++) { print(out[i].a, out[i].b); t += out[i].b - out[i].a; }
+print("length", t);

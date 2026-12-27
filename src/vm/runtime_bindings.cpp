@@ -6797,18 +6797,20 @@ VMValue aot_input(VMValue promptVal) {
     fflush(stdout);
   }
 
-  char buffer[1024];
-  if (fgets(buffer, sizeof(buffer), stdin)) {
-    size_t len = strlen(buffer);
-    if (len > 0 && buffer[len - 1] == '\n') {
-      buffer[len - 1] = '\0';
-      len--;
-    }
-    if (len > 0 && buffer[len - 1] == '\r') {
-      buffer[len - 1] = '\0';
-      len--;
-    }
-    ObjString *str = aot_allocate_string(buffer, (int)len);
+  // Satirin TAMAMI: tek 1024 baytlik fgets uzun satiri sessizce kesiyor, kalani
+  // sonraki input()'a satir diye veriyordu (2026-12-27).
+  char buffer[4096];
+  std::string satir;
+  bool okundu = false;
+  while (fgets(buffer, sizeof(buffer), stdin)) {
+    okundu = true;
+    satir.append(buffer);
+    if (satir.empty() || satir.back() == '\n') break;
+  }
+  if (okundu) {
+    if (!satir.empty() && satir.back() == '\n') satir.pop_back();
+    if (!satir.empty() && satir.back() == '\r') satir.pop_back();
+    ObjString *str = aot_allocate_string(satir.c_str(), (int)satir.size());
     return VM_OBJ((Obj *)str);
   }
   ObjString *empty = aot_allocate_string("", 0);
@@ -13046,7 +13048,15 @@ static VMValue parse_json_array(const char **p, const char *end) {
   skip_whitespace(p, end);
 
   while (*p < end && **p != ']') {
-    arr_ekle<true>(arr, parse_json_value(p, end));
+    // Taninmayan karakter (`[}`, `[nul`): deger ayristirici ilerlemez; dongu
+    // bellek bitene kadar 0 ekliyordu. Gerisi bozuk sayilir, okunan kalir.
+    const char *once = *p;
+    VMValue deger = parse_json_value(p, end);
+    if (*p == once && **p != ',') {
+      *p = end;
+      break;
+    }
+    arr_ekle<true>(arr, deger);
 
     skip_whitespace(p, end);
     if (*p < end && **p == ',') {
@@ -13133,10 +13143,17 @@ static VMValue parse_json_value(const char **p, const char *end) {
 
   if (c == '"') {
     return parse_json_string(p, end);
-  } else if (c == '[') {
-    return parse_json_array(p, end);
-  } else if (c == '{') {
-    return parse_json_object(p, end);
+  } else if (c == '[' || c == '{') {
+    // `[[[[...` yigini tasirmasin: sinirin alti bozuk metin sayilir.
+    static thread_local int derinlik = 0;
+    if (derinlik >= 512) {
+      *p = end;
+      return VM_VOID();
+    }
+    derinlik++;
+    VMValue v = c == '[' ? parse_json_array(p, end) : parse_json_object(p, end);
+    derinlik--;
+    return v;
   } else if (c == 't' && strncmp(*p, "true", 4) == 0) {
     *p += 4;
     return VM_BOOL(1);

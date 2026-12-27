@@ -15037,9 +15037,11 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
                                     2, "fw_res");
     }
     if (node->name && strcmp(bi_name, "ord") == 0 &&
-        node->argument_count >= 2) {
+        node->argument_count >= 1) {
       LLVMValueRef sv = codegen_expression(backend, node->arguments[0]);
-      LLVMValueRef iv = codegen_expression(backend, node->arguments[1]);
+      LLVMValueRef iv = node->argument_count >= 2
+                            ? codegen_expression(backend, node->arguments[1])
+                            : llvm_vm_val_int(backend, 0);  // `ord("a")`
       LLVMValueRef s_ptr = llvm_build_alloca_at_entry(
           backend, backend->vm_value_type, "ord_s_ptr");
       LLVMBuildStore(backend->builder, sv, s_ptr);

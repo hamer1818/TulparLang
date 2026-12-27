@@ -121,7 +121,7 @@ print(parsed["a"][0], toJson(parsed));
 ```
 
 A missing key reads as `0`, not null and not an error. Use `contains` or `json_get`.
-`fromJson` does not throw on invalid text; it gives `{}`.
+`fromJson` does not throw on invalid text; it returns the part it could read (`{}` for `{oops`).
 
 ## Structs, methods, enums
 

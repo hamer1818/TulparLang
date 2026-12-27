@@ -1,0 +1,36 @@
+str s = "";
+int yer = 0;
+func bak(): str { return yer < len(s) ? s[yer] : ""; }
+func atom(): int {
+    if (bak() == "(") { yer++; int v = toplam(); yer++; return v; }
+    int v = 0;
+    while (bak() >= "0" && bak() <= "9" && bak() != "") { v = v * 10 + toInt(bak()); yer++; }
+    return v;
+}
+func carpim(): int {
+    int v = atom();
+    while (bak() == "*" || bak() == "/") {
+        str o = bak();
+        yer++;
+        int w = atom();
+        if (o == "*") { v = v * w; }
+        else { if (w == 0) { throw "sifir"; } v = v / w; }
+    }
+    return v;
+}
+func toplam(): int {
+    int v = carpim();
+    while (bak() == "+" || bak() == "-") {
+        str o = bak();
+        yer++;
+        int w = carpim();
+        v = o == "+" ? v + w : v - w;
+    }
+    return v;
+}
+int n = toInt(input());
+for (int i = 0; i < n; i++) {
+    s = replace(input(), " ", "");
+    yer = 0;
+    try { print(toplam()); } catch (e) { print("error"); }
+}

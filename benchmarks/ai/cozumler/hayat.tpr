@@ -1,0 +1,29 @@
+int[] h = map(split(input(), " "), (s) => toInt(s));
+int r = h[0];
+int c = h[1];
+int[] m = [];
+for (int i = 0; i < r; i++) {
+    str s = input();
+    for (int j = 0; j < c; j++) { push(m, s[j] == "#" ? 1 : 0); }
+}
+for (int t = 0; t < h[2]; t++) {
+    int[] y = [];
+    for (int i = 0; i < r; i++) {
+        for (int j = 0; j < c; j++) {
+            int k = 0;
+            for (int a = -1; a <= 1; a++) {
+                for (int b = -1; b <= 1; b++) {
+                    if (a != 0 || b != 0) { k += m[((i + a + r) % r) * c + (j + b + c) % c]; }
+                }
+            }
+            push(y, k == 3 || (k == 2 && m[i * c + j] == 1) ? 1 : 0);
+        }
+    }
+    m = y;
+}
+for (int i = 0; i < r; i++) {
+    str s = "";
+    for (int j = 0; j < c; j++) { s += m[i * c + j] == 1 ? "#" : "."; }
+    print(s);
+}
+print("alive", reduce(m, (t, x) => t + x, 0));

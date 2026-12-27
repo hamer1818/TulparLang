@@ -13,6 +13,17 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — bozuk JSON, uzun girdi satırı
+
+- **`fromJson("[}")` belleği bitene kadar büyüyordu**; `[[[[…` yığını taşırıyordu. HTTP gövdesi de bu yoldan geçtiği için
+  tek bir bozuk istek sunucuyu düşürebilirdi. Artık okunabilen kısım dönüyor, iç içelik sınırı 512.
+- `input()` 1023 karakterden uzun satırı sessizce kesip kalanını sonraki `input()`'a veriyordu; artık satırın tamamı.
+- `ord("a")` ikinci argüman olmadan da çalışıyor (ilk bayt).
+
+### Eklendi — yapay zeka yazım ölçümü (`benchmarks/ai/`)
+
+- 12 görev, Tulpar ve Rust için aynı istem ve gizli testler: ilk denemede geçme, derleme kabulü, belirteç, maliyet.
+
 ### Eklendi — varsayılan parametreler
 
 - `func bagla(str adres, int port = 80, json ayar = {})`. Değer sabit olmalı ve her çağrıda yeniden kuruluyor; `[]` ve
