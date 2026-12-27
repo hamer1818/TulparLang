@@ -203,6 +203,9 @@ struct Parameter {
     // Kodgen gormez (tip silinir: parametre tipsiz/`array`); typeinfer cagri
     // yerinde T'yi baglar.
     std::string generic;
+    // `func f(int x, int y = 5)` (2026-12-27): SABIT varsayilan ya da null.
+    // shared_ptr: Parameter kopyalanabilir kalsin.
+    std::shared_ptr<ASTNode> default_value;
 
     Parameter(const std::string& n, DataType t)
         : name(n), type(t) {}

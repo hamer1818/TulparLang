@@ -57,6 +57,7 @@ private:
     std::unique_ptr<ASTNode> parse_statement();
     std::unique_ptr<ASTNode> parse_variable_decl();
     std::unique_ptr<ASTNode> parse_function_decl();
+    void parse_param_default(std::vector<Parameter>& parameters);
     // `@frame` / `@no_alloc` nitelikli fonksiyon (K038/K041).
     std::unique_ptr<ASTNode> parse_attributed_function();
     std::unique_ptr<ASTNode> parse_type_decl(bool repr_c = false);  // repr_c: `@repr(C)` (K036)

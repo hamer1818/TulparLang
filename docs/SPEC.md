@@ -313,10 +313,15 @@ print(match {"x": 3, "y": 4} { {x, y} => x * x + y * y, _ => 0 });
 ## 5. Fonksiyonlar ve kapanışlar
 
 - `func ad(int a, b): int { ... }` — tipsiz parametre (`b`) dinamik değerdir. Eksik sondaki
-  argümanlar varsayılan değeri (0) alır; fazla argüman hatadır. **Aşırı yükleme yoktur**: aynı
+  argümanlar 0 alır (dolaylı çağrıda `null`); fazla argüman hatadır. **Aşırı yükleme yoktur**: aynı
   adlı ikinci üst düzey fonksiyon hatadır.
 - Dönüş tipi yazılmış fonksiyonun her yolu `return`, `throw` ya da `exit()` ile bitmelidir; sona
   düşen yol 0 döner ve `[typecheck]` uyarısı verir (`--strict` ile hata, 2026-12-27).
+- **Varsayılan parametre** (2026-12-27): `func ad(int a, int b = 5)`. Değer sabit olmalıdır (sayı, dizgi,
+  `bool`, `null`, enum üyesi ya da bunlardan kurulu dizi/nesne) ve **her çağrıda yeniden kurulur**: `[]`
+  çağrılar arasında paylaşılmaz. Varsayılanlı parametreden sonrakilerin de varsayılanı olmalıdır. Zorunlu
+  argümanı atlamak `[typecheck]` uyarısıdır. Doğrudan çağrı, yöntem, `call`, `thread_create` ve `async`
+  aynı değeri alır. Lambda ve iç fonksiyon parametresi varsayılan alamaz.
 - Fonksiyon adı bir **değer** olarak geçirilebilir; `call(f, a, b)` adıyla çağırır.
 - Lambda: `(x) => x * 2`. Kapanış çevreleyen yerelleri **referansla** yakalar.
 - **Döngü kapanışları iterasyon başına bağlanır** (JS `let`, 2026-11-26): `for` başlığında ya da
@@ -356,6 +361,16 @@ print(call(golge[0]), call(golge[1]), call(golge[2]));
 // 42
 // 30
 // 7 8 1
+```
+
+```tpr
+func selam(str ad, str ek = "merhaba", int kez = 1): str { return ek + " " + ad + " x" + kez; }
+func ekle(int x, int[] liste = []): int { push(liste, x); return len(liste); }
+print(selam("can"), selam("can", "hey"), selam("can", "hey", 3));
+print(ekle(1), ekle(2), call(ekle, 3));
+// cikti:
+// merhaba can x1 hey can x1 hey can x3
+// 1 1 1
 ```
 
 Dizi işlevleri (2026-12-27): `sort(d [, kars])` **yerinde** ve kararlı sıralar, aynı diziyi döndürür;

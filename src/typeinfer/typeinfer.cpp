@@ -620,6 +620,11 @@ static void register_fn_custom(TypeInferContext *ctx, const std::string &name,
     }
   }
   if (any) ctx->fn_param_custom[name] = std::move(ps);
+  for (size_t i = 0; i < func->parameters.size(); i++)
+    if (func->parameters[i].default_value) {
+      ctx->fn_required[name] = static_cast<int>(i);
+      break;
+    }
   if (!func->type_params.empty()) {
     TypeInferContext::GenericSig g;
     g.type_params = func->type_params;
@@ -1415,6 +1420,12 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
                      "Function '%s' expects %d argument(s), got %d at line %d",
                      call->name.c_str(), expected, got, call->loc.line);
       } else {
+        // Varsayilan parametreli fonksiyonda varsayilani OLMAYAN arguman
+        // atlanamaz (varsayilansiz fonksiyonda eksik arguman 0 olmaya devam).
+        if (auto rq = ctx->fn_required.find(effective_name);
+            rq != ctx->fn_required.end() && got < rq->second)
+          report_error(ctx, "Function '%s' expects at least %d argument(s), got %d at line %d",
+                       call->name.c_str(), rq->second, got, call->loc.line);
         // Same unknown-aware tolerance as VarDecl/Assignment: if either side
         // is unknown (TYPE_VOID/UNKNOWN/CUSTOM) we don't flag — better a
         // false negative than a false positive while the catalogue grows.
@@ -2163,6 +2174,16 @@ void infer_stmt(TypeInferContext *ctx, const ASTNode *stmt) {
       set_symbol_enum(ctx, param.name, enum_tag(param.type, param.enum_type));
       if (param.type == TYPE_CUSTOM && param.custom_type)
         set_symbol_custom(ctx, param.name, *param.custom_type);
+      if (param.default_value) {
+        const DataType dt = infer_expr(ctx, param.default_value.get());
+        const bool bilinmez = param.type == TYPE_UNKNOWN || param.type == TYPE_CUSTOM ||
+                              param.type == TYPE_UNSPECIFIED || dt == TYPE_UNKNOWN ||
+                              dt == TYPE_VOID || dt == TYPE_CUSTOM || dt == TYPE_UNSPECIFIED;
+        if (!bilinmez && !store_coercible(param.type, dt) && !types_compatible(param.type, dt))
+          report_error(ctx, "Default value of '%s': expected %s, got %s at line %d",
+                       param.name.c_str(), datatype_to_string(param.type), datatype_to_string(dt),
+                       func->loc.line);
+      }
     }
     infer_stmt(ctx, func->body.get());
     check_missing_return(ctx, func);

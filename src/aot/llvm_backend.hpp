@@ -83,6 +83,7 @@ typedef struct {
   // Non-NULL when the function returns a user struct (`func make(): Point`).
   // Caller allocates a typed-struct alloca and passes its pointer as
   // the result_ptr; callee writes into it via memcpy on return.
+  const ASTNode_C *varsayilanli;  // varsayilan parametreli bildirim ya da null
   char *return_struct_name;
   // Async fonksiyonun bildirilen struct donusu. Cagri promise verdigi icin
   // `return_struct_name` async'te hep null; bunu yalniz govde ve `tc_<ad>`

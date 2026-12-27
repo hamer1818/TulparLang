@@ -1,0 +1,4 @@
+// Varsayilan parametreli fonksiyonda zorunlu arguman atlanamaz.
+// EXPECT: Function 'f' expects at least 1 argument(s), got 0
+func f(int a, int b = 2): int { return a + b; }
+print(f());
