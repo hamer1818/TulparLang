@@ -8,7 +8,16 @@
 #
 # ADIL ESLEME: ayni isi yapan iki cift, her biri ayni eszamanlilik modeli:
 #   evented (tek is parcacigi, poll)   <->  node http (tek is parcacigi, libuv)
+#   evented_cok (CPU basina olay dongusu, evented_workers(n)) <-> node cluster
 #   pool    (CPU basina accept-isci)   <->  node cluster (CPU basina isci)
+# Cok cekirdekte DOGRU es evented_cok'tur: Node da her surecte butun
+# baglantilari cogullar. pool'un iscisi ayni anda TEK baglantiya bakar; baglanti
+# sayisi isciden coksa kalanlar ilk baglanti kapanana kadar hic yanit almaz.
+# Toplam RPS bunu gizler, `ac` sutunu gosterir: suresinin ucte birinden uzun
+# tek bir istek beklemis baglantilar.
+# evented_cok_logsuz = ayni sunucu, erisim logu kapali (TULPAR_HTTP_QUIET=1).
+# Node tarafi hic log yazmiyor: esit is bu satirdir, evented_cok varsayilan
+# ayarin (log acik) olcumudur.
 # Ayni yanitlar: /ping -> "pong" (text/plain), /users -> 3 kayitli JSON.
 # Olcum araci her iki tarafta ayni: benchmarks/loadtest.c (keep-alive).
 #
@@ -71,6 +80,7 @@ rps() {
   if [ "${other:-1}" != "0" ] || [ "${err:-1}" != "0" ]; then
     echo "HATALI(other=$other,err=$err)"; return
   fi
+  echo "$out" | awk '/starved/ {print $3}' >> "$TMP/ac_$1"
   echo "$out" | grep -E 'RPS' | grep -oE '[0-9]+' | head -1
 }
 
@@ -82,9 +92,14 @@ median() {
 echo "== makine: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //') · $(nproc) CPU · $(date -u +%F)"
 echo "== node $(node --version) · tulpar $("$ROOT/tulpar" version | head -1) · $ROUNDS tur x ${DUR}s · conc=$CONC keep-alive"
 
-for pair in "evented:single" "pool:cluster"; do
+for pair in ${CIFTLER:-evented:single evented_cok:cluster evented_cok_logsuz:cluster pool:cluster}; do
   tmode="${pair%%:*}"; nmode="${pair##*:}"
-  ( cd "$ROOT" && TULPAR_WINGS_HOST=127.0.0.1 TULPAR_WINGS_NODOCS=1 WINGS_MODE="$tmode" \
+  wmode="$tmode"; isci=1
+  quiet="${TULPAR_HTTP_QUIET:-}"
+  case "$tmode" in evented_cok*) wmode=evented; isci=$(nproc) ;; esac
+  case "$tmode" in *_logsuz) quiet=1 ;; esac
+  ( cd "$ROOT" && TULPAR_WINGS_HOST=127.0.0.1 TULPAR_WINGS_NODOCS=1 WINGS_MODE="$wmode" \
+      TULPAR_WINGS_WORKERS="$isci" TULPAR_HTTP_QUIET="$quiet" \
       DISPLAY= ./tulpar benchmarks/stress_server.tpr < /dev/null > "$TMP/t_$tmode.log" 2>&1 ) &
   PIDS+=($!)
   node "$TMP/node_server.js" "$NPORT" "$nmode" < /dev/null > "$TMP/n.log" 2>&1 &
@@ -107,7 +122,7 @@ for pair in "evented:single" "pool:cluster"; do
     fi
   done
   for path in /ping /users; do
-    T=(); N=()
+    T=(); N=(); rm -f "$TMP"/ac_*
     for r in $(seq 1 "$ROUNDS"); do
       T+=("$(rps "$TPORT" "$path")"); N+=("$(rps "$NPORT" "$path")")
     done
@@ -117,8 +132,9 @@ for pair in "evented:single" "pool:cluster"; do
     else
       ratio=$(awk -v a="$mt" -v b="$mn" 'BEGIN{ printf "%.2f", a/b }')
     fi
-    printf '%-8s <-> node %-8s %-7s  tulpar %9s RPS  node %9s RPS  oran %sx  (turlar T:%s N:%s)\n' \
-      "$tmode" "$nmode" "$path" "$mt" "$mn" "$ratio" "${T[*]}" "${N[*]}"
+    act=$(sort -t/ -k1 -rn "$TMP/ac_$TPORT" 2>/dev/null | head -1); acn=$(sort -t/ -k1 -rn "$TMP/ac_$NPORT" 2>/dev/null | head -1)
+    printf '%-18s <-> node %-8s %-7s  tulpar %9s RPS  node %9s RPS  oran %sx  ac T:%s N:%s  (turlar T:%s N:%s)\n' \
+      "$tmode" "$nmode" "$path" "$mt" "$mn" "$ratio" "${act:-?}" "${acn:-?}" "${T[*]}" "${N[*]}"
   done
   fuser -k "$TPORT/tcp" "$NPORT/tcp" >/dev/null 2>&1; pkill -f "node $TMP/node_server.js" 2>/dev/null; sleep 1
 done

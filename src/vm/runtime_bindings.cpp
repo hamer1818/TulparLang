@@ -8810,6 +8810,23 @@ VMValue aot_socket_server(VMValue hostVal, VMValue portVal) {
 }
 
 
+// Kabul edilen baglantinin IPv4 adresi (ag bayt sirasi), fd ile dizinli.
+// accept() adresi zaten veriyor; Wings her istekte `remote_addr` icin
+// getpeername cagiriyordu (istek basina bir sistem cagrisi). 0 = bilinmiyor,
+// getpeername'e dusulur. accept yazar, socket_close ve socket_client siler:
+// yeniden kullanilan fd numarasi eski baglantinin adresini tasiyamaz.
+#define PEER_IP_MAX 65536
+static std::atomic<uint32_t> g_peer_ip4[PEER_IP_MAX];
+static void peer_ip_set(int64_t fd, uint32_t ip) {
+  if (fd >= 0 && fd < PEER_IP_MAX)
+    g_peer_ip4[fd].store(ip, std::memory_order_relaxed);
+}
+static uint32_t peer_ip_get(int64_t fd) {
+  return fd >= 0 && fd < PEER_IP_MAX
+             ? g_peer_ip4[fd].load(std::memory_order_relaxed)
+             : 0;
+}
+
 VMValue aot_socket_client(VMValue hostVal, VMValue portVal) {
   if (!IS_STRING(hostVal) || !IS_INT(portVal))
     return VM_INT(-1);
@@ -8821,6 +8838,7 @@ VMValue aot_socket_client(VMValue hostVal, VMValue portVal) {
   tulpar_socket sock = socket(AF_INET, SOCK_STREAM, 0);
   if (sock == tulpar_invalid_socket)
     return VM_INT(-1);
+  peer_ip_set((int64_t)sock, 0);
 
   struct sockaddr_in serv_addr;
   serv_addr.sin_family = AF_INET;
@@ -8858,6 +8876,9 @@ VMValue aot_socket_accept(VMValue serverFdVal) {
   socklen_t addrlen = sizeof(address);
   tulpar_socket new_socket =
       accept(server_fd, (struct sockaddr *)&address, &addrlen);
+  if (new_socket != tulpar_invalid_socket)
+    peer_ip_set((int64_t)new_socket,
+                address.sin_family == AF_INET ? address.sin_addr.s_addr : 0);
 
   // TCP_NODELAY on the accepted socket. Without it, Nagle's algorithm
   // batches small writes (typical for JSON API responses < 1KB) for up
@@ -8893,9 +8914,12 @@ VMValue aot_socket_peer_ip(VMValue fdVal) {
   tulpar_socket fd = (tulpar_socket)AS_INT(fdVal);
 
   struct sockaddr_in addr;
-  socklen_t alen = sizeof(addr);
-  if (getpeername(fd, (struct sockaddr *)&addr, &alen) != 0)
-    return VM_OBJ((Obj *)aot_allocate_string("", 0));
+  addr.sin_addr.s_addr = peer_ip_get(AS_INT(fdVal));
+  if (addr.sin_addr.s_addr == 0) {
+    socklen_t alen = sizeof(addr);
+    if (getpeername(fd, (struct sockaddr *)&addr, &alen) != 0)
+      return VM_OBJ((Obj *)aot_allocate_string("", 0));
+  }
 
   char buf[INET_ADDRSTRLEN];
   const char *ip = inet_ntop(AF_INET, &addr.sin_addr, buf, sizeof(buf));
@@ -8948,6 +8972,7 @@ static void http_pending_forget(int64_t fd);
 VMValue aot_socket_close(VMValue fdVal) {
   if (IS_INT(fdVal)) {
     http_pending_forget(AS_INT(fdVal));
+    peer_ip_set(AS_INT(fdVal), 0);
     tulpar_close((tulpar_socket)AS_INT(fdVal));
   }
   return VM_INT(0);
@@ -11107,6 +11132,7 @@ static void http_poll_flush_and_reap(tulpar_pollfd *p, int n) {
     g_http_out->erase(it);
     if (kapat) {
       if (g_http_pending) g_http_pending->erase((int64_t)p[i].fd);
+      peer_ip_set((int64_t)p[i].fd, 0);
       tulpar_socket_close((tulpar_socket)p[i].fd);
     }
   }
@@ -11114,7 +11140,101 @@ static void http_poll_flush_and_reap(tulpar_pollfd *p, int n) {
 
 VMValue aot_socket_poll(VMValue fdsVal, VMValue timeoutVal);
 static VMValue aot_http_poll(VMValue fdsVal, VMValue timeoutVal);
+// ---- ERISIM LOGU -----------------------------------------------------------
+// http_access_log(method, path, status, ms, bytes, renk, ertele)
+//   [HH:MM:SS] METHOD STATUS /path  → 142µs  - 248B
+// Eskiden satir lib/wings.tpr'de ~20 dizgi birlestirmesiyle kuruluyor ve
+// print ile yaziliyordu: istek basina bir write(2) ve stdout kilidinde olay
+// donguleri arasi cekisme (strace: istek basina 2 futex). Simdi satir tek
+// fwrite; `ertele` = 1 (listen_evented) bosaltmayi http_poll'a birakir, yani
+// bir turun satirlari tek write ile, dongu beklemeye gecmeden once cikar.
+// Ayni stdio tamponu kullanildigi icin print() ciktisiyla sira korunur.
+static thread_local bool g_log_dirty = false;
+
+static const char *log_method_color(const char *m) {
+  if (!strcmp(m, "GET")) return "1;32";
+  if (!strcmp(m, "POST")) return "1;33";
+  if (!strcmp(m, "PUT")) return "1;34";
+  if (!strcmp(m, "DELETE")) return "1;31";
+  if (!strcmp(m, "PATCH")) return "1;35";
+  if (!strcmp(m, "HEAD")) return "1;36";
+  if (!strcmp(m, "OPTIONS")) return "1;90";
+  return "1;37";
+}
+
+VMValue aot_http_access_log_ptr(VMValue *methodv, VMValue *pathv,
+                                VMValue *statusv, VMValue *msv,
+                                VMValue *bytesv, VMValue *colorv,
+                                VMValue *deferv) {
+  auto as_i = [](VMValue *v) -> long long {
+    return v && IS_INT(*v) ? (long long)AS_INT(*v) : 0;
+  };
+  const char *method = methodv && IS_STRING(*methodv) ? AS_STRING(*methodv)->chars : "";
+  const long long status = as_i(statusv), bytes = as_i(bytesv);
+  double ms = !msv ? 0.0 : IS_FLOAT(*msv) ? AS_FLOAT(*msv) : (double)as_i(msv);
+  if (!(ms > 0.0)) ms = 0.0;
+  const bool color = as_i(colorv) != 0;
+
+  // Saat saniyede bir bicimlenir.
+  static thread_local time_t hms_t = (time_t)-1;
+  static thread_local char hms[16];
+  time_t now = time(nullptr);
+  if (now != hms_t) {
+    int sod = (int)(now % 86400);  // UTC
+    snprintf(hms, sizeof(hms), "%02d:%02d:%02d", sod / 3600, sod / 60 % 60, sod % 60);
+    hms_t = now;
+  }
+
+  char num[64];
+  static thread_local std::string line;
+  line.clear();
+  auto put = [&](const char *code, const char *text) {
+    if (color) { line += "\x1b["; line += code; line += 'm'; }
+    line += text;
+    if (color) line += "\x1b[0m";
+  };
+  line += "  ";
+  snprintf(num, sizeof(num), "[%s] ", hms);
+  put("1;90", num);
+  snprintf(num, sizeof(num), "%-7.40s", method);
+  put(log_method_color(method), num);
+  snprintf(num, sizeof(num), "%lld", status);
+  put(status >= 500 ? "1;31" : status >= 400 ? "1;33" : status >= 300 ? "1;36"
+      : status >= 200 ? "1;32" : "1;37", num);
+  line += ' ';
+  if (pathv && IS_STRING(*pathv))
+    line.append(AS_STRING(*pathv)->chars, (size_t)AS_STRING(*pathv)->length);
+  line += "  ";
+  if (ms < 1.0) {
+    snprintf(num, sizeof(num), "→ %lldµs", (long long)round(ms * 1000.0));
+  } else {
+    long long t = (long long)round(ms * 10.0);
+    snprintf(num, sizeof(num), "→ %lld.%lldms", t / 10, t % 10);
+  }
+  put(ms >= 500.0 ? "1;31" : ms >= 50.0 ? "1;33" : "1;32", num);
+  line += "  ";
+  if (bytes < 1024) {
+    snprintf(num, sizeof(num), "- %lldB", bytes);
+  } else {
+    const bool mb = bytes >= 1048576;
+    long long t = bytes * 10 / (mb ? 1048576 : 1024);
+    snprintf(num, sizeof(num), "- %lld.%lld%s", t / 10, t % 10, mb ? "MB" : "KB");
+  }
+  put("1;90", num);
+  line += '\n';
+  fwrite(line.data(), 1, line.size(), stdout);
+  if (as_i(deferv) != 0)
+    g_log_dirty = true;
+  else
+    fflush(stdout);
+  return VM_INT(0);
+}
+
 VMValue aot_http_poll_ptr(VMValue *fdsv, VMValue *msv) {
+  if (g_log_dirty) {  // ertelenen erisim logu: beklemeden once bosalt
+    g_log_dirty = false;
+    fflush(stdout);
+  }
   return aot_http_poll(fdsv ? *fdsv : VM_VOID(), msv ? *msv : VM_INT(0));
 }
 static bool http_has_leftover(int64_t fd);
@@ -11217,9 +11337,9 @@ VMValue aot_http_recv_ready_ptr(VMValue *fdv, VMValue *maxv) {
       if (room <= 0) break;
       if (room < want) want = room;
     }
-    if (tulpar_socket_wait_readable(fd, 0) <= 0) break; // simdilik bu kadar
-    ssize_t n = tulpar_recv(fd, tmp, want, 0);
-    if (n <= 0) {
+    long n = tulpar_socket_recv_nb(fd, tmp, (size_t)want);
+    if (n == 0) break; // simdilik bu kadar
+    if (n < 0) {
       map.erase(it);
       return VM_OBJ((Obj *)aot_allocate_string("", 0));
     }

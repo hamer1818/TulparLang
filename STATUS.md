@@ -535,7 +535,9 @@ toplandı. Yeni eksiklikler buradaki **Açık eksikler** bölümüne eklenir;
   (tur eşli, aynı `loadtest.c`, keep-alive 50 bağlantı, istemci aynı makinede;
   Ryzen 7 9800X3D, node v26.10.0): `listen_evented` ↔ node tek süreç
   **1,29–1,32×** (275k / 208k RPS), `listen_pool` ↔ node cluster **0,81–0,83×**
-  (1,01M / 1,23M RPS — Node önde). Bench auto-refresh CI'da koşmuyor
+  (1,01M / 1,23M RPS — Node önde). **Çok çekirdek, 2026-12-27** (4 vCPU Xeon,
+  node v22.24.0): `evented_workers(4)` ↔ node cluster log açık **1,21–1,23×**
+  (önce 0,95×), log kapalı **1,33–1,43×**. Bench auto-refresh CI'da koşmuyor
   (`benchmarks/CI.md` bayat).
 
 ---
@@ -2881,7 +2883,9 @@ ya **bilerek ertelenen ödünler** ya da yolda **fark edilen eksikler**. Sıra
    *Ölçüm 2026-09-28:* tamsayı çekirdekleri ✓ (C ile başa baş), kayan nokta
    dizileri ✗ (11–27× C, FINDINGS "Float dizi unboxing"), HTTP ✗ — tek
    süreçte Node'un 1,3 katı, çok çekirdekte (pool ↔ cluster) Node'un 0,8'i
-   (`benchmarks/http_vs_node.sh`). Kriter bugün KARŞILANMIYOR.
+   (`benchmarks/http_vs_node.sh`). *2026-12-27:* çok çekirdekte Node geçildi
+   (`evented_workers(4)` ↔ cluster 1,21–1,43×) ama 2× değil. Kriter bugün
+   KARŞILANMIYOR.
 3. **Ekosistem self-host** — tulpar-be prod'da, kullanıcı `tulpar pkg
    add foo@^1` ile çalışan dep ekleyebiliyor (✓ teknik altyapı; içerik
    eksik).

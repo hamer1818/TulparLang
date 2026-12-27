@@ -252,6 +252,25 @@ static inline int tulpar_socket_wait_readable(socket_t fd, int timeout_ms) {
     }
 }
 
+// Read what is already there without blocking. Returns n > 0 bytes, 0 = nothing
+// waiting, -1 = peer closed / error. POSIX needs one syscall (MSG_DONTWAIT);
+// asking poll() first made it two per request on the event loop.
+static inline long tulpar_socket_recv_nb(socket_t fd, char *buf, size_t len) {
+#if PLATFORM_WINDOWS
+    if (tulpar_socket_wait_readable(fd, 0) <= 0) return 0;
+    int n = recv(fd, buf, (int)(len > 0x7fffffff ? 0x7fffffff : len), 0);
+    return n > 0 ? n : -1;
+#else
+    for (;;) {
+        ssize_t n = recv(fd, buf, len, MSG_DONTWAIT);
+        if (n > 0) return (long)n;
+        if (n == 0) return -1;
+        if (errno == EINTR) continue;
+        return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
+    }
+#endif
+}
+
 // The socket's SO_RCVTIMEO in milliseconds (0 = none / unknown). Lets a
 // poll()-based reader keep honouring a per-recv timeout that was set with
 // `socket_timeout(fd, ms)` — once a poll says "readable", recv itself no

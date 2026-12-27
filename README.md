@@ -34,8 +34,9 @@ attribution run. On a localhost JSON-API
 micro-benchmark (2026-05, 4 connections) the `listen_async` Wings listener
 served **~1.9× the throughput of Node.js' built-in `http`**; a 2026-09-28
 re-measurement with a native load generator and 50 connections puts a
-single-threaded Wings at 1.3× single-process Node and a Wings worker pool
-at 0.8× Node cluster (details under [Performance](#performance)). It ships with a
+single-threaded Wings at 1.3× single-process Node, and a 2026-12-27 run on
+4 cores puts multi-core Wings (`evented_workers(4)`) at 1.2× Node cluster
+with access logging on, 1.3–1.4× with it off (details under [Performance](#performance)). It ships with a
 batteries-included standard library so you can build a production
 HTTP/HTTPS API without installing a single external dependency.
 
@@ -458,7 +459,13 @@ closed form and "won" without executing them. The suite in
 > connections, turn-paired, node v26.10.0) could **not** reproduce the
 > 1.6–2.8× lead: `listen_evented` vs single-process Node **1.29–1.32×**
 > (275k / 208k RPS), `listen_pool` vs Node `cluster` **0.81–0.83×**
-> (1.01M / 1.23M RPS — Node ahead across cores). See
+> (1.01M / 1.23M RPS — Node ahead across cores).
+>
+> **2026-12-27** (4-vCPU Xeon, node v22.24.0, same script, 5 paired rounds):
+> `evented_workers(4)` vs Node `cluster` **1.21–1.23×** with Wings' access
+> log on, **1.33–1.43×** with it off (Node logs nothing). `listen_pool` is
+> not a fair pair for `cluster`: a worker serves one connection at a time,
+> so with 50 keep-alive connections on 4 workers 46 of them starve. See
 > [benchmarks/WINGS_STRESS.md](benchmarks/WINGS_STRESS.md).
 
 3000 GETs across 4 keep-alive connections, single localhost loop. Same

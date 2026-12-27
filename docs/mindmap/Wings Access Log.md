@@ -11,9 +11,11 @@ Format: `  [HH:MM:SS] METHOD STATUS /path  → latency  - size` — hepsi renkli
 - `_wings_c(code, text)` SGR sarmalayıcısı; **NO_COLOR** env renkleri kapatır (`_wings_color`).
 
 ## Yardımcılar
-- `_wings_now_hms()` — `now_iso8601()`'den `substring(...,11,19)`.
-- `_wings_fmt_ms(ms)` — **adaptif**: <1ms ise mikrosaniye (`34µs`) yoksa `12.4ms`. AOT sunucusu o kadar hızlı ki ms'de 0.0 çıkıyordu.
-- `_wings_fmt_bytes(n)` — B/KB/MB.
+2026-12-27'den beri satırı runtime kurar (`http_access_log`, `runtime_bindings.cpp`); biçim aynı,
+`listen_evented`'de boşaltma tur sonuna ertelenir ([[Wings Serve Modes]]).
+- Saat UTC, saniyede bir biçimlenir.
+- Süre — **adaptif**: <1ms ise mikrosaniye (`34µs`) yoksa `12.4ms`. AOT sunucusu o kadar hızlı ki ms'de 0.0 çıkıyordu.
+- Boyut — B/KB/MB.
 - `_wings_log_request(method, path, status, ms, bytes)`.
 
 ## ⚠️ Dil tuzakları (burada öğrenildi)
