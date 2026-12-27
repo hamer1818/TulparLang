@@ -80,7 +80,27 @@ bağlı olması v0'ın bilinen tutarsızlığı (SPEC Ek A).
 - **Async bellek sözleşmesi (2026-11-27, "RFC: Tulpar Async Bellek Sözleşmesi v0"):** coroutine dilimleri ayrı, ortak bir **async arena bağlamında** çalışır — zamanlayıcı her dilimin çevresinde iplik durumunu (dizgi arenası, kontrol noktası yığını, bölge) `aot_arena_ctx_swap` ile değiş tokuş eder (`EhContext` kalıbı; sıcak yol değişmedi, maliyet geçişte: 1M spawn+await 122 → 127 ms, Ryzen 7 9800X3D `taskset -c 10`). Eskiden bir kontrol noktası `await`'i aşınca araya giren BAŞKA coroutine'in değerleri drop'ta ölüyordu — json'da hata, dizgide sessizce `<object>`; ASan'da use-after-free. Coroutine'de açık noktayla `await` artık yakalanabilir hata (`@frame async`'in genellemesi). `gather` argümanları kaçar. Promise sıradan nesne: bölgede izlenir, yerine gelmişse drop'ta serbest, bekleyense terfi (`promoted_promises`); dışında ölümsüz (her `await` ~71 B — kontrol noktalı döngüde 0). Reddedilen gather'ın kısmi dizisi eskiden `arc_release` + bölge ile iki kez serbest kalıyordu (ASan: heap-use-after-free). `arc_*` async'ten çıktı — AOT'ta ARC yok, istisnasız. Kapı `tests/async_arena.sh` (düzeltmesiz main'de 7 denetimin hepsi kırmızı).
 - **Async sınırı kapandı (2026-11-26):** checkpoint içinde başlatılan async görevin argümanları ve promise'in değeri artık `aot_persist_escape`'ten geçiyor (yalnız geçiciyse kopya). Önceden yalnız `arc_retain` vardı — geri sarma refcount'a bakmıyor, drop'tan sonra çalışan görev serbest belleği okuyordu (sessizce `0`). Bunun sonucu: checkpoint içinde async'e verilen json **kopya** olarak girer; görevin onda yaptığı değişiklik çağırana görünmez (thread_create ile aynı kural). Kapı: `tests/sarkan_isaretci.sh`, Tuzaklar 7w.
 - **Sarkan okumayı görünür kılmak:** `TULPAR_ARENA_ZEHIR=1` geri sarılan arenayı 0xDB ile doldurur, bölge kaplarını karantinaya alır (bellek geri dönmez — yalnız test). Bir programın Kural 2.1'i çiğneyip çiğnemediğini anlamanın yolu bu; ASan göremez.
-- Checkpoint'i **aşan yerel** değişkene yazılan geçici değer bariyerden geçmez (`acc = acc + x`) → geri sarmadan sonra sarkan pointer. Kural: böyle bir yerelde geçici değer tutma ya da `persist()` ile kopyala. Bu yüzden döngülere otomatik save/drop eklemek kaçış analizi olmadan güvenli değil.
+- Checkpoint'i **aşan yerel** değişkene yazılan geçici değer bariyerden geçmez (`acc = acc + x`) → geri sarmadan sonra sarkan pointer. Kural: böyle bir yerelde geçici değer tutma ya da `persist()` ile kopyala. Otomatik geri alma bu yüzden yalnız kaçışsız döngülerde (aşağıda "Döngü geri alması").
+
+## Döngü geri alması (2026-12-27) — kullanıcı hiçbir şey yazmadan
+
+Derleyici, turda kurduğu nesneyi dışarı kaçıramayan döngüyü (`for`, `while`, `for-in`) kendisi bir noktayla sarar: girişte
+`aot_dongu_ac`, her turun **başında** `aot_dongu_geri` (önceki turun geçicileri gider), çıkışta `aot_dongu_kapat`.
+
+- **Hangi döngü:** `src/aot/llvm_dongu_geri.cpp`, beyaz liste ve çağrılan fonksiyonlara geçişli (sabit nokta). Uygun değil:
+  dış kaba nesne yazan (`push(liste, {...})`), dış yerele/global'e dizgi ya da nesne atayan (`s = s + x`), kapanış, `await`,
+  dolaylı çağrı, `arena_save`, listede olmayan yerleşik. Turda hiçbir şey ayırmayan döngüye de dokunulmaz (yalnız
+  `m["k" + toString(i)]` anahtarı sayılmaz: onu kodgen zaten bırakıyor; ilk yazımda sayılıyordu ve `hashmap` %11 yavaşladı).
+- **Neden yalnız bunlar:** bellek güvenliğini bariyerler sağlıyor, ama bariyer **kopyalar** ve kopya paylaşımı bozar
+  (`push(l, o); o.x = 5;`). Çözümleme anlamı korumak için, bariyer yanlış tipli değer için (`int x = j["dizgi"]`).
+- **Çıkışlar:** `return` değeri döngünün dışının derinliğine taşınır (`aot_yerel_derin`) ve en dıştaki nokta kapanır;
+  `throw` için `aot_throw`, `try` kurulduktan sonra açılmış döngü noktalarını (`oto`) istisnayı taşıyıp kapatır.
+  Kullanıcının `arena_save`'i throw'da eskisi gibi açık kalır.
+- **32 nokta doluysa** (derin özyineleme) döngü sessizce eski davranışa döner: birikir, doğru çalışır.
+- Kapatma: `TULPAR_NO_DONGU_GERI=1` (derleme zamanı). Kapılar `tests/dongu_geri.test.tpr`, `tests/dongu_geri.sh`.
+- **Ölçüm** (2026-12-27, bulut Xeon, 2M tur, `{"x": i, "ad": "n" + toString(i)}`): 388 → 187 ms, tepe RSS 666 → 13 MB
+  (C `malloc`/`free` 93 ms).
+- **Sırada:** dış listeye nesne ekleyen döngünün kalan geçicileri; dış dizgi yereline atama.
 
 ## 🧵 Çok-thread güvenliği (pool/async invariant'ları, 2026-06-18 audit)
 `listen_pool`/`listen_async` worker'ları aynı runtime'ı paylaşır. Kural: per-call scratch = **TLS**, paylaşılan tablo = **mutex VEYA atomic release/acquire**. ARM/aarch64 gerçek target (Apple Silicon) → "x86 TSO'da çalışır" akıl yürütmesi bug'dır. Audit'te bulunan 3 gerçek bug (hepsi kapandı):

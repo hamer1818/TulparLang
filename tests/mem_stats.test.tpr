@@ -28,10 +28,13 @@ func run_checkpoint_derinligi() {
 }
 
 // D2: checkpoint acik degilken kurulan obje kalici -> sayac N kadar tirmanir.
+// Nesneler disaridaki listede tutuluyor: disari kacmayan geciciyi derleyici
+// 2026-12-27'den beri tur sonunda birakiyor (tests/dongu_geri.test.tpr).
 func run_checkpointsiz_dongu_gorunur() {
     assert_eq_int(mem_stats()["checkpoint_depth"], 0);
     int u0 = mem_stats()["untracked_objects"];
-    for (int i = 0; i < N; i++) { json t = {"i": i}; }
+    json tutulan = [];
+    for (int i = 0; i < N; i++) { json t = {"i": i}; push(tutulan, t); }
     int u1 = mem_stats()["untracked_objects"];
     assert(u1 - u0 >= N && u1 - u0 < N + 5, "untracked farki " + toString(u1 - u0));
 }

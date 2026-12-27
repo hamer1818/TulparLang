@@ -44,6 +44,8 @@ typedef struct {
   // yerelin bildirildigi kontrol noktasi derinligi (i32 alloca). NULL: bariyer
   // yok (skaler, yakalanan ya da fonksiyon nokta acmiyor).
   LLVMValueRef derin_yuva;
+  // Bildirildigi anda acik olan geri alinan dongu sayisi (bkz. dongu_geri).
+  int dongu_derin;
   // Kaynaktaki bildirim tipi (DataType + 1; 0 = bilinmiyor). Ayni ad ic
   // blokta ve disarida farkli tipteyse hangisinin gecerli oldugunu bu soyler.
   int decl_type_p1;
@@ -85,6 +87,7 @@ typedef struct {
   // the result_ptr; callee writes into it via memcpy on return.
   const ASTNode_C *varsayilanli;  // varsayilan parametreli bildirim ya da null
   char *return_struct_name;
+  const ASTNode_C *bildirim;  // govdesiyle FUNCTION_DECL (kayitta), yoksa null
   // Async fonksiyonun bildirilen struct donusu. Cagri promise verdigi icin
   // `return_struct_name` async'te hep null; bunu yalniz govde ve `tc_<ad>`
   // sarmalayicisi okur.

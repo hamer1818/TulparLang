@@ -34,7 +34,9 @@ import os, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "tests", "fixtures")
-ARMS = ("idle", "drop", "restore_tek", "none")
+ARMS = ("idle", "drop", "restore_tek", "none", "none_oto")
+# `none` kontrolu derleyicinin dongu geri almasi KAPALI derlenir, yoksa
+# tirmanmaz (2026-12-27); `none_oto` ayni kaynak, varsayilan derleme: DUZ olmali.
 LOUD_ARM = "dropsuz_tekrar"   # RSS'i degil, cikis kodunu + mesaji olculur
 RUNS = 3
 # Kapilar olculen degerlerden (drop 11 MB · restore 161 MB · none 143 MB,
@@ -90,10 +92,11 @@ def main():
     peak, outs, rcs = {}, {}, {}
     print("S3 — arena sozlesmesi (restore = drop geri sarmasi; drop'suz tekrar gurultulu)")
     for arm in ARMS + (LOUD_ARM,):
-        src = os.path.join(FIX, "arena_%s.tpr" % arm)
+        src = os.path.join(FIX, "arena_%s.tpr" % arm.replace("_oto", ""))
+        benv = dict(env, TULPAR_NO_DONGU_GERI="1") if arm == "none" else env
         binary = os.path.join(tmp, arm)
         b = subprocess.run([os.path.join(ROOT, "tulpar"), "build", src, binary],
-                           capture_output=True, env=env, cwd=ROOT)
+                           capture_output=True, env=benv, cwd=ROOT)
         if b.returncode != 0:
             print(RED + "FAIL" + RESET + " %s derlenmedi" % arm)
             print(b.stdout.decode("utf-8", "replace")[-1500:])
@@ -107,7 +110,7 @@ def main():
     print("  zirve RSS: " + "  ".join("%s=%d KB" % (a, peak[a]) for a in ARMS))
 
     base = peak["idle"]
-    flat = ("drop", "restore_tek", "none")
+    flat = ("drop", "restore_tek", "none", "none_oto")
     grow = {a: peak[a] - base for a in flat}
     print("  acilis tabani %d KB cikarilinca: " % base +
           "  ".join("%s=+%d KB" % (a, grow[a]) for a in grow))
@@ -117,11 +120,11 @@ def main():
     # NOKTASININ orani cikti, "15x" gibi ikna edici gorunerek. Cikis kodunu ve
     # ciktiyi denetlemeyen bir bellek olcumu, olcemedigi bir programi olcuyor
     # olabilir.
-    check("uc kol da temiz bitti (cokme yok)",
+    check("kollarin hepsi temiz bitti (cokme yok)",
           all(all(c == 0 for c in rcs[a]) for a in flat),
           " ".join("%s=%s" % (a, rcs[a]) for a in flat))
-    check("uc kol ayni sonucu uretiyor",
-          outs["drop"] == outs["restore_tek"] == outs["none"] and outs["drop"] != "",
+    check("kollar ayni sonucu uretiyor",
+          outs["drop"] == outs["restore_tek"] == outs["none"] == outs["none_oto"] and outs["drop"] != "",
           "cikti=%r" % outs["drop"])
 
     # (1) drop DUZ: none ile arasinda buyuk fark OLMALI.
@@ -132,6 +135,9 @@ def main():
     r_rest = grow["none"] / max(grow["restore_tek"], 1)
     check("restore geri kazaniyor (none/restore_tek >= %.1fx)" % FLAT_RATIO,
           r_rest >= FLAT_RATIO, "oran=%.1fx" % r_rest)
+    r_oto = grow["none"] / max(grow["none_oto"], 1)
+    check("arena yazilmadan da duz (none/none_oto >= %.1fx)" % FLAT_RATIO,
+          r_oto >= FLAT_RATIO, "oran=%.1fx" % r_oto)
     # (3) drop'suz tekrar SESSIZ SIZINTI DEGIL: hata ile erken biter.
     loud_ok = (all(c == 1 for c in rcs[LOUD_ARM]) and outs[LOUD_ARM] == "" and
                "kontrol noktasi yigini dolu" in outs.get("_loud_err", ""))

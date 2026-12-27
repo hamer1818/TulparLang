@@ -134,6 +134,7 @@ typedef struct {
 // NOT: `try/catch` bu hatalari HALA yakalamiyor (P26b) — iki hata sistemini
 // birlestirmek ayri bir is; bkz. FINDINGS R3.
 extern "C" void aot_throw(VMValue exception);
+extern "C" VMValue aot_yerel_derin(VMValue v, int32_t *d);
 VMValue aot_string_from_cstr(const char *cstr);
 static bool g_rt_error_seen = false;
 
@@ -1056,6 +1057,7 @@ typedef struct {
   AOTArenaBlock *block;  // block we were appending to at save time
   size_t used;            // its `used` value at save time
   size_t region_mark;     // g_region size at save time (malloc-object region)
+  bool oto;               // derleyicinin dongu noktasi: throw kendisi toplar
 } AOTArenaCheckpoint;
 
 #define AOT_ARENA_CHECKPOINT_MAX 32
@@ -1441,6 +1443,7 @@ VMValue aot_arena_save_try(void) {
   g_arena_checkpoints[idx].used =
       g_aot_string_arena->current ? g_aot_string_arena->current->used : 0;
   g_arena_checkpoints[idx].region_mark = g_region.size();
+  g_arena_checkpoints[idx].oto = false;
   return VM_INT(idx);
 }
 
@@ -1610,6 +1613,44 @@ static void aot_arena_rewind_to(int idx) {
 // gercek degerle ayni sonucu verir (buyuk pozitif >= uzunluk, buyuk negatif < 0).
 static inline int idx_doyur(long long v) {
   return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : (int)v;
+}
+
+// DONGU GERI ALMASI (2026-12-27) — derleyici, turda kurulan nesnesi disari
+// kacamayan donguyu bunlarla sarar (src/aot/llvm_dongu_geri.cpp). Yigin doluysa
+// -1: dongu eski davranisla (birikerek) calisir, kullanicinin arena_save'i gibi
+// hata vermez. `*derin`: dongunun disinin derinligi (aot_yerel_derin'in olcusu).
+extern "C" int32_t aot_dongu_ac(int32_t *derin) {
+  *derin = g_arena_checkpoint_top;
+  VMValue v = aot_arena_save_try();
+  const int idx = (int)AS_INT(v);
+  if (idx >= 0) g_arena_checkpoints[idx].oto = true;
+  return idx;
+}
+extern "C" void aot_dongu_geri(int32_t idx) {
+  if (idx < 0) return;
+  const AOTArenaCheckpoint *cp = &g_arena_checkpoints[idx];
+  // Turda hic ayrilmadiysa is yok.
+  if (cp->block == g_aot_string_arena->current && (!cp->block || cp->block->used == cp->used) &&
+      cp->region_mark == g_region.size() && g_region_ek.empty())
+    return;
+  aot_arena_rewind_to(idx);
+}
+extern "C" void aot_dongu_kapat(int32_t idx) {
+  if (idx < 0) return;
+  aot_dongu_geri(idx);
+  g_arena_checkpoint_top = idx;
+}
+// throw, try'in ICINDE acilmis dongu noktalarini atlar: istisna degerini disari
+// tasi ve onlari kapat. Kullanicinin arena_save'ine dokunulmaz (eski kural).
+static VMValue dongu_noktalarini_topla(VMValue ex, int hedef) {
+  int t = g_arena_checkpoint_top;
+  while (t > hedef && g_arena_checkpoints[t - 1].oto) t--;
+  if (t == g_arena_checkpoint_top) return ex;
+  int32_t d = t;
+  ex = aot_yerel_derin(ex, &d);
+  aot_arena_rewind_to(t);
+  g_arena_checkpoint_top = t;
+  return ex;
 }
 
 VMValue aot_arena_restore(VMValue idxVal) {
@@ -8565,6 +8606,7 @@ typedef struct EhContext {
   jmp_buf stack[EH_STACK_MAX];
   int depth;
   VMValue exception;
+  int nokta[EH_STACK_MAX];       // try kuruldugunda acik kontrol noktasi sayisi
   int prof_depth[EH_STACK_MAX];  // profilleyici: try kuruldugundaki yigin derinligi
   // Eklenti tabani (RFC acik soru 3, `"on_throw": "exit"`): bu derinligin
   // ALTINDAKI try cerceveleri bir throw'a gorunmez — onlara varmak, istisnanin
@@ -8596,6 +8638,7 @@ jmp_buf *aot_try_push(void) {
   }
   EhContext *c = eh_ctx();
   c->prof_depth[c->depth] = aot_prof_depth();
+  c->nokta[c->depth] = g_arena_checkpoint_top;
   return &c->stack[c->depth++];
 }
 
@@ -8643,8 +8686,8 @@ void aot_throw(VMValue exception) {
     if (g_uncaught_hook) g_uncaught_hook(exception);
     exit(1);
   }
-  eh_ctx()->exception = exception;
   int target_depth = eh_ctx()->depth - 1;
+  eh_ctx()->exception = dongu_noktalarini_topla(exception, eh_ctx()->nokta[target_depth]);
   eh_ctx()->depth = target_depth;
   aot_prof_unwind_to(eh_ctx()->prof_depth[target_depth]);
   longjmp(eh_ctx()->stack[target_depth], 1);

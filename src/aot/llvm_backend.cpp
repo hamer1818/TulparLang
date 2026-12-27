@@ -5,6 +5,7 @@
 #include "llvm_array_shape.hpp"
 #include "llvm_num_types.hpp"
 #include "llvm_backend.hpp"
+#include "llvm_dongu_geri.hpp"
 #include "../typeinfer/typeinfer.hpp"
 #include "../embedded_libs.h" // Embedded libraries
 #include "../lexer/lexer.hpp"
@@ -757,6 +758,7 @@ void codegen_func_def(LLVMBackend *backend, ASTNode_C *node);
 static void predeclare_func_signature(LLVMBackend *backend, ASTNode_C *node);
 static LLVMValueRef emit_boxed_fn_return(LLVMBackend *backend,
                                          LLVMValueRef vmval);
+static void dongu_geri_tur(LLVMBackend *backend, ASTNode_C *node);
 static bool boxed_value_abi_eligible(LLVMBackend *backend, ASTNode_C *node);
 static void boxed_fast_name(const char *name, char *out, size_t n);
 static LLVMValueRef emit_typed_entry_call(LLVMBackend *backend, ASTNode_C *node,
@@ -3093,6 +3095,7 @@ void register_function(LLVMBackend *backend, const char *name,
   backend->functions[backend->function_count].async_return_struct_name = nullptr;
   backend->functions[backend->function_count].is_async = 0;
   backend->functions[backend->function_count].varsayilanli = nullptr;
+  backend->functions[backend->function_count].bildirim = nullptr;
   backend->function_count++;
 }
 
@@ -3104,6 +3107,7 @@ void register_function(LLVMBackend *backend, const char *name,
 // pre-declared signature so the entry already exists).
 static void varsayilan_isle(FunctionEntry *fe, const ASTNode_C *node) {
   fe->varsayilanli = nullptr;
+  fe->bildirim = node;
   for (int p = 0; p < node->param_count; p++)
     if (node->parameters[p] && node->parameters[p]->init) fe->varsayilanli = node;
 }
@@ -3300,8 +3304,21 @@ static bool fonk_nokta_aciyor(LLVMBackend *backend) {
   return r;
 }
 
+// DONGU GERI ALMASI (2026-12-27): turda kurulan geciciler bir sonraki turun
+// basinda birakilir. Hangi dongu: llvm_dongu_geri.cpp. Burada acik olanlar;
+// `yuva` dongunun disinin nokta derinligi (aot_yerel_derin okur).
+struct AcikDongu {
+  ASTNode_C *dongu;
+  ASTNode_C *fn;
+  LLVMValueRef no;     // i32: aot_dongu_ac sonucu
+  LLVMValueRef yuva;   // i32 alloca
+  const char *forin;   // tur degiskeni: her turda taze, bariyersiz
+};
+static std::vector<AcikDongu> g_acik_dongu;
+
 static void yerel_derin_kaydet(LLVMBackend *backend, LocalVar *v) {
   v->derin_yuva = nullptr;
+  v->dongu_derin = (int)g_acik_dongu.size();
   if (v->is_captured || v->struct_type_name || !v->value) return;
   if (v->known_type == INFERRED_INT || v->known_type == INFERRED_FLOAT ||
       v->known_type == INFERRED_BOOL)
@@ -6431,12 +6448,28 @@ static LLVMValueRef emit_global_store_barrier(LLVMBackend *backend,
 // D3 yerel atama bariyeri (Kural 4.2) — yerel_derin_kaydet'in ikizi. Yerelin
 // derin_yuva'si yoksa (nokta acmayan fonksiyon, skaler, global) hicbir sey
 // uretmez. Etiket denetimi satir ici: skaler atama cagriya gitmez.
+static LLVMValueRef emit_derin_kopya(LLVMBackend *backend, LLVMValueRef val,
+                                     LLVMValueRef derin_yuva);
 static LLVMValueRef emit_yerel_derin_bariyer(LLVMBackend *backend,
                                              const char *name,
                                              LLVMValueRef val) {
   if (!val || !name) return val;
   LocalVar *lv = get_local_var(backend, name);
-  if (!lv || !lv->derin_yuva || lv->is_captured) return val;
+  if (!lv || lv->is_captured) return val;
+  LLVMValueRef derin_yuva = lv->derin_yuva;
+  // Geri alinan donguden ONCE bildirilen yerel: deger o dongunun disina cikiyor.
+  if (!derin_yuva && lv->dongu_derin < (int)g_acik_dongu.size() &&
+      !LLVMIsAGlobalVariable(lv->value)) {
+    const AcikDongu &d = g_acik_dongu[(size_t)lv->dongu_derin];
+    if (d.fn == backend->current_function_node && !(d.forin && strcmp(d.forin, name) == 0))
+      derin_yuva = d.yuva;
+  }
+  return emit_derin_kopya(backend, val, derin_yuva);
+}
+
+static LLVMValueRef emit_derin_kopya(LLVMBackend *backend, LLVMValueRef val,
+                                     LLVMValueRef derin_yuva) {
+  if (!derin_yuva) return val;
   LLVMValueRef tag = LLVMBuildExtractValue(backend->builder, val, 0, "yd.tag");
   LLVMValueRef isobj = LLVMBuildICmp(
       backend->builder, LLVMIntEQ, tag,
@@ -6447,7 +6480,7 @@ static LLVMValueRef emit_yerel_derin_bariyer(LLVMBackend *backend,
   LLVMBasicBlockRef b_from = LLVMGetInsertBlock(backend->builder);
   LLVMBuildCondBr(backend->builder, isobj, b_call, b_done);
   LLVMPositionBuilderAtEnd(backend->builder, b_call);
-  LLVMValueRef args[] = {val, lv->derin_yuva};
+  LLVMValueRef args[] = {val, derin_yuva};
   LLVMValueRef called = llvm_call_vmvalue_func(
       backend, backend->func_aot_yerel_derin, args, 2, "yerel.derin.v");
   LLVMBasicBlockRef b_call_end = LLVMGetInsertBlock(backend->builder);
@@ -17810,6 +17843,103 @@ static void codegen_while_body(LLVMBackend *backend, ASTNode_C *node,
                                LLVMBasicBlockRef after);
 
 
+static void emit_dongu_cagri(LLVMBackend *backend, const char *ad, LLVMValueRef no) {
+  LLVMTypeRef p[] = {backend->int32_type};
+  LLVMTypeRef ft = LLVMFunctionType(backend->void_type, p, 1, 0);
+  LLVMValueRef f = LLVMGetNamedFunction(backend->module, ad);
+  if (!f) f = LLVMAddFunction(backend->module, ad, ft);
+  LLVMBuildCall2(backend->builder, ft, f, &no, 1, "");
+}
+
+// Tur basi: onceki turun gecicilerini birak (ilk turda bos is).
+static void dongu_geri_tur(LLVMBackend *backend, ASTNode_C *node) {
+  if (!g_acik_dongu.empty() && g_acik_dongu.back().dongu == node)
+    emit_dongu_cagri(backend, "aot_dongu_geri", g_acik_dongu.back().no);
+}
+
+static DonguTip dongu_yerel_tipi(LLVMBackend *backend, const LocalVar *v) {
+  DonguTip t;
+  if (!v) return t;
+  t.bilinen = true;
+  if (v->decl_type_p1) t.tip = (DataType)(v->decl_type_p1 - 1);
+  else if (v->known_type == INFERRED_INT) t.tip = TYPE_INT;
+  else if (v->known_type == INFERRED_FLOAT) t.tip = TYPE_FLOAT;
+  else if (v->known_type == INFERRED_BOOL) t.tip = TYPE_BOOL;
+  else if (v->known_type == INFERRED_STRING) t.tip = TYPE_STRING;
+  if (v->struct_type_name) {
+    StructTypeEntry *st = find_struct_type(backend, v->struct_type_name);
+    t.skaler_struct = st && struct_is_trivially_unboxable(st);
+  }
+  return t;
+}
+
+static bool dongu_geri_uygun(LLVMBackend *backend, ASTNode_C *node) {
+  static const bool kapali = getenv("TULPAR_NO_DONGU_GERI") != nullptr;
+  if (kapali || loop_env_table_size(backend, node) > 0) return false;
+  ASTNode_C *fn = backend->current_function_node;
+  if (fn && (fn->is_async || fonk_nokta_aciyor(backend))) return false;
+  static std::unordered_map<LLVMBackend *, DonguOzetleri> ozetler;
+  auto bul = [backend](const std::string &ad) -> const FunctionEntry * {
+    for (int i = 0; i < backend->function_count; i++)
+      if (backend->functions[i].name && ad == backend->functions[i].name)
+        return &backend->functions[i];
+    return nullptr;
+  };
+  DonguOrtam ort;
+  ort.fonksiyon = [&](const std::string &ad) -> const ASTNode_C * {
+    const FunctionEntry *f = bul(ad);
+    return f ? f->bildirim : nullptr;
+  };
+  ort.alici_adaylari = [&](const std::string &ad) {
+    std::vector<std::string> r;
+    for (int i = 0; i < backend->function_count; i++) {
+      if (!backend->functions[i].name) continue;
+      const std::string f = backend->functions[i].name;
+      auto sonu = [&](const std::string &ek) {
+        return f.size() > ek.size() && f.compare(f.size() - ek.size(), ek.size(), ek) == 0;
+      };
+      if (f == ad || sonu("." + ad) || sonu("__" + ad)) r.push_back(f);
+    }
+    return r;
+  };
+  ort.dis_ad = [&](const std::string &ad) {
+    return dongu_yerel_tipi(backend, get_local_var(backend, ad.c_str()));
+  };
+  ort.kuresel_ad = [&](const std::string &ad) {
+    Scope *s = backend->current_scope;
+    while (s && s->parent) s = s->parent;
+    for (int i = 0; s && i < s->count; i++)
+      if (ad == s->vars[i].name) return dongu_yerel_tipi(backend, &s->vars[i]);
+    return DonguTip{};
+  };
+  ort.skaler_struct = [&](const char *ad) {
+    StructTypeEntry *st = find_struct_type(backend, ad);
+    return st && struct_is_trivially_unboxable(st);
+  };
+  return dongu_geri_alinabilir(node, fn && !backend->current_function_returns_struct, ort,
+                               ozetler[backend]);
+}
+
+// Dongu uygunsa: nokta ac, ayni dugumu yeniden dagit (tur basi cagrisini
+// govde uretimi koyar), cikista kapat. `break` de cikis blogundan gecer;
+// `return` kendi kapatir, throw'u aot_throw toplar.
+static bool dongu_geri_ile_uret(LLVMBackend *backend, ASTNode_C *node) {
+  for (const AcikDongu &d : g_acik_dongu)
+    if (d.dongu == node) return false;
+  if (!dongu_geri_uygun(backend, node)) return false;
+  LLVMTypeRef p[] = {backend->ptr_type};
+  LLVMTypeRef ft = LLVMFunctionType(backend->int32_type, p, 1, 0);
+  LLVMValueRef f = LLVMGetNamedFunction(backend->module, "aot_dongu_ac");
+  if (!f) f = LLVMAddFunction(backend->module, "aot_dongu_ac", ft);
+  LLVMValueRef yuva = llvm_build_alloca_at_entry(backend, backend->int32_type, "dongu.derin");
+  LLVMValueRef no = LLVMBuildCall2(backend->builder, ft, f, &yuva, 1, "dongu.no");
+  g_acik_dongu.push_back({node, backend->current_function_node, no, yuva, dongu_forin_adi(node)});
+  codegen_statement(backend, node);
+  g_acik_dongu.pop_back();
+  emit_dongu_cagri(backend, "aot_dongu_kapat", no);
+  return true;
+}
+
 LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
   HataYeriKapsam yer_kapsami(node);
   if (!node)
@@ -19042,6 +19172,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     return nullptr;
   }
   case AST_WHILE: {
+    if (dongu_geri_ile_uret(backend, node)) return nullptr;
     // DONGU BASINA ORTAM (RFC C1): govdenin yakalanan bildirimleri her
     // iterasyonda taze ortamda (codegen_while_body govde basinda yeniler).
     if (loop_env_table_size(backend, node) > 0) {
@@ -19228,6 +19359,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     return codegen_statement(backend, node);
   }
   case AST_FOR: {
+    if (dongu_geri_ile_uret(backend, node)) return nullptr;
     // DONGU BASINA ORTAM (RFC C1): dongunun yakalanan bildirimleri varsa
     // surumlemesiz duz yol — her iterasyon kendi ortaminda, artimdan once
     // degerler yeni ortama kopyalanir (codegen_for_body). Surumleme yollari
@@ -19459,6 +19591,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     LLVMBuildCondBr(backend->builder, c, bodyB, exitB);
 
     LLVMPositionBuilderAtEnd(backend->builder, bodyB);
+    dongu_geri_tur(backend, node);
     // continue jumps to incrB (so the loop variable still increments),
     // break jumps to exitB.
     if (backend->loop_depth < 32) {
@@ -19659,6 +19792,13 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
         backend->current_function_node->return_type == TYPE_FLOAT &&
         !backend->current_function_returns_struct)
       ret = coerce_int_tag_to_float(backend, ret);
+    // Geri alinan dongunun icinden donus: deger dongunun disina, sonra nokta kapanir.
+    for (const AcikDongu &d : g_acik_dongu) {
+      if (d.fn != backend->current_function_node) continue;
+      ret = emit_derin_kopya(backend, ret, d.yuva);
+      emit_dongu_cagri(backend, "aot_dongu_kapat", d.no);
+      break;  // en distaki, icindekileri de kapatir
+    }
     // Pops go AFTER evaluating the return expression: `return f();` inside a
     // try must still route f's throw to this try's handler.
     emit_try_pops(backend, backend->try_depth);
@@ -24504,6 +24644,7 @@ static void codegen_for_body(LLVMBackend *backend, ASTNode_C *node,
   LLVMBuildCondBr(backend->builder, c, bodyB, exitB);
 
   LLVMPositionBuilderAtEnd(backend->builder, bodyB);
+  dongu_geri_tur(backend, node);
   if (backend->loop_depth < 32) {
     backend->loop_stack[backend->loop_depth].continue_block = incrB;
     backend->loop_stack[backend->loop_depth].break_block = exitB;
@@ -24549,6 +24690,7 @@ static void codegen_while_body(LLVMBackend *backend, ASTNode_C *node,
   LLVMBuildCondBr(backend->builder, c, bodyB, exitB);
 
   LLVMPositionBuilderAtEnd(backend->builder, bodyB);
+  dongu_geri_tur(backend, node);
   if (LoopEnvEntry *le = loop_env_find(backend, node)) loop_env_renew(backend, le, false);
   // Bu dongunun break/continue hedefleri — govdedeki AST_BREAK /
   // AST_CONTINUE nereye atlayacagini buradan ogreniyor.

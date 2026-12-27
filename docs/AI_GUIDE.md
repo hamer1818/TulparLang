@@ -211,9 +211,10 @@ Division by zero and bad indexes throw. Uncaught exceptions print the message an
 
 ## Memory
 
-There is no garbage collector. Short programs need nothing. In a long loop, put the work that
-creates temporary strings, arrays or json into a function marked `@frame`: its temporaries are
-freed on return, and the return value is kept. The web server does this per request.
+There is no garbage collector. Temporaries built inside a loop are freed every iteration when none
+of them can escape the loop. If the loop also appends objects to an outer list, grows an outer string or
+creates a lambda, they are kept: then put the work into a function marked `@frame`, whose temporaries
+are freed on return while the return value is kept. The web server does this per request.
 
 ```tpr
 @frame func work(int i): int {
