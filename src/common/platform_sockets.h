@@ -252,6 +252,17 @@ static inline int tulpar_socket_wait_readable(socket_t fd, int timeout_ms) {
     }
 }
 
+// Linux: wake accept() only once the client has sent something, so a server
+// loop never owns a connection it cannot serve yet. A client that stays silent
+// is still handed over after about `seconds`. No-op elsewhere.
+static inline void tulpar_socket_defer_accept(socket_t fd, int seconds) {
+#if defined(__linux__) && defined(TCP_DEFER_ACCEPT)
+    setsockopt(fd, IPPROTO_TCP, TCP_DEFER_ACCEPT, &seconds, sizeof(seconds));
+#else
+    (void)fd; (void)seconds;
+#endif
+}
+
 // Read what is already there without blocking. Returns n > 0 bytes, 0 = nothing
 // waiting, -1 = peer closed / error. POSIX needs one syscall (MSG_DONTWAIT);
 // asking poll() first made it two per request on the event loop.

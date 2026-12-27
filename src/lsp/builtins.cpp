@@ -259,6 +259,8 @@ const BuiltinEntry kBuiltins[] = {
     {"http_send_queued",    "http_send_queued(fd: int, data: str, close: int): int", "Bloklamayan yanit yazimi (olay dongusu): 0 hepsi gitti, 1 kalan kuyrukta (http_poll bosaltir; close=1 ise bosalinca runtime kapatir), -1 hata. Ayni fd'ye sonraki yanit kuyrugun sonuna eklenir."},
     {"http_send_pending",   "http_send_pending(fd): int",                  "fd'nin cikti kuyrugunda bekleyen bayt (fd verilmezse toplam)."},
     {"http_poll",           "http_poll(fds: array, timeout_ms: int): array", "socket_poll gibi okunabilir indeksleri dondurur; ayrica cikti kuyrugu olan fd'leri POLLOUT ile bekler ve yazilabilir olanlari bosaltir."},
+    {"http_accept_shared",  "http_accept_shared(server: int): int", "Ayni dinleme soketini paylasan olay donguleri icin kabul: bu dongude ilk istegi gelmemis baglanti varken istek islemeyen ve boylesi daha az olan baska dongu varsa -1 dondurup ona birakir."},
+    {"http_loop_register",  "http_loop_register(server: int): int",         "Bu is parcacigini http_accept_shared dagilimina kaydeder; yuva numarasini, yer yoksa -1 dondurur."},
     {"http_access_log",     "http_access_log(method: str, path: str, status: int, ms: float, bytes: int, color: int, defer: int): int", "Tek erisim logu satiri yazar (Wings bicimi). defer=1: satir stdout tamponunda kalir, sonraki http_poll bosaltir."},
     {"http_recv_expired",   "http_recv_expired(): array",                   "Okuma suresi dolan yarim isteklerin fd listesi (http_recv_ready ile baslayanlar); durumlari silinir, cagiran 408 yazip kapatir."},
     {"make_dirs",           "make_dirs(path: str): bool",                   "Dizini ust dizinleriyle birlikte olusturur (mkdir -p). Var olan dizin true; yolun bir parcasi dosyaysa false."},

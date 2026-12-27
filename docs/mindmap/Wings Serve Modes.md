@@ -45,10 +45,15 @@ Eskiden `http_recv_request` recv'i **sınırsız** bekliyordu: başlığı damla
   Birden çok döngüde her uyanış **tek** bağlantı kabul eder ve önce hazır istemcilerini
   servis eder: kabul kuyruğunu boşaltan döngü, eşzamanlı 4 bağlantıyı tek başına kapıp seri
   işliyordu (CI 4 vCPU: 4.0x; yerelde 32 çekirdekte döngüler hızlı uyandığı için görünmedi).
-  Kalan artık: 4 çekirdeğe sabitlenince yeni kabul edilmiş, verisi henüz gelmemiş bağlantısı
-  olan döngü ikinci kabulü de kazanabiliyor → 2.0x (17 koşuda hiç 3x yok). Bunu "verisi
-  gelmeyen bağlantı varken kabulden çekil" ile kapatmak sessiz 4 bağlantıyla kabulü slowloris
-  süresi boyunca dondururdu; bilerek yapılmadı.
+- **Kabul dağılımı (2026-12-27):** isteği henüz gelmemiş bağlantıyı kabul eden döngü `poll`'a dönüp sonrakileri de
+  kapıyordu; istekler onda seri işlenirken diğerleri boştu. Ölçüm (26 ms'lik işleyici, 4 işçi, 4 istek, 150 deneme,
+  ≥2,5× süren): bağlan+gönder 4–7, önce bağlan 30 ms sonra gönder **59–71**. Şimdi ikisi de **0**.
+  - Linux: dinleme soketinde `TCP_DEFER_ACCEPT` (`http_loop_register`): bağlantı ilk baytı gelince kabul edilir. Susan
+    istemci ~1 sn sonra yine devredilir. Yalnız `evented_workers(n>1)`.
+  - Her platform: elinde ilk isteği gelmemiş bağlantı olan döngü, istek işlemeyen ve böylesi daha az olan döngü varsa
+    kabulü ona bırakır (`http_accept_shared`); aday 1 ms içinde almazsa kendisi alır, yani takılan döngü kabulü durduramaz.
+  - Verim: keep-alive aynı (214,6k / 214,6k RPS). `Connection: close`'da fark gürültü içinde (75,1k / 76,6k). Denenip
+    bırakılan: **toplam** bağlantı sayısına bakan kural (close 89k → 70k) ve seçeneksiz kural (close p99,9 8 → 13 ms).
 - Kapı `tests/wings_yazma_smoke.py`: yavaş okuyucu varken /ping hemen (kontrol: bloklu `listen()`
   kilitli), 8 MB eksiksiz + kapanış, pipelining sırası, 4 işçide CPU yoğun 4 istek 1.0x (kontrol:
   1 işçide 4.0x).
