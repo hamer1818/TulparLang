@@ -583,10 +583,13 @@ jobs:
   # build-linux'tan AYRI: onun 4 cekirdegi testlerle dolu, sureler oynardi.
   # Zorunlu check DEGIL (dal korumasi listesinde yok): kirmizisi gorunur ama
   # birlestirmeyi durdurmaz.
+  #
+  # HER PR'da baslar: is duzeyinde atlanan is "skipped" kalir ve zorunlu
+  # yapilirsa PR'i takar (build-linux'taki not, PR #142). Olcecek bir sey yoksa
+  # adimlar atlanir, is yesil biter.
   hiz-gerileme:
     timeout-minutes: 40
-    needs: detect-docs-only
-    if: needs.detect-docs-only.outputs.docs_only != 'true' && github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
