@@ -227,6 +227,18 @@ print(total);
 // 7890
 ```
 
+## Default parameters
+
+The default must be a constant (number, string, bool, `null`, enum member, or an array/object of those). It is
+rebuilt on every call, so `[]` is never shared between calls. Lambdas cannot have defaults.
+
+```tpr
+func connect(str host, int port = 80, json opts = {}): str { return host + ":" + port + " " + len(opts); }
+print(connect("a.com"), connect("b.com", 443, { "tls": true }));
+// output:
+// a.com:80 0 b.com:443 1
+```
+
 ## Sorting and transforming arrays
 
 `sort(xs)` sorts **in place** (ascending, stable) and returns the same array. `sort(xs, cmp)` takes a
@@ -311,7 +323,7 @@ Import your own file `utils.tpr` with `import "utils";`, or `import "utils" as u
 |---|---|
 | `sorted`, `find`, `some`, `every`, `zip`, comprehensions | `sort`, `filter`, `reduce` or a loop |
 | `class`, `interface`, `trait`, inheritance | `struct` + methods + free functions |
-| Default, named or variadic parameters; overloading | Separate function names |
+| Named or variadic parameters; overloading | Default parameters (`int b = 5`) or separate function names |
 | `a[1:3]`, `slice`, `x in xs` as a test, `...spread` | Loop with `push`, `contains(xs, x)` |
 | `??`, `?.`, `int?` | `json_get(o, "k", fallback)`, `contains(o, "k")` |
 | `Map<K, V>`, `Set` | `json` with string keys |

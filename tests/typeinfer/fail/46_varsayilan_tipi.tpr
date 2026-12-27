@@ -1,0 +1,4 @@
+// Varsayilan degerin tipi parametreninkine uymali.
+// EXPECT: Default value of 'a': expected int, got str
+func f(int a = "x"): int { return a; }
+print(f());

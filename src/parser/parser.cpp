@@ -964,6 +964,53 @@ std::unique_ptr<ASTNode> Parser::parse_variable_decl() {
     return std::make_unique<ASTNode>(std::move(vd));
 }
 
+// Varsayilan parametre degeri SABIT olmali: cagri yerinde yeniden kuruluyor,
+// yani cagiranin kapsaminda anlami degisecek bir ad icermemeli.
+static bool is_constant_default(const ASTNode* n) {
+    if (!n) return false;
+    const auto& v = n->value;
+    if (std::holds_alternative<IntLiteral>(v) || std::holds_alternative<FloatLiteral>(v) ||
+        std::holds_alternative<StringLiteral>(v) || std::holds_alternative<BoolLiteral>(v) ||
+        std::holds_alternative<NullLiteral>(v))
+        return true;
+    if (const auto* u = std::get_if<UnaryOp>(&v))
+        return u->op == TOKEN_MINUS && is_constant_default(u->operand.get());
+    if (const auto* a = std::get_if<ArrayLiteral>(&v)) {
+        for (const auto& e : a->elements)
+            if (!is_constant_default(e.get())) return false;
+        return true;
+    }
+    if (const auto* o = std::get_if<ObjectLiteral>(&v)) {
+        for (const auto& f : o->fields)
+            if (!is_constant_default(f.second.get())) return false;
+        return true;
+    }
+    return false;
+}
+
+// Parametre adindan sonra `= <sabit>`. Varsayilanli parametreden sonra gelen
+// her parametrenin de varsayilani olmali.
+void Parser::parse_param_default(std::vector<Parameter>& parameters) {
+    Parameter& par = parameters.back();
+    const std::string at = " at line " + std::to_string(current().line());
+    if (!match(TOKEN_ASSIGN)) {
+        if (parameters.size() > 1 && parameters[parameters.size() - 2].default_value)
+            error(std::string(tulpar::i18n::tr_en("varsayilanli parametreden sonra varsayilansiz parametre: '",
+                                                  "parameter without a default after one with a default: '")) +
+                  par.name + "'" + at);
+        return;
+    }
+    if (function_depth_ > 0)
+        error(std::string(tulpar::i18n::tr_en(
+                  "ic fonksiyonun parametresi varsayilan deger alamaz (fonksiyonu ust duzeye tasiyin)",
+                  "a nested function's parameter cannot have a default value (move the function to top level)")) + at);
+    par.default_value = parse_expression();
+    if (!is_constant_default(par.default_value.get()))
+        error(std::string(tulpar::i18n::tr_en("varsayilan deger sabit olmali: '",
+                                              "a default value must be a constant: '")) +
+              par.name + "'" + at);
+}
+
 std::unique_ptr<ASTNode> Parser::parse_function_decl() {
     SourceLocation loc(current().line(), current().column());
     advance(); // consume 'func'
@@ -1045,6 +1092,7 @@ std::unique_ptr<ASTNode> Parser::parse_function_decl() {
             }
             bool untyped = check(TOKEN_IDENTIFIER) &&
                            (peek(1).type() == TOKEN_COMMA ||
+                            peek(1).type() == TOKEN_ASSIGN ||
                             peek(1).type() == TOKEN_RPAREN);
             if (untyped) {
                 Token param_name = current();
@@ -1075,6 +1123,7 @@ std::unique_ptr<ASTNode> Parser::parse_function_decl() {
                 par.elem_custom_type = is_array_type(param_type) ? last_type_custom_name_ : std::nullopt;  // `Dusman[] d` (P1.1)
                 parameters.push_back(std::move(par));
             }
+            parse_param_default(parameters);
         } while (match(TOKEN_COMMA));
     }
 
@@ -2813,6 +2862,7 @@ std::unique_ptr<ASTNode> Parser::parse_primary() {
                 do {
                     bool untyped = check(TOKEN_IDENTIFIER) &&
                                    (peek(1).type() == TOKEN_COMMA ||
+                                    peek(1).type() == TOKEN_ASSIGN ||
                                     peek(1).type() == TOKEN_RPAREN);
                     if (untyped) {
                         Token param_name = current();
@@ -2833,6 +2883,11 @@ std::unique_ptr<ASTNode> Parser::parse_primary() {
                         par.elem_custom_type = is_array_type(param_type) ? last_type_custom_name_ : std::nullopt;  // `Dusman[] d` (P1.1)
                         parameters.push_back(std::move(par));
                     }
+                    if (check(TOKEN_ASSIGN))
+                        error(std::string(tulpar::i18n::tr_en(
+                                  "lambda parametresi varsayilan deger alamaz (`func` kullanin)",
+                                  "a lambda parameter cannot have a default value (use a `func`)")) +
+                              " at line " + std::to_string(current().line()));
                 } while (match(TOKEN_COMMA));
             }
             expect(TOKEN_RPAREN, "Expected ')' after lambda parameters");
@@ -3819,6 +3874,9 @@ static ASTNode_C* convert_ast_node(const ASTNode& node) {
                     if (n.parameters[i].elem_custom_type.has_value()) {
                         param->elem_custom_type = dup_cstr(n.parameters[i].elem_custom_type.value());  // P1.1
                     }
+                    // Varsayilan deger parametre dugumunun `init`inde.
+                    if (n.parameters[i].default_value)
+                        param->init = convert_ast_node(*n.parameters[i].default_value);
                     out->parameters[i] = param;
                 }
             }

@@ -13,6 +13,17 @@ tag still works;
 
 ## [Unreleased]
 
+### Eklendi — varsayılan parametreler
+
+- `func bagla(str adres, int port = 80, json ayar = {})`. Değer sabit olmalı ve her çağrıda yeniden kuruluyor; `[]` ve
+  `{}` çağrılar arasında paylaşılmıyor. Yöntem, içe aktarılan modül, `call`, `thread_create` ve `async` dahil.
+- Zorunlu argümanı atlamak `[typecheck]` uyarısı (`--strict` ile hata).
+
+### Düzeltildi — aynı adlı yerel kapanış
+
+- `var f = (x) => ...` yereli, aynı adlı tamsayı fonksiyonunu sayısal ifadede gölgelemiyordu: `int z = f(4)` üst
+  düzeydeki `f`yi çağırıyordu.
+
 ### Eklendi — `sort`, `map`, `filter`, `reduce`
 
 - `sort(dizi)` yerinde ve artan; `sort(dizi, (a, b) => a - b)` kararlı, karşılaştırıcı sayı ya da `bool` döndürür.

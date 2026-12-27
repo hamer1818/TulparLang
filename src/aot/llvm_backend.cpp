@@ -3092,6 +3092,7 @@ void register_function(LLVMBackend *backend, const char *name,
   backend->functions[backend->function_count].return_struct_name = nullptr;
   backend->functions[backend->function_count].async_return_struct_name = nullptr;
   backend->functions[backend->function_count].is_async = 0;
+  backend->functions[backend->function_count].varsayilanli = nullptr;
   backend->function_count++;
 }
 
@@ -3101,6 +3102,11 @@ void register_function(LLVMBackend *backend, const char *name,
 // switch to pointer-passing instead of VMValue boxing. Idempotent — safe to
 // call from both predeclare and codegen_func_def (codegen_func_def reuses the
 // pre-declared signature so the entry already exists).
+static void varsayilan_isle(FunctionEntry *fe, const ASTNode_C *node) {
+  fe->varsayilanli = nullptr;
+  for (int p = 0; p < node->param_count; p++)
+    if (node->parameters[p] && node->parameters[p]->init) fe->varsayilanli = node;
+}
 static void set_function_struct_info(LLVMBackend *backend,
                                      const char *name, ASTNode_C *node) {
   if (!backend || !name || !node) return;
@@ -3119,6 +3125,7 @@ static void set_function_struct_info(LLVMBackend *backend,
     free(fe->async_return_struct_name);
     fe->async_return_struct_name = nullptr;
     fe->param_count = node->param_count;
+    varsayilan_isle(fe, node);
     if (node->param_count > 0) {
       fe->param_struct_names = static_cast<char **>(
           calloc(node->param_count, sizeof(char *)));
@@ -3827,6 +3834,67 @@ static LLVMValueRef boxed_entry_of(LLVMBackend *backend, const char *fname,
 
 // Tumu-int yerel ABI'li fonksiyonun kutulu giris noktasi (`tb_<ad>`).
 static LLVMValueRef native_boxed_wrapper(LLVMBackend *backend, const char *fname);
+static ASTNode_C *sabit_kopya(const ASTNode_C *n, int line);
+
+// Varsayilan parametreli fonksiyonun DOLAYLI giris noktasi (`td_<ad>`): call(),
+// thread, async. Runtime eksik argumani VM_EKSIK ile isaretler (bu girisler
+// aot_varsayilan_kaydet ile bildirilir); sarmalayici isareti varsayilanla
+// degistirip asil girise gider. Dogrudan cagri bunu gormez: cagri_hazirla
+// sabiti cagri yerine koyar.
+static LLVMValueRef varsayilan_giris(LLVMBackend *backend, const char *fname,
+                                     LLVMValueRef target) {
+  const ASTNode_C *d = nullptr;
+  for (int i = 0; i < backend->function_count && !d; i++)
+    if (backend->functions[i].name && strcmp(backend->functions[i].name, fname) == 0)
+      d = backend->functions[i].varsayilanli;
+  if (!d || !target) return target;
+  const unsigned pc = LLVMCountParams(target);
+  if (pc != (unsigned)d->param_count + 1) return target;
+  char wname[300];
+  snprintf(wname, sizeof(wname), "td_%s", fname);
+  if (LLVMValueRef w = LLVMGetNamedFunction(backend->module, wname)) return w;
+  std::vector<LLVMTypeRef> pt(pc, backend->ptr_type);
+  LLVMValueRef w = LLVMAddFunction(backend->module, wname,
+                                   LLVMFunctionType(backend->void_type, pt.data(), pc, 0));
+  LLVMSetLinkage(w, LLVMInternalLinkage);
+  LLVMBasicBlockRef prev = LLVMGetInsertBlock(backend->builder);
+  LLVMMetadataRef prev_loc = LLVMGetCurrentDebugLocation2(backend->builder);
+  LLVMValueRef prev_fn = backend->current_function;
+  LLVMSetCurrentDebugLocation2(backend->builder, nullptr);
+  backend->current_function = w;
+  LLVMBuilderRef b = backend->builder;
+  LLVMPositionBuilderAtEnd(b, LLVMAppendBasicBlockInContext(backend->context, w, "entry"));
+  std::vector<LLVMValueRef> args(pc);
+  for (unsigned i = 0; i < pc; i++) args[i] = LLVMGetParam(w, i);
+  for (int i = 0; i < d->param_count; i++) {
+    if (!d->parameters[i]->init) continue;
+    LLVMValueRef yuva = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "td.arg");
+    LLVMValueRef v = LLVMBuildLoad2(b, backend->vm_value_type, args[i + 1], "td.v");
+    LLVMBuildStore(b, v, yuva);
+    LLVMValueRef bos = LLVMBuildICmp(
+        b, LLVMIntEQ, LLVMBuildExtractValue(b, v, 0, "td.tip"),
+        LLVMConstInt(backend->int32_type, 3 /* VM_VAL_VOID */, 0), "td.void");
+    LLVMValueRef im = LLVMBuildICmp(
+        b, LLVMIntEQ, llvm_extract_vm_val_int(backend, v),
+        LLVMConstInt(backend->int_type, TULPAR_EKSIK_ARG, 0), "td.isaret");
+    LLVMBasicBlockRef doldur = LLVMAppendBasicBlockInContext(backend->context, w, "doldur");
+    LLVMBasicBlockRef sonra = LLVMAppendBasicBlockInContext(backend->context, w, "sonra");
+    LLVMBuildCondBr(b, LLVMBuildAnd(b, bos, im, "td.eksik"), doldur, sonra);
+    LLVMPositionBuilderAtEnd(b, doldur);
+    ASTNode_C *k = sabit_kopya(d->parameters[i]->init, d->line);
+    LLVMBuildStore(b, codegen_expression(backend, k), yuva);
+    ast_node_free(k);
+    LLVMBuildBr(b, sonra);
+    LLVMPositionBuilderAtEnd(b, sonra);
+    args[i + 1] = yuva;
+  }
+  LLVMBuildCall2(b, LLVMGlobalGetValueType(target), target, args.data(), pc, "");
+  LLVMBuildRetVoid(b);
+  backend->current_function = prev_fn;
+  if (prev) LLVMPositionBuilderAtEnd(b, prev);
+  LLVMSetCurrentDebugLocation2(b, prev_loc);
+  return w;
+}
 
 // Thread motoru isciyi TEK argumanla cagirir (aot_thread_entry). Daha cok
 // parametreli isci otekileri cop isaretciden okuyordu (SIGSEGV, 2026-12-26):
@@ -3847,13 +3915,22 @@ static LLVMValueRef thread_entry_of(LLVMBackend *backend, const char *fname,
   LLVMSetCurrentDebugLocation2(backend->builder, nullptr);
   LLVMPositionBuilderAtEnd(backend->builder,
                            LLVMAppendBasicBlockInContext(backend->context, w, "entry"));
+  // Hedef `td_<ad>` ise bosluk varsayilani secer, degilse null.
+  size_t tl = 0;
+  const char *tn = LLVMGetValueName2(target, &tl);
+  LLVMValueRef eksik = llvm_vm_val_void(backend);
+  if (tl > 3 && strncmp(tn, "td_", 3) == 0) {
+    LLVMValueRef f[] = {LLVMConstInt(backend->int32_type, 3, 0), LLVMConstNull(LLVMStructGetTypeAtIndex(backend->vm_value_type, 1)),
+                        LLVMConstInt(backend->int_type, TULPAR_EKSIK_ARG, 0)};
+    eksik = LLVMConstNamedStruct(backend->vm_value_type, f, 3);
+  }
   std::vector<LLVMValueRef> args(pc);
   args[0] = LLVMGetParam(w, 0);
   args[1] = LLVMGetParam(w, 1);
   for (unsigned i = 2; i < pc; i++) {
     // Her parametreye AYRI yuva: govde kendi parametresine yazabilir.
     args[i] = LLVMBuildAlloca(backend->builder, backend->vm_value_type, "tp.arg");
-    LLVMBuildStore(backend->builder, llvm_vm_val_void(backend), args[i]);
+    LLVMBuildStore(backend->builder, eksik, args[i]);
   }
   LLVMBuildCall2(backend->builder, LLVMGlobalGetValueType(target), target, args.data(), pc, "");
   LLVMBuildRetVoid(backend->builder);
@@ -4496,6 +4573,7 @@ static std::unordered_set<const ASTNode_C *> &method_rewritten_calls() {
 }
 
 static void resolve_call_receiver(LLVMBackend *backend, ASTNode_C *node);
+static void cagri_hazirla(LLVMBackend *backend, ASTNode_C *node);
 
 static bool user_function_declared(LLVMBackend *backend, const char *raw) {
   char prefixed[300];
@@ -4514,7 +4592,7 @@ static const char *receiver_struct_name(LLVMBackend *backend, ASTNode_C *r) {
       r->index && r->index->type != AST_STRING_LITERAL)
     return sarr_elem_of_ident(backend, r->left);
   if (r->type == AST_FUNCTION_CALL && r->name) {
-    if (r->receiver) resolve_call_receiver(backend, r);
+    cagri_hazirla(backend, r);
     for (int j = 0; j < backend->function_count; j++)
       if (backend->functions[j].name && strcmp(backend->functions[j].name, r->name) == 0)
         return backend->functions[j].return_struct_name;
@@ -4568,6 +4646,66 @@ static void resolve_call_receiver(LLVMBackend *backend, ASTNode_C *node) {
   };
   if (resolve_qualified_call(node, func_in_module, backend->module) == 2)
     method_rewritten_calls().insert(node);
+}
+
+// Varsayilan deger sabitinin kopyasi (ayristirici yalniz bu dugumlere izin
+// verir: is_constant_default). Her cagri kendi dizisini/nesnesini kurar.
+static ASTNode_C *sabit_kopya(const ASTNode_C *n, int line) {
+  if (!n) return nullptr;
+  ASTNode_C *k = ast_node_create(n->type);
+  k->line = line;
+  k->column = n->column;
+  k->op = n->op;
+  k->value = n->value;
+  if (n->type == AST_STRING_LITERAL && n->value.string_value)
+    k->value.string_value = my_strdup(n->value.string_value);
+  k->left = sabit_kopya(n->left, line);
+  k->right = sabit_kopya(n->right, line);
+  auto dizi = [line](ASTNode_C **src, int c) {
+    ASTNode_C **d = static_cast<ASTNode_C **>(calloc(c ? c : 1, sizeof(ASTNode_C *)));
+    for (int i = 0; i < c; i++) d[i] = sabit_kopya(src[i], line);
+    return d;
+  };
+  if (n->elements) {
+    k->elements = dizi(n->elements, n->element_count);
+    k->element_count = n->element_count;
+  }
+  if (n->object_values) {
+    k->object_values = dizi(n->object_values, n->object_count);
+    k->object_count = n->object_count;
+    k->object_keys = static_cast<char **>(calloc(n->object_count + 1, sizeof(char *)));
+    for (int i = 0; i < n->object_count; i++) k->object_keys[i] = my_strdup(n->object_keys[i]);
+  }
+  return k;
+}
+
+// Cagriyi kod uretiminden once son bicimine getir: aliciyi coz, eksik son
+// argumanlari hedefin varsayilan degerleriyle tamamla. Tekrar cagrilabilir.
+static void cagri_hazirla(LLVMBackend *backend, ASTNode_C *node) {
+  if (!node || node->type != AST_FUNCTION_CALL) return;
+  if (node->receiver) resolve_call_receiver(backend, node);
+  if (!node->name || node->receiver || node->callee) return;
+  const FunctionEntry *f = nullptr;
+  for (int i = 0; i < backend->function_count && !f; i++)
+    if (backend->functions[i].name && strcmp(backend->functions[i].name, node->name) == 0)
+      f = &backend->functions[i];
+  if (!f || !f->varsayilanli || node->argument_count >= f->varsayilanli->param_count) return;
+  if (get_local_var(backend, node->name)) return;  // ayni adli kapanis yereli
+  const ASTNode_C *d = f->varsayilanli;
+  const int n = node->argument_count;
+  if (!d->parameters[n]->init) return;  // zorunlu arguman eksik (typecheck soyler)
+  node->arguments = static_cast<ASTNode_C **>(
+      realloc(node->arguments, sizeof(ASTNode_C *) * (size_t)d->param_count));
+  char **adlar = nullptr;
+  if (node->argument_names) {
+    adlar = static_cast<char **>(calloc((size_t)d->param_count, sizeof(char *)));
+    for (int i = 0; i < n; i++) adlar[i] = node->argument_names[i];
+    free(node->argument_names);
+    node->argument_names = adlar;
+  }
+  for (int i = n; i < d->param_count; i++)
+    node->arguments[i] = sabit_kopya(d->parameters[i]->init, node->line);
+  node->argument_count = d->param_count;
 }
 
 // Kapanis cagrisi: `cls_ptr` ObjClosure*, argumanlar sirayla kutulu.
@@ -4742,7 +4880,7 @@ static StructTypeEntry *await_call_struct_type(LLVMBackend *backend, ASTNode_C *
   if (!n || n->type != AST_AWAIT || !n->left || n->left->type != AST_FUNCTION_CALL ||
       !n->left->name)
     return nullptr;
-  if (n->left->receiver) resolve_call_receiver(backend, n->left);
+  cagri_hazirla(backend, n->left);
   for (int i = 0; i < backend->function_count; i++) {
     const FunctionEntry &f = backend->functions[i];
     if (!f.name || strcmp(f.name, n->left->name) != 0) continue;
@@ -4769,7 +4907,7 @@ static LLVMValueRef codegen_struct_expr_ptr(LLVMBackend *backend, ASTNode_C *arg
   }
   if (arg->type == AST_FUNCTION_CALL && arg->name) {
     // `g.yap(..)` (takma adli modul): ad `g__yap` olsun (K013).
-    if (arg->receiver) resolve_call_receiver(backend, arg);
+    cagri_hazirla(backend, arg);
     // `pop(d)` / `remove_at(d, i)` (K033): eleman dogrudan geciciye kopyalanir.
     if (StructTypeEntry *rst = sarr_remove_call_elem(backend, arg)) {
       if (strcmp(rst->name, st->name) != 0) return nullptr;
@@ -6343,7 +6481,7 @@ static LLVMValueRef codegen_struct_expr_as_object(LLVMBackend *backend,
     return nullptr;
   }
   if (arg->type == AST_FUNCTION_CALL && arg->name) {
-    if (arg->receiver) resolve_call_receiver(backend, arg);  // `g.yap(..)` (K013)
+    cagri_hazirla(backend, arg);  // `g.yap(..)` (K013)
     const char *rn = nullptr;
     for (int j = 0; j < backend->function_count; j++) {
       if (backend->functions[j].name &&
@@ -9483,7 +9621,7 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
     // `dbl` native bulunup alicisiz (0 arguman) cagriliyordu — gecersiz IR,
     // cop deger (olculdu: 4238593, beklenen 11). Yontem (`q.area()`) de
     // buradan `Rect.area(q)`ya cozulur.
-    if (node->receiver) resolve_call_receiver(backend, node);
+    cagri_hazirla(backend, node);
     // Yerel eklenti fonksiyonu (K303): C sembolu dogrudan, sonuc HAM tipli
     // (kutulama yok). Kullanici ayni adi tanimladiysa o kazanir.
     if (const tulpar::ext::Function *xf = ext_call_target(backend, node))
@@ -9510,8 +9648,11 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
         return result;
       }
     }
-    // Look up the function
-    LLVMValueRef func = LLVMGetNamedFunction(backend->module, node->name);
+    // Look up the function. Ayni adli YEREL (kapanis) fonksiyonu golgeler:
+    // `int z = f(4)` yereli atlayip ust duzey native `f`yi cagiriyordu.
+    LLVMValueRef func = get_local_var(backend, node->name)
+                            ? nullptr
+                            : LLVMGetNamedFunction(backend->module, node->name);
     if (func) {
       LLVMTypeRef func_type = LLVMGlobalGetValueType(func);
       LLVMTypeRef ret_type = LLVMGetReturnType(func_type);
@@ -13934,7 +14075,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     // import-alias call (`<recv>__<name>`) or a method call
     // (`<name>(<recv>, args...)`). The helper mutates the node in place
     // so the rest of this case stays oblivious to the receiver.
-    if (node->receiver) resolve_call_receiver(backend, node);
+    cagri_hazirla(backend, node);
 
     // KULLANICI TANIMI YERLESIGI GOLGELER.
     //
@@ -15475,7 +15616,8 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
             backend->had_error = 1;
           }
         }
-        if (func) func_ptr = thread_entry_of(backend, raw, boxed_entry_of(backend, raw, func));
+        if (func) func_ptr = thread_entry_of(
+              backend, raw, varsayilan_giris(backend, raw, boxed_entry_of(backend, raw, func)));
         if (!func && !backend->had_error) {
           report_plain_error(backend, node->line, tulpar::i18n::tr_en(
               "Hata: thread_create(): '%s' adinda bir fonksiyon yok\n",
@@ -17846,7 +17988,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
         !node->return_custom_type && !at_top_level_scope(backend) &&
         backend->current_function_node &&
         backend->current_function_node->type != AST_PROGRAM) {
-      if (node->right->receiver) resolve_call_receiver(backend, node->right);
+      cagri_hazirla(backend, node->right);
       const char *rs = nullptr;
       for (int i = 0; i < backend->function_count; i++) {
         if (backend->functions[i].name && strcmp(backend->functions[i].name, node->right->name) == 0) {
@@ -20583,6 +20725,7 @@ void codegen_native_func_def(LLVMBackend *backend, ASTNode_C *node) {
     // Use original name for function (not _native_ prefix) so calls can find it
     func = LLVMAddFunction(backend->module, node->name, func_type);
     register_function(backend, node->name, func_type); // Register for lookups
+    varsayilan_isle(&backend->functions[backend->function_count - 1], node);
     free(param_types);
   }
 
@@ -22428,6 +22571,7 @@ static void predeclare_func_signature(LLVMBackend *backend, ASTNode_C *node) {
     LLVMTypeRef ft = LLVMFunctionType(backend->int_type, pt, pc, 0);
     LLVMValueRef f = LLVMAddFunction(backend->module, node->name, ft);
     register_function(backend, node->name, ft);
+    varsayilan_isle(&backend->functions[backend->function_count - 1], node);
     LLVMAddAttributeAtIndex(
         f, LLVMAttributeFunctionIndex,
         LLVMCreateEnumAttribute(
@@ -22956,6 +23100,14 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
         target = boxed_entry_of(backend, fname, target);
       }
       if (!target) continue; // not emitted; not a call() target
+      if (LLVMValueRef td = varsayilan_giris(backend, fname, target); td != target) {
+        target = td;
+        LLVMValueRef vk = LLVMGetNamedFunction(backend->module, "aot_varsayilan_kaydet");
+        if (!vk)
+          vk = LLVMAddFunction(backend->module, "aot_varsayilan_kaydet",
+                               LLVMFunctionType(backend->void_type, &backend->ptr_type, 1, 0));
+        LLVMBuildCall2(backend->builder, LLVMGlobalGetValueType(vk), vk, &target, 1, "");
+      }
       // Arity = user param count: the boxed signature is
       // void(VMValue* result, [VMValue* arg0, ...]), so subtract the result ptr.
       // The dispatcher uses this to pick a wasm-type-correct call_indirect.

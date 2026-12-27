@@ -1,3 +1,4 @@
+#include "fnref_layout.h"
 #include "../../runtime/cJSON.h"
 #include "../lexer/lexer.hpp"
 #include "../common/localization.hpp"
@@ -341,6 +342,19 @@ static void aot_call_arity_error(const char *ne, int n) {
   aot_runtime_error(b);
 }
 
+// Varsayilan parametreli dolayli girisler (`td_<ad>`). Eksik arguman onlarda
+// TULPAR_EKSIK_ARG isaretiyle gider, digerlerinde eskisi gibi null. Kayit
+// main'in girisinde, tek is parcaciginda; sonrasi yalniz okuma.
+static std::vector<void *> g_varsayilanli;
+extern "C" void aot_varsayilan_kaydet(void *fp) { g_varsayilanli.push_back(fp); }
+static inline VMValue aot_eksik_arg(void *fp) {
+  VMValue v = VM_VOID();
+  if (UNLIKELY(!g_varsayilanli.empty()) &&
+      std::find(g_varsayilanli.begin(), g_varsayilanli.end(), fp) != g_varsayilanli.end())
+    v.as.int_val = TULPAR_EKSIK_ARG;
+  return v;
+}
+
 // N-argument dispatch. `fp` is the boxed entry
 // `void t_name(VMValue* result, [VMValue* arg0, ...])`; `args`/`argc` are the
 // values call(name, a, b, ...) supplied. We call through the signature the
@@ -375,7 +389,8 @@ static VMValue aot_invoke_boxed_n(void (*fp)(VMValue *), int arity,
   // Short call: materialise exactly `n` param slots so each `&slots[i]` is a
   // valid pointer even though the caller passed fewer values.
   VMValue slots[TULPAR_CALL_MAX_ARGS];
-  for (int i = 0; i < n; i++) slots[i] = (i < argc) ? args[i] : VM_VOID();
+  const VMValue eksik = aot_eksik_arg((void *)fp);
+  for (int i = 0; i < n; i++) slots[i] = (i < argc) ? args[i] : eksik;
   tulpar_boxed_call((void *)fp, &result, slots, n);
   return result;
 }
@@ -431,7 +446,6 @@ static inline VMValue aot_invoke_boxed(void (*fp)(VMValue *), int arity,
 // Kayitlar YALNIZ eklenir ve olumsuzdur (ref_count sentinel, arena degil):
 // adresi yasadigi surece gecerli, okuyan thread'ler kilitsiz okur.
 // ---------------------------------------------------------------------------
-#include "fnref_layout.h"
 // 2026-10-02: ObjString karakterleri nesnenin ICINDE (esnek dizi, vm.hpp) —
 // esnek dizili bir struct baska bir struct'in ortasinda duramaz. Kayit artik
 // ObjString'in BASLIGINI alan alan tasiyor, ardindan adin kendisi (sabit
@@ -579,7 +593,7 @@ VMValue aot_call_dynamic(VMValue func_name) {
   if (IS_OBJ(func_name) && AS_OBJ(func_name)) {
     if (AOTFnRef *e = fnref_of(AS_OBJ(func_name))) {
       fnref_count_fast();
-      VMValue none = VM_VOID();
+      VMValue none = aot_eksik_arg((void *)e->fp);
       return aot_invoke_boxed(e->fp, e->arity, &none);
     }
     if (AS_OBJ(func_name)->type == OBJ_CLOSURE)
@@ -637,7 +651,7 @@ VMValue aot_call_dynamic(VMValue func_name) {
   // No-argument dispatch: a 0-param callee is invoked as void(VMValue*); a
   // 1-param callee (called with no arg) gets a VOID placeholder so the wasm
   // signature still matches. aot_invoke_boxed picks the shape from arity.
-  VMValue none = VM_VOID();
+  VMValue none = aot_eksik_arg((void *)func_ptr);
   return aot_invoke_boxed(func_ptr, arity, &none);
 }
 

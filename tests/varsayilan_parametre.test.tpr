@@ -1,0 +1,108 @@
+import "test";
+
+struct Kutu { int en; int boy; }
+enum Renk { Kirmizi, Mavi }
+
+func topla(int a, int b = 5): int { return a + b; }
+func hepsi(int a = 1, int b = 2, int c = 3): int { return a * 100 + b * 10 + c; }
+func selam(str ad, str ek = "merhaba", bool buyuk = false): str {
+    str s = ek + " " + ad;
+    if (buyuk) { return upper(s); }
+    return s;
+}
+func kesir(float x, float y = 0.5): float { return x * y; }
+func eksi(int x = -7) { return x; }
+func tipsiz(a, b = "b", c = 2.5) { return toString(a) + b + toString(c); }
+func ekle(int x, int[] liste = []): int { push(liste, x); return len(liste); }
+func ayar(json o = {"port": 80, "ad": "x"}) { int p = o["port"]; o["port"] = 1; return p; }
+func bos(x = null) { return x == null; }
+func rengi(Renk r = Renk.Mavi): int { return r; }
+func alan(Kutu k = { en: 2, boy: 3 }): int { return k.en * k.boy; }
+func Kutu.buyut(int kat = 2, int fazla = 1): int { return self.en * kat + fazla; }
+func serbest(Kutu k, int c = 10): int { return k.en + c; }
+func kur(int en, int boy = 9): Kutu { Kutu k = { en: en, boy: boy }; return k; }
+func fibo(int n, int taban = 1): int { if (n < 2) { return taban; } return fibo(n - 1) + fibo(n - 2, taban); }
+async func bekleyen(int a, int b = 4): int { await sleep_async(1); return a * b; }
+func isci(a, b = 7) { return a + b; }
+func yok(a, b) { return b == null; }
+
+func t_dogrudan() {
+    assert_eq_int(topla(1), 6);
+    assert_eq_int(topla(1, 1), 2);
+    assert_eq_int(hepsi(), 123);
+    assert_eq_int(hepsi(9), 923);
+    assert_eq_int(hepsi(9, 8), 983);
+    assert_eq_int(hepsi(9, 8, 7), 987);
+    assert_eq_str(selam("can"), "merhaba can");
+    assert_eq_str(selam("can", "hey", true), "HEY CAN");
+    assert_eq_str(toString(kesir(3.0)), "1.5");
+    assert_eq_int(eksi(), -7);
+    assert_eq_str(tipsiz(1), "1b2.5");
+    assert_eq_str(tipsiz(1, "z"), "1z2.5");
+    assert(bos(), "null");
+    assert(!bos(3), "verildi");
+    assert_eq_int(rengi(), 1);
+    assert_eq_int(rengi(Renk.Kirmizi), 0);
+    assert_eq_int(fibo(5), 8);
+}
+// Python tuzagi YOK: her cagri kendi dizisini / nesnesini kurar.
+func t_taze() {
+    assert_eq_int(ekle(1), 1);
+    assert_eq_int(ekle(1), 1);
+    assert_eq_int(ayar(), 80);
+    assert_eq_int(ayar(), 80);
+    for (int i = 0; i < 3; i++) { assert_eq_int(ekle(i), 1); }
+}
+func t_struct() {
+    Kutu k = { en: 5, boy: 1 };
+    assert_eq_int(alan(), 6);
+    assert_eq_int(alan(k), 5);
+    assert_eq_int(k.buyut(), 11);
+    assert_eq_int(k.buyut(3), 16);
+    assert_eq_int(k.buyut(3, 0), 15);
+    assert_eq_int(k.serbest(), 15);
+    Kutu y = kur(4);
+    assert_eq_int(y.boy, 9);
+    assert_eq_int(kur(4).buyut(), 9);
+    assert_eq_int(alan(kur(2)), 18);
+}
+func t_dolayli() {
+    assert_eq_int(call(topla, 1), 6);
+    assert_eq_int(call("topla", 1), 6);
+    assert_eq_int(call(topla, 1, 1), 2);
+    assert_eq_int(call(hepsi), 123);
+    assert_eq_int(call(hepsi, 9), 923);
+    assert_eq_int(call(hepsi, 9, 8), 983);
+    assert_eq_int(call(eksi), -7);
+    assert_eq_str(call(tipsiz, 1), "1b2.5");
+    assert_eq_str(call(selam, "can"), "merhaba can");
+    assert_eq_int(call(ekle, 1), 1);
+    assert_eq_int(call(ekle, 1), 1);
+    assert_eq_int(call(alan), 6);
+    assert(call(yok, 1), "varsayilansiz: null kalir");
+    var fs = [topla, hepsi];
+    assert_eq_int(call(fs[0], 2), 7);
+}
+func t_es() {
+    assert_eq_int(thread_join(thread_create(isci, 3)), 10);
+    assert_eq_int(thread_join(thread_create(topla, 3)), 8);
+}
+async func es(): int { return await bekleyen(5); }
+func t_yerel_golge() {
+    var topla = (x) => x * 2;
+    assert_eq_int(topla(4), 8);
+    int z = topla(4);
+    assert_eq_int(z + 1, 9);
+}
+int s1 = await es();
+int s2 = await bekleyen(5, 5);
+func t_async() { assert_eq_int(s1, 20); assert_eq_int(s2, 25); }
+
+test("dogrudan", t_dogrudan);
+test("taze deger", t_taze);
+test("struct ve yontem", t_struct);
+test("dolayli cagri", t_dolayli);
+test("thread", t_es);
+test("async", t_async);
+test("yerel kapanis golgeler", t_yerel_golge);
+test_summary();

@@ -28,4 +28,8 @@
 #define AOT_FNREF_SIZE 128      // kayit boyu
 #define AOT_FNREF_COUNT 1024    // havuz kayit sayisi
 
+// "Arguman verilmedi" isareti: VOID etiketli VMValue'nun yuku. Yalniz
+// varsayilan parametreli fonksiyonun dolayli girisine (`td_<ad>`) gider.
+#define TULPAR_EKSIK_ARG 0x7A11E5
+
 #endif
