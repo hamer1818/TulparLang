@@ -20,6 +20,11 @@ tag still works;
 - io_uring kapalıysa (Docker'ın varsayılan profili, eski çekirdek) ve macOS/Windows'ta davranış eskisi gibi.
   Kapatma: `TULPAR_HTTP_URING=0`. Kapı: `tests/wings_toplu_gonderim_smoke.py`.
 
+### Hızlandı — karşılaştırıcılı `sort`
+
+- 1 milyon `int`, `(a, b) => a - b`: 243 → 74 ms (C `qsort` 101 ms); adlı tipli işlevle 267 → 66 ms.
+- 1 milyon struct, `P[]` üzerinde `(a, b) => a.x - b.x`: 3000 → 96 ms (C 161 ms).
+
 ### Eklendi — döngüde kendiliğinden bellek geri alma
 
 - Turda kurulan geçici dizgi, dizi ve nesneler her turda bırakılıyor; `@frame` yazmak gerekmiyor.

@@ -111,6 +111,15 @@ def ayni_turda(p, is_):
         os.kill(p.pid, signal.SIGCONT)
 
 
+def sirala(once, sonra):
+    """Turda `once`nin `sonra`dan ONCE islenmesini saglar: dongu, istegi yeni
+    islenen baglantiyi poll listesinin basina koyar. Yoksa sira onceki
+    adimlarin turlara nasil bolundugune bagli (macOS CI'da tersti)."""
+    for c in (sonra, once):
+        c.gonder("/yanki/sira")
+        c.oku()
+
+
 def halka_acik(pid):
     d = "/proc/%d/fd" % pid
     return any("io_uring" in os.readlink(os.path.join(d, x)) for x in os.listdir(d))
@@ -211,6 +220,8 @@ def olc(exe, uring):
         cs[3].gonder("/yavas")
         cs[3].oku()
 
+        sirala(cs[0], cs[1])
+
         def hizli_yavas():
             cs[0].gonder("/yanki/hizli")
             cs[1].gonder("/yavas")
@@ -227,6 +238,8 @@ def olc(exe, uring):
             cs[4].gonder(*["/yanki/s"] * 100)
             for _ in range(100):
                 cs[4].oku()
+
+        sirala(cs[0], cs[1])
 
         def cikis():
             cs[0].gonder("/yanki/son")
