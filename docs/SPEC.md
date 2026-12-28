@@ -112,6 +112,8 @@ print(q.cevre());
 // 12
 ```
 
+Başlangıçsız `str s;` boş dizgi, sayı 0'dır. Yazılmamış `str` alanı `""`, dizi alanı `[]` olur (2026-12-28).
+
 Bildirilmemiş alan **derleme hatasıdır** (`--strict` gerekmez): `p.z`, `p.z = 1` ve
 `P p = { z: 1 }`. Tüm alanları skaler olmayan (kutulu) struct'ta `k.z` okuma/yazması bugün
 yalnız `[typecheck]` uyarısıdır, `--strict` ile hata.
@@ -231,6 +233,20 @@ print(len(b));
 Tekli: `-x`, `!x`, `~x`. `&&` ve `||` kısa devre yapar. `+` iki dizgiyi birleştirir; dizgiye
 sayı eklemek için `toString` kullanılır.
 
+**Sayı olmayan işlenen (2026-12-28).** `- * / %` ve sıralama (`< > <= >=`) sayı ister; `bool` 1/0, `null` 0 sayılır
+(sıralamada `null` hep `false`). Dizgi ya da dizi işlenen yakalanabilir hatadır; tipi derlemede belliyse `[typecheck]`
+da uyarır. İki dizgi sözlük sırasıyla karşılaştırılır. Dizilerin `+`'sı yoktur. Dizinin alanı da yoktur
+(`xs.length` hata; `len(xs)`).
+
+```tpr
+json j = { "n": "5" };
+try { print(j["n"] * 2); } catch (e) { print("hata"); }
+print(toInt(j["n"]) * 2, 1 + true, "a" < "b");
+// cikti:
+// hata
+// 10 2 true
+```
+
 ```tpr
 print(1 + 2 * 3);
 print(1 << 2 + 1);
@@ -349,7 +365,7 @@ print(match {"x": 3, "y": 4} { {x, y} => x * x + y * y, _ => 0 });
 ## 5. Fonksiyonlar ve kapanışlar
 
 - `func ad(int a, b): int { ... }` — tipsiz parametre (`b`) dinamik değerdir. Eksik sondaki
-  argümanlar 0 alır (dolaylı çağrıda `null`); fazla argüman hatadır. **Aşırı yükleme yoktur**: aynı
+  argümanlar 0 alır (dolaylı çağrıda `null`) ve `[typecheck]` uyarısı verir; fazla argüman hatadır. **Aşırı yükleme yoktur**: aynı
   adlı ikinci üst düzey fonksiyon hatadır.
 - Dönüş tipi yazılmış fonksiyonun her yolu `return`, `throw` ya da `exit()` ile bitmelidir; sona
   düşen yol 0 döner ve `[typecheck]` uyarısı verir (`--strict` ile hata, 2026-12-27).

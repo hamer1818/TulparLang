@@ -346,8 +346,13 @@ LLVMTypeRef llvm_make_vmvalue_func_type(LLVMBackend *backend,
 // Sicak yol degil: int ifadeler codegen_typed_expr'den INFERRED_INT olarak
 // donuyor ve buraya hic ugramiyor. Buraya yalniz tipi calisma zamaninda
 // belli olan degerler geliyor.
-LLVMValueRef llvm_vm_val_to_int_payload(LLVMBackend *backend,
-                                        LLVMValueRef vm_val) {
+//
+// `denetle`: hedef HAM i64 ise true. Kutulu `int` yuva/parametre/donus dizgiyi
+// dizgi olarak tasir (tests/yerel_giris, int_golge); orada yalniz sayi yuku
+// cevrilir ve etiket korunur, hata yok.
+LLVMValueRef num_type_error_fn(LLVMBackend *backend);  // llvm_backend.cpp
+static LLVMValueRef int_payload(LLVMBackend *backend, LLVMValueRef vm_val,
+                                bool denetle) {
   if (!vm_val) return nullptr;
   LLVMValueRef tag =
       LLVMBuildExtractValue(backend->builder, vm_val, 0, "v2i.tag");
@@ -358,6 +363,25 @@ LLVMValueRef llvm_vm_val_to_int_payload(LLVMBackend *backend,
       LLVMConstInt(backend->int32_type, /*VM_VAL_FLOAT=*/1, 0), "v2i.is_flt");
 
   LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(backend->builder));
+  // OBJ (dizgi/dizi/nesne) sayi degil: yuku ISARETCIDIR. Eskiden oldugu gibi
+  // donuyordu, `int x = j["n"]` (n = "5") 565781168 gibi bir adres veriyordu.
+  // num_unbox_checked ile ayni yakalanabilir hata (2026-12-28).
+  if (denetle) {
+    LLVMBasicBlockRef bb_bad =
+        LLVMAppendBasicBlockInContext(backend->context, fn, "v2i.bad");
+    LLVMBasicBlockRef bb_num =
+        LLVMAppendBasicBlockInContext(backend->context, fn, "v2i.num");
+    LLVMBuildCondBr(backend->builder,
+                    LLVMBuildICmp(backend->builder, LLVMIntEQ, tag,
+                                  LLVMConstInt(backend->int32_type, /*VM_VAL_OBJ=*/4, 0),
+                                  "v2i.is_obj"),
+                    bb_bad, bb_num);
+    LLVMPositionBuilderAtEnd(backend->builder, bb_bad);
+    LLVMValueRef errf = num_type_error_fn(backend);
+    LLVMBuildCall2(backend->builder, LLVMGlobalGetValueType(errf), errf, nullptr, 0, "");
+    LLVMBuildUnreachable(backend->builder);
+    LLVMPositionBuilderAtEnd(backend->builder, bb_num);
+  }
   LLVMBasicBlockRef bb_flt =
       LLVMAppendBasicBlockInContext(backend->context, fn, "v2i.flt");
   LLVMBasicBlockRef bb_done =
@@ -380,6 +404,15 @@ LLVMValueRef llvm_vm_val_to_int_payload(LLVMBackend *backend,
   LLVMBasicBlockRef inb[] = {bb_from, bb_flt_end};
   LLVMAddIncoming(phi, inc, inb, 2);
   return phi;
+}
+
+LLVMValueRef llvm_vm_val_to_int_payload(LLVMBackend *backend,
+                                        LLVMValueRef vm_val) {
+  return int_payload(backend, vm_val, true);
+}
+LLVMValueRef llvm_vm_val_to_int_payload_etiketli(LLVMBackend *backend,
+                                                 LLVMValueRef vm_val) {
+  return int_payload(backend, vm_val, false);
 }
 
 // Bkz. llvm_values.hpp — bildirim ve parametre bağlama bunu PAYLAŞIYOR.
@@ -408,7 +441,7 @@ LLVMValueRef llvm_coerce_bool_tag_to_int(LLVMBackend *backend,
   LLVMValueRef is_flt = LLVMBuildICmp(
       backend->builder, LLVMIntEQ, tag2,
       LLVMConstInt(backend->int32_type, /*VM_VAL_FLOAT=*/1, 0), "f2i.is_flt");
-  LLVMValueRef ipay = llvm_vm_val_to_int_payload(backend, vm_val);
+  LLVMValueRef ipay = int_payload(backend, vm_val, false);
   // llvm_vm_val_to_int_payload dallanma acti; `vm_val`/`is_flt` degerleri
   // dallanma oncesinden geliyor, ikisi de bb_done'da hala gecerli.
   LLVMValueRef int_tag =

@@ -13,6 +13,18 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — uyarısız yanlış sonuç veren yazımlar
+
+- JSON'dan gelen dizgi ham `int` hedefe yazılınca bellek adresi basılıyordu (`int x = j["n"]`); artık yakalanabilir hata.
+- `"5" * 2`, `[1] - [1]`, `"5" > 3`, `[1] + [2]`, `max("a", "b")` sessizce 0, `false`, dizgi ya da çöp veriyordu; artık
+  hata. `1 + true` 0 yerine 2: `adet += x > 3` doğru sayıyor. Tipi belli olanlarda `[typecheck]` de uyarıyor.
+- `xs.length` sessizce 0 okunuyordu (döngü hiç dönmüyordu); artık hata ve `len(x)` önerisi.
+- `str s; s += "a"` `"0a"` veriyordu; `str` artık boş dizgiyle başlıyor. Yazılmamış `str`/dizi struct alanı `""`/`[]`.
+- Adlı fonksiyon değeri `fn(x)` diye çağrılınca ("kapanış" sanılıp) hata veriyor, `int a; a()` çöküyordu.
+- `range(1, 4)` `[0]` veriyordu; `range(baş, son[, adım])` eklendi.
+- Hiç fonksiyonu olmayan bir program gömülü modül import edince derleyici çökebiliyordu (`import "orm"`).
+- `push` dizi olmayan değerde sessizce kayboluyordu; eksik argüman (`carp(3)`) uyarı vermiyordu.
+
 ### Hızlandı — Wings yanıtları toplu gönderiyor
 
 - Linux'ta `listen_evented` keep-alive yanıtlarını tur sonunda tek `io_uring` çağrısıyla gönderiyor: `/ping`

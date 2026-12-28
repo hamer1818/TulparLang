@@ -51,7 +51,8 @@ const BuiltinEntry kBuiltins[] = {
     {"ord",          "ord(s: str, i?: int = 0): int",               "s'nin i. byte'ının işaretsiz değeri (0-255); i aralık dışıysa -1. String'ler UTF-8 byte dizisi olduğundan (length/substring byte-tabanlı) elle UTF-8 işleme için — örn. tam bir çok-byte kod noktasını silmek (0x80-0xBF devam byte'larını geri sayarak)."},
     {"chr",            "chr(c: int): str",                                "Bayt kodundan tek karakterlik dize (ord'un tersi). 0-255 disi bos dize."},
     {"contains",     "contains(s, needle): bool",         "Metinde alt string, dizide eleman, nesnede anahtar arar."},
-    {"range",        "range(n: int): array<int>",                   "[0, n) aralığında dizi üretir."},
+    {"range",        "range(start: int, end: int, step: int = 1): array<int>",
+     "`range(n)`: [0, n). `range(bas, son[, adim])`: [bas, son); negatif adım geriye sayar."},
 
     // ---- Conversion ----
     {"toString",     "toString(value: any): str",                   "Herhangi bir değeri string'e çevirir."},
