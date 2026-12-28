@@ -13,6 +13,13 @@ tag still works;
 
 ## [Unreleased]
 
+### Hızlandı — metni harf harf gezmek
+
+- `t[i]`, `ord(t[i])`, `ord(t, i)`, `t[i] == "x"`, `c >= "a"`, `for (c in t)`, `length(t)` ve `chr(k)` artık runtime
+  çağrısı değil. Harf başına 5–31 ns'den 0,6–1,7 ns'ye indi (Xeon 2.3 GHz sanal makine). Anlam değişmedi; `str` olarak
+  bildirilmiş adlarda çalışır, `var t` gezilirken eski yol sürer.
+- Tek harflik `substring(t, i, i + 1)` artık bellek ayırmıyor.
+
 ### Hızlandı — Wings istekleri de toplu okuyor
 
 - Linux'ta `listen_evented` aynı anda hazır olan bağlantıların isteklerini tek `io_uring` çağrısıyla okuyor; başlık

@@ -1,0 +1,154 @@
+// METIN GEZME — t[i], ord, tek harf karsilastirmasi (2026-12-28).
+// Derleyici bunlari satir ici uretir; burada anlam sinanir. Uretilen kodun
+// gercekten satir ici oldugunu tests/metin_gezme.sh olcer.
+import "test";
+
+func esit(var a, var b, str ad) { assert(a == b, ad + ": " + toString(a) + " != " + toString(b)); }
+func tamam(bool k, str ad) { assert(k, ad); }
+func olmaz(bool k, str ad) { assert(!k, ad); }
+
+str g_metin = "global";
+int g_yer = 0;
+
+func g_bak(): str {
+    if (g_yer >= length(g_metin)) { return ""; }
+    return g_metin[g_yer];
+}
+
+func harf(str t, int i): str { return t[i]; }
+func kod(str t, int i): int { return ord(t[i]); }
+
+func siralar(str a): str {
+    return toString(a == "b") + toString(a != "b") + toString(a < "b") + toString(a <= "b") +
+           toString(a > "b") + toString(a >= "b") + toString("b" < a) + toString("b" >= a) +
+           toString(a < "bc") + toString(a >= "bc") + toString("bc" == a) + toString(a > "") + toString(a == "");
+}
+
+func siralar_harf(str t, int i): str {
+    return toString(t[i] == "b") + toString(t[i] != "b") + toString(t[i] < "b") + toString(t[i] <= "b") +
+           toString(t[i] > "b") + toString(t[i] >= "b") + toString("b" < t[i]) + toString("b" >= t[i]) +
+           toString(t[i] < "bc") + toString(t[i] >= "bc") + toString("bc" == t[i]) + toString(t[i] > "") + toString(t[i] == "");
+}
+
+// Ayni karsilastirma, iki yan da degisken: runtime'daki strcmp yolu (olcut).
+func olcut(str a, str b, str bc, str bos): str {
+    return toString(a == b) + toString(a != b) + toString(a < b) + toString(a <= b) +
+           toString(a > b) + toString(a >= b) + toString(b < a) + toString(b >= a) +
+           toString(a < bc) + toString(a >= bc) + toString(bc == a) + toString(a > bos) + toString(a == bos);
+}
+
+func test_sinirlar() {
+    str t = "abc";
+    esit(harf(t, 0), "a", "ilk");
+    esit(harf(t, 2), "c", "son");
+    esit(length(harf(t, 3)), 0, "length konumu bos dizgi");
+    esit(length(harf(t, -1)), 0, "negatif bos dizgi");
+    esit(kod(t, 0), 97, "ord ilk");
+    esit(kod(t, 3), -1, "ord length konumu");
+    esit(kod(t, -1), -1, "ord negatif");
+    esit(ord(t, 2), 99, "ord iki arguman");
+    esit(ord(t, 3), -1, "ord iki arguman disarida");
+    esit(ord(t, -9223372036854775807), -1, "ord cok negatif");
+    esit(kod(t, 4294967296), -1, "2^32 sarmaz");
+    esit(kod("", 0), -1, "bos metin");
+    tamam(t[3] == "", "disarisi bos dizgiye esit");
+    olmaz(t[3] == "a", "disarisi harfe esit degil");
+}
+
+func test_baytlar() {
+    str t = "é";
+    esit(length(t), 2, "iki bayt");
+    esit(kod(t, 0), 195, "isaretsiz bayt");
+    esit(ord(t, 1), 169, "isaretsiz bayt (iki arguman)");
+    tamam(t[0] > "z", "yuksek bayt ASCII'den buyuk");
+    tamam(t[0] + t[1] == t, "baytlar geri birlesir");
+    for (int i = 0; i < 256; i++) {
+        str h = chr(i);
+        esit(length(h), 1, "chr boyu");
+        esit(ord(h), i, "chr/ord gidis donus");
+    }
+    esit(length(chr(256)), 0, "chr 256 bos");
+    esit(length(chr(-1)), 0, "chr -1 bos");
+    for (v in [2.5, true, null, "a"]) { esit(length(chr(v)), 0, "chr int degil: bos"); }
+}
+
+func test_siralama() {
+    str m = "abcé";
+    str b = "b"; str bc = "bc"; str bos = "";
+    for (int i = -1; i <= length(m); i++) {
+        esit(siralar_harf(m, i), olcut(harf(m, i), b, bc, bos), "t[i] " + toString(i));
+        esit(siralar(harf(m, i)), olcut(harf(m, i), b, bc, bos), "degisken " + toString(i));
+    }
+    for (s in ["", "a", "b", "bb", "bc", "bcd", "ba", "c", "é", "B"]) {
+        str x = s;
+        esit(siralar(x), olcut(x, b, bc, bos), "metin " + x);
+    }
+}
+
+func test_dizgi_olmayan() {
+    for (v in [1, 2.5, true, null, [1], {"k": 1}]) {
+        olmaz(v == "a", "== false");
+        tamam(v != "a", "!= true");
+        esit(ord(v), -1, "ord -1");
+        bool hata = false;
+        try { var q = v < "a"; } catch (e) { hata = true; }
+        if (v != null) { tamam(hata, "siralama hata verir"); }
+    }
+    json kutu = {"yok": null};
+    str n = kutu["yok"];
+    int hata = 0;
+    try { print(n[0]); } catch (e) { hata++; }
+    try { print(ord(n[0])); } catch (e) { hata++; }
+    try { print(n[0] == "a"); } catch (e) { hata++; }
+    esit(hata, 3, "null metinde t[i] hata verir");
+    esit(length(n), 0, "null uzunlugu");
+}
+
+func test_kaliplar() {
+    str top = "";
+    for (c in g_metin) { if (c != "b") { top = top + c; } }
+    esit(top, "gloal", "for-in suzgec");
+    str ters = "";
+    for (int i = length(g_metin) - 1; i >= 0; i--) { ters = ters + g_metin[i]; }
+    esit(ters, "labolg", "ters cevirme");
+    g_yer = 0;
+    int l = 0;
+    while (g_bak() != "") { if (g_bak() == "l") { l = l + 1; } g_yer = g_yer + 1; }
+    esit(l, 2, "global ayristirici");
+    int k = 0;
+    str yerel = "sayac";
+    var ilerle = () => { k = k + 1; return yerel[k - 1]; };
+    esit(ilerle() + ilerle() + ilerle(), "say", "kapanis");
+    str u = "";
+    for (int i = 0; i < 100; i++) { u = u + toString(i % 10); esit(ord(u[i]), 48 + i % 10, "buyuyen metin"); }
+    esit(length(u), 100, "buyuyen metin boyu");
+    str r = "?";
+    match g_metin[1] { "g" => { r = "g"; }, "l" => { r = "l"; }, _ => { r = "yok"; } }
+    esit(r, "l", "match t[i]");
+    var liste = [];
+    json sayi = {};
+    for (int i = 0; i < length(g_metin); i++) {
+        push(liste, g_metin[i]);
+        str h = g_metin[i];
+        if (contains(sayi, h)) { sayi[h] = sayi[h] + 1; } else { sayi[h] = 1; }
+    }
+    esit(join("", liste), "global", "harf listesi");
+    esit(sayi["l"], 2, "harf sayaci");
+    esit(substring(g_metin, 1, 2) + substring(g_metin, 1, 1) + substring(g_metin, 4, 99), "lal", "substring");
+}
+
+func degistir(): int { g_metin = "XYZ"; return 1; }
+func test_degerlendirme_sirasi() {
+    g_metin = "abc";
+    str ilk = g_metin[degistir()];
+    esit(ilk, "b", "hedef dizinden once okunur");
+    g_metin = "global";
+}
+
+test("sinirlar", "test_sinirlar");
+test("baytlar", "test_baytlar");
+test("siralama", "test_siralama");
+test("dizgi olmayan", "test_dizgi_olmayan");
+test("kaliplar", "test_kaliplar");
+test("degerlendirme sirasi", "test_degerlendirme_sirasi");
+test_summary();

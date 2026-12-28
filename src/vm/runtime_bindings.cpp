@@ -2643,21 +2643,42 @@ ObjString *aot_intern_string(const char *chars, int length) {
   return str;
 }
 
-// `s[i]` ve `chr()` icin ortak, degismez tek karakterlik dizgiler: her cagrida
-// arena'dan yeni dizgi ayrilmiyor. Paylasmak guvenli — dizgiler degismez ve
-// bunlar kalici (yazma bariyeri kopyalamaz), sabit literallerle ayni omur.
-static ObjString *tek_karakter_dizgisi(unsigned char c) {
-  struct Tablo {
-    ObjString *d[256];
-    Tablo() {
-      for (int i = 0; i < 256; i++) {
-        char k = (char)i;
-        d[i] = aot_intern_string(&k, 1);
-      }
-    }
-  };
-  static Tablo t;
-  return t.d[c] ? t.d[c] : aot_allocate_string((const char *)&c, 1);
+// `s[i]`, `chr()` ve tek harflik `substring` icin ortak, degismez dizgiler: her
+// cagrida arena'dan yeni dizgi ayrilmiyor. Paylasmak guvenli — dizgiler degismez
+// ve bunlar kalici (yazma bariyeri kopyalamaz), sabit literallerle ayni omur.
+//
+// DERLEYICI BU TABLOYA DOGRUDAN ADRES KURAR (llvm_backend.cpp emit_tek_harf:
+// taban + 24 * bayt): kayit boyu ve yerlesim orada gomulu. 256. kayit "".
+// const DEGIL: `hash` ilk kullanimda yazilir.
+struct TekHarf {
+  Obj obj;
+  int length;
+  uint32_t hash;
+  char c[8];
+};
+static_assert(sizeof(TekHarf) == 24 && offsetof(TekHarf, length) == offsetof(ObjString, length) &&
+                  offsetof(TekHarf, hash) == offsetof(ObjString, hash) &&
+                  offsetof(TekHarf, c) == sizeof(ObjString),
+              "TekHarf ObjString ile ayni yerlesimde olmali (llvm_backend.cpp kTekHarfBoy)");
+struct TekHarfTablo {
+  TekHarf d[257];
+};
+static constexpr TekHarfTablo tek_harf_kur() {
+  TekHarfTablo t{};
+  for (int i = 0; i <= 256; i++) {
+    t.d[i].obj.type = OBJ_STRING;
+    t.d[i].obj.ref_count = 1 << 28;  // olumsuz (aot_intern_string ile ayni)
+    t.d[i].length = i < 256;
+    t.d[i].c[0] = i < 256 ? (char)(unsigned char)i : '\0';
+  }
+  return t;
+}
+extern "C" {
+extern TekHarfTablo aot_tek_harf;
+TekHarfTablo aot_tek_harf = tek_harf_kur();
+}
+static inline ObjString *tek_karakter_dizgisi(unsigned char c) {
+  return (ObjString *)&aot_tek_harf.d[c];
 }
 
 // persist(value) -> value
@@ -4895,7 +4916,7 @@ VMValue vm_get_element(VMValue target, VMValue index) {
       ObjString *str = AS_STRING(target);
       int idx = idx_doyur(AS_INT(index));
       if (idx < 0 || idx >= str->length)
-        return VM_OBJ(aot_allocate_string("", 0));
+        return VM_OBJ((Obj *)&aot_tek_harf.d[256]);
       return VM_OBJ((Obj *)tek_karakter_dizgisi((unsigned char)str->chars[idx]));
     }
   } else if (IS_STRUCT_ARRAY(target)) {
@@ -13627,9 +13648,11 @@ VMValue aot_string_substring(VMValue str, VMValue startVal, VMValue endVal) {
   if (end > s->length)
     end = s->length;
   if (start >= end)
-    return VM_OBJ((Obj *)aot_allocate_string("", 0));
+    return VM_OBJ((Obj *)&aot_tek_harf.d[256]);
 
   int len = end - start;
+  if (len == 1)
+    return VM_OBJ((Obj *)tek_karakter_dizgisi((unsigned char)s->chars[start]));
   return VM_OBJ((Obj *)aot_allocate_string(s->chars + start, len));
 }
 

@@ -776,6 +776,12 @@ static void report_codegen_error(LLVMBackend *backend, int line,
                                  const char *kind, const char *message,
                                  const char *caret_token, const char *hint);
 static std::unordered_set<std::string> &iv_hint_names();
+// `for (c in t)`, t bildirimi `str`: yineleyici gecicisinin adi (METIN GEZME).
+static std::unordered_set<std::string> &forin_metin_adlari() {
+  static std::unordered_set<std::string> s;
+  return s;
+}
+static bool str_adi(LLVMBackend *backend, const char *name);
 
 // Lowers `for (name in iterable) body` to a desugared C-style for over an
 // index, in place. The original AST_FOR_IN node is mutated into an AST_BLOCK
@@ -853,6 +859,8 @@ static void lower_for_in_in_place(LLVMBackend *backend, ASTNode_C *node) {
   if (iterable && iterable->type == AST_IDENTIFIER && iterable->name &&
       iv_hint_names().count(iterable->name))
     iv_hint_names().insert(it_name);
+  if (iterable && iterable->type == AST_IDENTIFIER && str_adi(backend, iterable->name))
+    forin_metin_adlari().insert(it_name);
   if (sarr_elem) {
     // Tipli struct dizisi: `Dusman e;` + `Dusman[] __forin_it = d;` — her tur
     // `e = it[idx]` isaretciden butun yapi kopyasi, kutulama yok.
@@ -9644,6 +9652,432 @@ static bool emit_float_binary_op(LLVMBackend *backend, ASTNode_C *node,
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// METIN GEZME — `t[i]`, `ord(t[i])`, `t[i] == "x"`, `c >= "a"` (2026-12-28)
+//
+// Her biri runtime cagrisiydi: `t[i]` bir, `ord` ikinci, `==` ucuncu; harf
+// basina 5-30 ns (C'de < 1). Burada hepsi satir ici ve anlam AYNI:
+//
+//  * Karakterler ObjString'in icinde ve HER ZAMAN `chars[length] == 0`
+//    (runtime zaten strcmp ile karsilastiriyor). Sinir disi okuma bu yuzden
+//    dalsiz: `chars[umin(i, length)]` sinir disinda 0 verir.
+//  * Karsilastirma kurali runtime'daki strcmp'in aynisi: "" ile icinde 0 bayti
+//    olan tek harflik dizgi ESIT sayilir, siralama isaretsiz bayt sirasidir.
+//  * Deger olarak gereken harf ayrilmaz: runtime'in sabit tablosu
+//    `aot_tek_harf` (24 baytlik 257 kayit; 256. kayit "").
+//  * Hedef calisma zamaninda dizgi degilse (`str t = null`) ya da indeks int
+//    degilse ESKI cagri yolu kosar (ayni hata, ayni deger).
+//
+// `TULPAR_NO_METIN_GEZ=1` hepsini kapatir (olcum + tests/metin_gezme.sh);
+// `TULPAR_METIN_GEZ_SINAMA=sinir|isaret` BILEREK bozar (testin pozitif kontrolu).
+// ---------------------------------------------------------------------------
+static bool metin_gez_acik() {
+  static const bool kapali = getenv("TULPAR_NO_METIN_GEZ") != nullptr;
+  return !kapali;
+}
+static bool metin_gez_sabotaj(const char *ad) {
+  static const char *s = getenv("TULPAR_METIN_GEZ_SINAMA");
+  return s && strcmp(s, ad) == 0;
+}
+static const int kObjString = 0;     // vm.hpp OBJ_STRING
+static const int kUzunlukOfs = TULPAR_OBJ_HEADER_SIZE;  // offsetof(ObjString, length)
+static const int kTekHarfBoy = 24;   // runtime_bindings.cpp TekHarf (static_assert)
+static const int kTekHarfBos = 256;  // tablonun "" kaydi
+
+// Bildirimi `str` olan ad mi (yerel, parametre, global, yakalanan)? Yalniz ipucu:
+// uretilen kod degerin gercekten dizgi oldugunu yine sinar.
+static bool str_adi(LLVMBackend *backend, const char *name) {
+  if (!name) return false;
+  LocalVar *v = get_local_var(backend, name);
+  if (v && (v->struct_type_name || v->struct_array_elem || v->native_value)) return false;
+  if (!v) {  // siradan global kapsam tablosunda durmaz; yuvasi kutulu olmali
+    LLVMValueRef g = get_local(backend, name);
+    if (!g || !LLVMIsAGlobalVariable(g) || LLVMGlobalGetValueType(g) != backend->vm_value_type)
+      return false;
+  }
+  if (forin_metin_adlari().count(name)) return true;
+  return (v && v->decl_type_p1 ? (DataType)(v->decl_type_p1 - 1)
+                               : NumCodegenEnv(backend).declared(name)) == TYPE_STRING;
+}
+
+// `t[E]`, t bildirimi `str` olan ad: `t`nin adi. Hicbir kod uretmez.
+static const char *harf_erisimi(LLVMBackend *backend, ASTNode_C *n) {
+  if (!metin_gez_acik() || !n || n->type != AST_ARRAY_ACCESS || !n->index ||
+      n->index->type == AST_STRING_LITERAL || dilim_dugumleri().uses.count(n))
+    return nullptr;
+  if (!n->name && (!n->left || n->left->type != AST_IDENTIFIER)) return nullptr;
+  if (tmpkey_index_eligible(backend, n->index)) return nullptr;
+  const char *ad = n->name ? n->name : n->left->name;
+  return str_adi(backend, ad) ? ad : nullptr;
+}
+
+// Kutulu degerin ObjString'i mi? Uc blok: cagiran `hayir`i doldurur, imlec
+// `evet`te kalir. Donen: ObjString isaretcisi.
+static LLVMValueRef emit_dizgi_mi(LLVMBackend *backend, LLVMValueRef v, LLVMValueRef ek_kosul,
+                                  LLVMBasicBlockRef hayir) {
+  LLVMBuilderRef b = backend->builder;
+  LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(b));
+  LLVMBasicBlockRef bb_obj = append_bb(backend, fn, "mg.obj");
+  LLVMBasicBlockRef bb_str = append_bb(backend, fn, "mg.str");
+  LLVMValueRef ok = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildExtractValue(b, v, 0, "mg.tag"),
+                                  LLVMConstInt(backend->int32_type, 4 /* VM_VAL_OBJ */, 0),
+                                  "mg.isobj");
+  if (ek_kosul) ok = LLVMBuildAnd(b, ok, ek_kosul, "mg.ok");
+  set_branch_weights(backend, LLVMBuildCondBr(b, ok, bb_obj, hayir), 2000, 1);
+  LLVMPositionBuilderAtEnd(b, bb_obj);
+  LLVMValueRef o = llvm_extract_vm_val_ptr(backend, v);
+  LLVMValueRef ty = llvm_load_obj_type(backend, o, "mg.type");
+  llvm_tbaa_tag(backend, ty, 0);
+  set_branch_weights(backend,
+                     LLVMBuildCondBr(b,
+                                     LLVMBuildICmp(b, LLVMIntEQ, ty,
+                                                   llvm_obj_type_const(backend, kObjString),
+                                                   "mg.isstr"),
+                                     bb_str, hayir),
+                     2000, 1);
+  LLVMPositionBuilderAtEnd(b, bb_str);
+  return o;
+}
+
+static LLVMValueRef emit_dizgi_uzunluk(LLVMBackend *backend, LLVMValueRef o) {
+  LLVMBuilderRef b = backend->builder;
+  LLVMValueRef off = LLVMConstInt(backend->int_type, kUzunlukOfs, 0);
+  LLVMValueRef n = LLVMBuildLoad2(
+      b, backend->int32_type,
+      LLVMBuildInBoundsGEP2(b, LLVMInt8TypeInContext(backend->context), o, &off, 1, "mg.lp"),
+      "mg.len32");
+  llvm_tbaa_tag(backend, n, 0);
+  return LLVMBuildZExt(b, n, backend->int_type, "mg.len");
+}
+
+// chars[i] isaretsiz bayt, i64. `i` 0..length araliginda olmali.
+static LLVMValueRef emit_dizgi_bayt(LLVMBackend *backend, LLVMValueRef o, LLVMValueRef i) {
+  LLVMBuilderRef b = backend->builder;
+  LLVMTypeRef i8 = LLVMInt8TypeInContext(backend->context);
+  LLVMValueRef off = LLVMBuildNUWAdd(
+      b, i, LLVMConstInt(backend->int_type, TULPAR_OBJSTRING_CHARS_OFFSET, 0), "mg.off");
+  LLVMValueRef c = LLVMBuildLoad2(b, i8, LLVMBuildInBoundsGEP2(b, i8, o, &off, 1, "mg.cp"), "mg.c");
+  // Satir ici hicbir saklama karakterlere yazmiyor (yalniz runtime cagrilari).
+  llvm_tbaa_tag(backend, c, 0);
+  return metin_gez_sabotaj("isaret") ? LLVMBuildSExt(b, c, backend->int_type, "mg.b")
+                                     : LLVMBuildZExt(b, c, backend->int_type, "mg.b");
+}
+
+// 0 <= i < len (isaretsiz: negatif indeks de disarida).
+static LLVMValueRef emit_harf_sinir(LLVMBackend *backend, LLVMValueRef i, LLVMValueRef len) {
+  return LLVMBuildICmp(backend->builder, metin_gez_sabotaj("sinir") ? LLVMIntULE : LLVMIntULT, i,
+                       len, "mg.in");
+}
+
+// Bayt kodu (0-255; 256 = "") -> paylasilan tek harflik dizgi.
+static LLVMValueRef emit_tek_harf(LLVMBackend *backend, LLVMValueRef kod) {
+  LLVMBuilderRef b = backend->builder;
+  LLVMTypeRef i8 = LLVMInt8TypeInContext(backend->context);
+  LLVMValueRef g = LLVMGetNamedGlobal(backend->module, "aot_tek_harf");
+  if (!g)
+    g = LLVMAddGlobal(backend->module, LLVMArrayType(i8, kTekHarfBoy * (kTekHarfBos + 1)),
+                      "aot_tek_harf");
+  LLVMValueRef off = LLVMBuildNUWMul(
+      b, kod, LLVMConstInt(backend->int_type, kTekHarfBoy, 0), "mg.th.off");
+  return llvm_build_vm_val_obj(backend, LLVMBuildInBoundsGEP2(b, i8, g, &off, 1, "mg.th"));
+}
+
+struct HarfOku {
+  LLVMValueRef icerde;  // i1: 0 <= i < length
+  LLVMValueRef bayt;    // i64: sinir disinda 0
+  LLVMBasicBlockRef yavas;
+  LLVMValueRef hedef, dizin;  // kutulu; yavas yol icin
+};
+
+// `t[E]`yi oku. Imlec hizli blokta kalir; `yavas` bloguna harf_yavas dolar.
+static HarfOku emit_harf(LLVMBackend *backend, ASTNode_C *n, const char *ad) {
+  LLVMBuilderRef b = backend->builder;
+  HarfOku h;
+  LocalVar *v = get_local_var(backend, ad);
+  if (v && v->is_captured == 1) {
+    h.hedef = emit_captured_read(backend, v);
+  } else {
+    // Bos: baska govdenin main yereli (hatasi get_local'de bildirildi).
+    LLVMValueRef yuva = get_local(backend, ad);
+    h.hedef = yuva ? LLVMBuildLoad2(b, backend->vm_value_type, yuva, ad)
+                   : llvm_vm_val_int(backend, 0);
+    if (yuva) llvm_tbaa_tag(backend, h.hedef, 0);
+  }
+  TypedValue ix = codegen_typed_expr(backend, n->index);
+  h.dizin = box_typed_value(backend, ix);
+  if (!h.dizin) h.dizin = llvm_vm_val_int(backend, 0);
+  LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(b));
+  h.yavas = append_bb(backend, fn, "mg.yavas");
+  LLVMValueRef int_mi = nullptr, i;
+  if (ix.type == INFERRED_INT && ix.value && !ix.boxed) {
+    i = ix.value;
+  } else {
+    int_mi = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildExtractValue(b, h.dizin, 0, "mg.itag"),
+                           LLVMConstInt(backend->int32_type, 0 /* VM_VAL_INT */, 0), "mg.isint");
+    i = llvm_extract_vm_val_int(backend, h.dizin);
+  }
+  LLVMValueRef o = emit_dizgi_mi(backend, h.hedef, int_mi, h.yavas);
+  LLVMValueRef len = emit_dizgi_uzunluk(backend, o);
+  h.icerde = emit_harf_sinir(backend, i, len);
+  h.bayt = emit_dizgi_bayt(backend, o, LLVMBuildSelect(b, h.icerde, i, len, "mg.ci"));
+  return h;
+}
+
+// Yavas blokta: eski `t[E]` cagrisi.
+static LLVMValueRef harf_yavas(LLVMBackend *backend, ASTNode_C *n, const HarfOku &h) {
+  HataYeriKapsam yer_kapsami(n);
+  LLVMValueRef t = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "mg.t");
+  LLVMBuildStore(backend->builder, h.hedef, t);
+  LLVMValueRef i = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "mg.i");
+  LLVMBuildStore(backend->builder, h.dizin, i);
+  LLVMValueRef a[] = {t, i};
+  return llvm_call_vmvalue_func(backend, backend->func_vm_get_element, a, 2, "mg.el");
+}
+
+struct Birlestir {  // hizli/yavas sonuclari tek degere
+  LLVMBackend *backend;
+  LLVMBasicBlockRef son;
+  std::vector<LLVMValueRef> v;
+  std::vector<LLVMBasicBlockRef> bb;
+  explicit Birlestir(LLVMBackend *be) : backend(be) {
+    son = append_bb(be, LLVMGetBasicBlockParent(LLVMGetInsertBlock(be->builder)), "mg.son");
+  }
+  void ekle(LLVMValueRef x) {
+    v.push_back(x);
+    bb.push_back(LLVMGetInsertBlock(backend->builder));
+    LLVMBuildBr(backend->builder, son);
+  }
+  LLVMValueRef bitir() {
+    LLVMPositionBuilderAtEnd(backend->builder, son);
+    LLVMValueRef phi = LLVMBuildPhi(backend->builder, LLVMTypeOf(v[0]), "mg.res");
+    LLVMAddIncoming(phi, v.data(), bb.data(), (unsigned)v.size());
+    return phi;
+  }
+};
+
+// `t[E]` deger olarak (kutulu). Uygun degilse nullptr, kod uretilmez.
+static LLVMValueRef emit_harf_degeri(LLVMBackend *backend, ASTNode_C *n) {
+  const char *ad = harf_erisimi(backend, n);
+  if (!ad) return nullptr;
+  HarfOku h = emit_harf(backend, n, ad);
+  Birlestir s(backend);
+  s.ekle(emit_tek_harf(backend,
+                       LLVMBuildSelect(backend->builder, h.icerde, h.bayt,
+                                       LLVMConstInt(backend->int_type, kTekHarfBos, 0), "mg.k")));
+  LLVMPositionBuilderAtEnd(backend->builder, h.yavas);
+  s.ekle(harf_yavas(backend, n, h));
+  return s.bitir();
+}
+
+// `ord(...)`, `chr(int)`, `len/length(str)`. false: kod uretilmedi.
+static bool emit_metin_yerlesigi(LLVMBackend *backend, ASTNode_C *n, TypedValue *out) {
+  if (!metin_gez_acik() || !n->name || n->receiver || n->callee || n->argument_count < 1)
+    return false;
+  const bool ord = strcmp(n->name, "ord") == 0, chr = strcmp(n->name, "chr") == 0;
+  const bool len = strcmp(n->name, "len") == 0 || strcmp(n->name, "length") == 0;
+  if ((!ord && !chr && !len) || num_is_user_fn(backend, n->name) ||
+      get_local_var(backend, n->name) || dilim_dugumleri().uses.count(n))
+    return false;
+  LLVMBuilderRef b = backend->builder;
+  LLVMTypeRef i64 = backend->int_type;
+  LLVMValueRef eksi1 = LLVMConstInt(i64, (unsigned long long)-1, 1);
+  ASTNode_C *a = n->arguments[0];
+  if (chr) {
+    // int degilse ya da 0-255 disindaysa "" (aot_chr ile ayni).
+    TypedValue at = codegen_typed_expr(backend, a);
+    LLVMValueRef bos = LLVMConstInt(i64, kTekHarfBos, 0), c, int_mi = nullptr;
+    if (at.type == INFERRED_INT && at.value && !at.boxed) {
+      c = at.value;
+    } else {
+      LLVMValueRef bx = box_typed_value(backend, at);
+      if (!bx) bx = llvm_vm_val_int(backend, 0);
+      int_mi = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildExtractValue(b, bx, 0, "mg.itag"),
+                             LLVMConstInt(backend->int32_type, 0, 0), "mg.isint");
+      c = llvm_extract_vm_val_int(backend, bx);
+    }
+    LLVMValueRef in = LLVMBuildICmp(b, LLVMIntULT, c, bos, "mg.chr.in");
+    if (int_mi) in = LLVMBuildAnd(b, in, int_mi, "mg.chr.ok");
+    LLVMValueRef k = LLVMBuildSelect(b, in, c, bos, "mg.chr.k");
+    out->boxed = emit_tek_harf(backend, k);
+    out->value = out->boxed;
+    out->type = INFERRED_UNKNOWN;
+    return true;
+  }
+  if (len) {
+    if (a->type != AST_IDENTIFIER || !str_adi(backend, a->name)) return false;
+    LLVMValueRef v = codegen_expression(backend, a);
+    LLVMBasicBlockRef yavas =
+        append_bb(backend, LLVMGetBasicBlockParent(LLVMGetInsertBlock(b)), "mg.yavas");
+    LLVMValueRef o = emit_dizgi_mi(backend, v, nullptr, yavas);
+    Birlestir s(backend);
+    s.ekle(emit_dizgi_uzunluk(backend, o));
+    LLVMPositionBuilderAtEnd(b, yavas);
+    LLVMValueRef p = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "len_arg");
+    LLVMBuildStore(b, v, p);
+    s.ekle(LLVMBuildCall2(b, LLVMGlobalGetValueType(backend->func_aot_len),
+                          backend->func_aot_len, &p, 1, "len_result"));
+    *out = {s.bitir(), INFERRED_INT, nullptr};
+    return true;
+  }
+  // ord("a")
+  if (n->argument_count == 1 && a->type == AST_STRING_LITERAL && a->value.string_value) {
+    const unsigned char c = (unsigned char)a->value.string_value[0];
+    *out = {c ? LLVMConstInt(i64, c, 0) : eksi1, INFERRED_INT, nullptr};
+    return true;
+  }
+  if (n->argument_count == 1) {
+    if (const char *ad = harf_erisimi(backend, a)) {  // ord(t[E])
+      HarfOku h = emit_harf(backend, a, ad);
+      Birlestir s(backend);
+      s.ekle(LLVMBuildSelect(b, h.icerde, h.bayt, eksi1, "mg.ord"));
+      LLVMPositionBuilderAtEnd(b, h.yavas);
+      LLVMValueRef e = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "ord_s_ptr");
+      LLVMBuildStore(b, harf_yavas(backend, a, h), e);
+      LLVMValueRef z = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "ord_i_ptr");
+      LLVMBuildStore(b, llvm_vm_val_int(backend, 0), z);
+      LLVMValueRef args[] = {e, z};
+      s.ekle(llvm_extract_vm_val_int(
+          backend, llvm_call_vmvalue_func(backend, backend->func_aot_ord, args, 2, "ord_res")));
+      *out = {s.bitir(), INFERRED_INT, nullptr};
+      return true;
+    }
+  }
+  // ord(s), ord(s, i): dizgi ya da int degilse -1 (aot_ord ile ayni) — cagrisiz.
+  LLVMValueRef sv = codegen_expression(backend, a);
+  if (!sv) sv = llvm_vm_val_int(backend, 0);
+  LLVMValueRef i = LLVMConstInt(i64, 0, 0), int_mi = nullptr;
+  if (n->argument_count >= 2) {
+    TypedValue ix = codegen_typed_expr(backend, n->arguments[1]);
+    if (ix.type == INFERRED_INT && ix.value && !ix.boxed) {
+      i = ix.value;
+    } else {
+      LLVMValueRef bx = box_typed_value(backend, ix);
+      if (!bx) bx = llvm_vm_val_int(backend, 0);
+      int_mi = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildExtractValue(b, bx, 0, "mg.itag"),
+                             LLVMConstInt(backend->int32_type, 0, 0), "mg.isint");
+      i = llvm_extract_vm_val_int(backend, bx);
+    }
+  }
+  LLVMBasicBlockRef degil =
+      append_bb(backend, LLVMGetBasicBlockParent(LLVMGetInsertBlock(b)), "mg.degil");
+  LLVMValueRef o = emit_dizgi_mi(backend, sv, int_mi, degil);
+  LLVMValueRef n64 = emit_dizgi_uzunluk(backend, o);
+  LLVMValueRef in = emit_harf_sinir(backend, i, n64);
+  LLVMValueRef c = emit_dizgi_bayt(backend, o, LLVMBuildSelect(b, in, i, n64, "mg.ci"));
+  Birlestir s(backend);
+  s.ekle(LLVMBuildSelect(b, in, c, eksi1, "mg.ord"));
+  LLVMPositionBuilderAtEnd(b, degil);
+  s.ekle(eksi1);
+  *out = {s.bitir(), INFERRED_INT, nullptr};
+  return true;
+}
+
+// `X op "sabit"` / `"sabit" op X`, op bir karsilastirma. Donen: i64 0/1 ya da
+// nullptr (uygun degil, kod uretilmedi).
+static LLVMValueRef emit_metin_kiyas(LLVMBackend *backend, ASTNode_C *n) {
+  if (!metin_gez_acik() || !n->left || !n->right) return nullptr;
+  LLVMIntPredicate p;
+  switch (n->op) {
+  case TOKEN_EQUAL: p = LLVMIntEQ; break;
+  case TOKEN_NOT_EQUAL: p = LLVMIntNE; break;
+  case TOKEN_LESS: p = LLVMIntSLT; break;
+  case TOKEN_GREATER: p = LLVMIntSGT; break;
+  case TOKEN_LESS_EQUAL: p = LLVMIntSLE; break;
+  case TOKEN_GREATER_EQUAL: p = LLVMIntSGE; break;
+  default: return nullptr;
+  }
+  const bool ters = n->left->type == AST_STRING_LITERAL;
+  ASTNode_C *lit = ters ? n->left : n->right, *x = ters ? n->right : n->left;
+  if (lit->type != AST_STRING_LITERAL || !lit->value.string_value ||
+      x->type == AST_STRING_LITERAL)
+    return nullptr;
+  const bool esitlik = p == LLVMIntEQ || p == LLVMIntNE;
+  LLVMBuilderRef b = backend->builder;
+  LLVMTypeRef i64 = backend->int_type;
+  const char *ls = lit->value.string_value;
+  const size_t ln = strlen(ls);
+  const unsigned l0 = (unsigned char)ls[0];
+  auto k = [&](unsigned long long v) { return LLVMConstInt(i64, v, 1); };
+  auto kiyas = [&](LLVMValueRef sol, LLVMValueRef sag) {  // sol: X tarafi
+    return LLVMBuildZExt(b, ters ? LLVMBuildICmp(b, p, sag, sol, "mg.cmp")
+                                 : LLVMBuildICmp(b, p, sol, sag, "mg.cmp"),
+                         i64, "mg.cmpz");
+  };
+  // Dizgi olmayan X: siralamada hata, esitlikte false — karar runtime'da.
+  auto genel = [&](LLVMValueRef xv) {
+    LLVMValueRef lv = codegen_expression(backend, lit);
+    LLVMValueRef xp = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "mg.x");
+    LLVMBuildStore(b, xv, xp);
+    LLVMValueRef lp = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "mg.l");
+    LLVMBuildStore(b, lv, lp);
+    LLVMValueRef rp = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "mg.r");
+    LLVMValueRef args[] = {LLVMConstPointerNull(backend->ptr_type), ters ? lp : xp,
+                           ters ? xp : lp, LLVMConstInt(backend->int32_type, n->op, 0), rp};
+    LLVMBuildCall2(b, backend->vm_binary_op_type, backend->func_vm_binary_op, args, 5, "");
+    LLVMValueRef r = LLVMBuildLoad2(b, backend->vm_value_type, rp, "mg.gen");
+    return LLVMBuildZExt(b, LLVMBuildICmp(b, LLVMIntNE, llvm_extract_vm_val_int(backend, r),
+                                          k(0), "mg.genb"),
+                         i64, "mg.genz");
+  };
+
+  if (const char *ad = harf_erisimi(backend, x)) {
+    // En cok bir harf ile sabit: (bayt, uzun mu) ciftinin sirasi strcmp'tir —
+    // ilk harf esitse uzun olan buyuk; X hicbir zaman bir harften uzun degil.
+    HarfOku h = emit_harf(backend, x, ad);
+    Birlestir s(backend);
+    s.ekle(kiyas(LLVMBuildShl(b, h.bayt, k(1), "mg.b2"), k(l0 * 2 + (ln > 1 ? 1 : 0))));
+    LLVMPositionBuilderAtEnd(b, h.yavas);
+    s.ekle(genel(harf_yavas(backend, x, h)));
+    return s.bitir();
+  }
+
+  const NumType nt = num_static_type(backend, x);
+  if (nt == NUM_INT || nt == NUM_FLOAT || nt == NUM_BOOL || nt == NUM_DYN) return nullptr;
+  TypedValue xt = codegen_typed_expr(backend, x);
+  LLVMValueRef xv = box_typed_value(backend, xt);
+  if (!xv) xv = llvm_vm_val_int(backend, 0);
+  LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(b));
+  LLVMBasicBlockRef degil = append_bb(backend, fn, "mg.degil");
+  LLVMValueRef o = emit_dizgi_mi(backend, xv, nullptr, degil);
+  Birlestir s(backend);
+  // Ilk harf farkliysa karar verildi; ayniysa ikinciye / strcmp'e bak.
+  LLVMValueRef c0 = emit_dizgi_bayt(backend, o, k(0));
+  if (l0 == 0) {
+    s.ekle(kiyas(c0, k(0)));
+  } else {
+    LLVMBasicBlockRef ayni = append_bb(backend, fn, "mg.ayni");
+    LLVMBasicBlockRef farkli = append_bb(backend, fn, "mg.farkli");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, c0, k(l0), "mg.c0eq"), ayni, farkli);
+    LLVMPositionBuilderAtEnd(b, farkli);
+    s.ekle(kiyas(c0, k(l0)));
+    LLVMPositionBuilderAtEnd(b, ayni);
+    if (ln == 1) {
+      s.ekle(kiyas(emit_dizgi_bayt(backend, o, k(1)), k(0)));
+    } else {
+      LLVMTypeRef pt[] = {backend->ptr_type, backend->ptr_type};
+      LLVMTypeRef ft = LLVMFunctionType(backend->int32_type, pt, 2, 0);
+      LLVMValueRef f = LLVMGetNamedFunction(backend->module, "strcmp");
+      if (!f) f = LLVMAddFunction(backend->module, "strcmp", ft);
+      // Kullanicinin `func strcmp(int, int): int`i ayni adi tasir: onu cagirma.
+      if (LLVMGlobalGetValueType(f) != ft) {
+        s.ekle(genel(xv));
+        LLVMPositionBuilderAtEnd(b, degil);
+        s.ekle(esitlik ? k(p == LLVMIntNE) : genel(xv));
+        return s.bitir();
+      }
+      LLVMValueRef off = k(TULPAR_OBJSTRING_CHARS_OFFSET);
+      LLVMValueRef args[] = {
+          LLVMBuildInBoundsGEP2(b, LLVMInt8TypeInContext(backend->context), o, &off, 1, "mg.xs"),
+          LLVMBuildGlobalStringPtr(b, ls, "mg.lit")};
+      s.ekle(kiyas(LLVMBuildSExt(b, LLVMBuildCall2(b, ft, f, args, 2, "mg.sc"), i64, "mg.scx"),
+                   k(0)));
+    }
+  }
+  LLVMPositionBuilderAtEnd(b, degil);
+  s.ekle(esitlik ? k(p == LLVMIntNE) : genel(xv));
+  return s.bitir();
+}
+
 // Typed expression codegen - returns native values when possible
 // `p.x` / `d[i].x`in ham degeri (codegen_expression'daki iki dalin tipli
 // ikizi). Struct kutusuz degilse ya da alan yoksa nullptr — IR uretilmemistir.
@@ -9892,6 +10326,7 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
       }
     }
 
+    if (emit_metin_yerlesigi(backend, node, &result)) return result;
     if (codegen_typed_math(backend, node, &result)) return result;
 
     // Fall back to boxed codegen
@@ -9953,6 +10388,11 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
         result.type = INFERRED_BOOL;
         return result;
       }
+    }
+    if (LLVMValueRef mk = emit_metin_kiyas(backend, node)) {
+      result.value = mk;
+      result.type = INFERRED_BOOL;
+      return result;
     }
     // `"..." + p` / `s + p` / t"{p}" / `p + p` (kutusuz struct operandli
     // `+`): struct tarafi toString(p) metnine cevrilir, sonra birlestirilir —
@@ -13293,6 +13733,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
   }
 
   case AST_ARRAY_ACCESS: {
+    if (LLVMValueRef mg = emit_harf_degeri(backend, node)) return mg;
     // Float dongu surumunun hizli govdesi: plandaki erisim tek GEP + double
     // load, sabit FLOAT etiketli. Indeks ifadesi URETILMIYOR — afin ve saf
     // (plan: yalniz ad/sabit/+ - *), degeri B + j olarak elde.
@@ -14719,6 +15160,9 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
         node->argument_count >= 1) {
       if (LLVMValueRef v = emit_dilim_use(backend, node))
         return llvm_vm_val_int_val(backend, v);
+      if (TypedValue mg = {nullptr, INFERRED_UNKNOWN, nullptr};
+          emit_metin_yerlesigi(backend, node, &mg))
+        return box_typed_value(backend, mg);
       // Dongu-degismezi sekil onbellegi `len` icin de gecerli: dongu boyunca
       // sekli degistiren bir sey olmadigi KANITLANDIGI icin uzunluk sabit.
       // `for (int i = 0; i < len(a); ...)` Tulpar'in en yaygin dongu kalibi
@@ -14804,6 +15248,9 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
         node->argument_count >= 1) {
       if (LLVMValueRef v = emit_dilim_use(backend, node))
         return llvm_vm_val_int_val(backend, v);
+      if (TypedValue mg = {nullptr, INFERRED_UNKNOWN, nullptr};
+          emit_metin_yerlesigi(backend, node, &mg))
+        return box_typed_value(backend, mg);
       LLVMValueRef arg = codegen_expression(backend, node->arguments[0]);
       if (!arg) return llvm_vm_val_int(backend, 0);
       LLVMValueRef arg_ptr =
@@ -15246,6 +15693,9 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     }
     if (node->name && strcmp(bi_name, "ord") == 0 &&
         node->argument_count >= 1) {
+      if (TypedValue mg = {nullptr, INFERRED_UNKNOWN, nullptr};
+          emit_metin_yerlesigi(backend, node, &mg))
+        return box_typed_value(backend, mg);
       LLVMValueRef sv = codegen_expression(backend, node->arguments[0]);
       LLVMValueRef iv = node->argument_count >= 2
                             ? codegen_expression(backend, node->arguments[1])
@@ -15266,6 +15716,9 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     }
     if (node->name && strcmp(bi_name, "chr") == 0 &&
         node->argument_count >= 1) {
+      if (TypedValue mg = {nullptr, INFERRED_UNKNOWN, nullptr};
+          emit_metin_yerlesigi(backend, node, &mg))
+        return box_typed_value(backend, mg);
       LLVMValueRef cv = codegen_expression(backend, node->arguments[0]);
       // Entry-block slot: a raw alloca here grew the stack on every call in
       // a loop (`chr()` 2 000 000 times -> SIGSEGV, measured 2026-09-27;
