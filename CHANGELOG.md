@@ -28,6 +28,7 @@ tag still works;
 
 - 1 milyon `int`, `(a, b) => a - b`: 243 → 74 ms (C `qsort` 101 ms); adlı tipli işlevle 267 → 66 ms.
 - 1 milyon struct, `P[]` üzerinde `(a, b) => a.x - b.x`: 3000 → 96 ms (C 161 ms).
+- Aynı yol adlı karşılaştırıcıda da: `sort(ps, yasa_gore)`.
 
 ### Eklendi — döngüde kendiliğinden bellek geri alma
 

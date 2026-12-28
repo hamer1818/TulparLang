@@ -14219,14 +14219,14 @@ static void seq_blok_sirala(void *k, size_t n, void *ham, void *env) {
 VMValue aot_sort_struct_ptr(VMValue *dizi, VMValue *fnp, void *ham, const char *tur) {
   const VMValue d = *dizi;
   ObjStructArray *sa = IS_STRUCT_ARRAY(d) ? AS_STRUCT_ARRAY(d) : nullptr;
-  if (!sa || !sa->type_name || strcmp(sa->type_name, tur) != 0 || !IS_OBJ(*fnp) ||
-      AS_OBJ(*fnp)->type != OBJ_CLOSURE)
+  if (!sa || !sa->type_name || strcmp(sa->type_name, tur) != 0 || !seq_fn_mi(*fnp))
     return aot_sort_ptr(dizi, fnp);
   const char *yer = aot_hata_yeri;
   aot_hata_yeri = nullptr;
   const long long n = sa->count;
   if (n < 2) return d;
-  void *env = AS_CLOSURE(*fnp)->env;
+  // Adli islev: ortam yok.
+  void *env = AS_OBJ(*fnp)->type == OBJ_CLOSURE ? AS_CLOSURE(*fnp)->env : nullptr;
   const size_t esz = sarr_esz(sa), bayt = esz * (size_t)n;
   // Kucuk eleman dogrudan tasinir; buyukte adresler siralanir.
   const bool blok = esz == 8 || esz == 16 || esz == 24 || esz == 32;
