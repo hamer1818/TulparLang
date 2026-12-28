@@ -263,6 +263,15 @@ static inline void tulpar_socket_defer_accept(socket_t fd, int seconds) {
 #endif
 }
 
+// Iki yonu de kapatir, fd'yi birakmaz: poll o fd'yi HUP ile bildirir.
+static inline void tulpar_socket_shutdown_both(socket_t fd) {
+#if PLATFORM_WINDOWS
+    shutdown(fd, SD_BOTH);
+#else
+    shutdown(fd, SHUT_RDWR);
+#endif
+}
+
 // Read what is already there without blocking. Returns n > 0 bytes, 0 = nothing
 // waiting, -1 = peer closed / error. POSIX needs one syscall (MSG_DONTWAIT);
 // asking poll() first made it two per request on the event loop.
