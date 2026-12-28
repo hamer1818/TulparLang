@@ -13,6 +13,13 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — dizi ve `json` nesnesinde `==`
+
+- **Davranış değişikliği:** `==` / `!=` artık iki diziyi ve iki `json` nesnesini içerikleriyle karşılaştırıyor. Eskiden
+  `a == a` bile uyarısız `false`, `a != a` `true` idi. Kural struct'ınkiyle aynı ve özyinelemeli; `contains` ve `indexOf`
+  da iç içe dizi/nesneyi buluyor. 5 milyonluk iki `int[]` ~2 ms'de karşılaştırılıyor.
+- Kapı: `tests/dizi_esitlik.test.tpr`; SPEC 8.1'de tanımlandı.
+
 ### Hızlandı — küçük `json` nesneleri
 
 - `{"x": i, "y": j}` gibi sabit anahtarlı literaller artık tek bellek ayırmasıyla kuruluyor, `p["x"]` arama yapmadan

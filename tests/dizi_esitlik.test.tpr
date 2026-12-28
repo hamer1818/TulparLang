@@ -1,0 +1,71 @@
+// Dizi ve json `==` / `!=` icerikle (2026-12-28). O gune kadar en az bir taraf
+// struct degilse cevap hep false'tu: `a == a` bile, uyarisiz.
+import "test";
+
+struct U { int a; int b; }
+int[] ga = [1, 2, 3];
+json go = {"k": [1, {"z": null}]};
+
+func esit(a, b): bool { return a == b; }
+func farkli(a, b): bool { return a != b; }
+func esit_int(int[] a, int[] b): bool { return a == b; }
+func kur(int n, int son): int[] { int[] d = []; for (int i = 0; i < n; i++) { push(d, i); } d[n - 1] = son; return d; }
+// Iki islec her zaman birbirinin tersi ve bakisimli olmali.
+func bak(a, b, bool beklenen, str ad) {
+    assert((a == b) == beklenen, ad + " =="); assert((a != b) != beklenen, ad + " !=");
+    assert(esit(b, a) == beklenen, ad + " ters"); assert(farkli(b, a) != beklenen, ad + " ters !=");
+}
+
+test("tipli diziler", () => {
+    int[] a = [1, 2, 3]; int[] b = [1, 2, 3]; int[] c = [1, 2, 4]; int[] k = [1, 2];
+    assert(a == a, "kendisi"); assert(a == b, "ayni icerik"); assert(a != c, "son eleman"); assert(a != k, "kisa");
+    assert(!(a != b) && !(a == c), "tersi"); assert(esit_int(a, b) && !esit_int(a, c), "parametre");
+    assert(ga == a && a == ga, "global"); assert([1, 2, 3] == a, "literal");
+    if (a == b) { a[0] = 9; } assert(a != b, "yazmadan sonra");
+    str[] s = ["a", "b" + toString(1)]; str[] t = ["a", "b1"]; bak(s, t, true, "str"); t[1] = "b2"; bak(s, t, false, "str");
+    bool[] m = [true, false]; bool[] n = [true, false]; bak(m, n, true, "bool"); n[1] = true; bak(m, n, false, "bool");
+    float[] f = [1.5, -0.0]; float[] g = [1.5, 0.0]; bak(f, g, true, "float -0.0");
+    float[] nan = [sqrt(-1.0)]; assert(!(nan == nan) && nan != nan, "NaN hicbir seye esit degil");
+    int[] e1 = []; str[] e2 = []; bak(e1, e2, true, "bos"); bak(e1, a, false, "bos ve dolu");
+});
+
+test("depo turu cevabi degistirmez", () => {
+    int[] dar = kur(100, 7); int[] genis = kur(100, 7);
+    genis[0] = 5000000000; assert(dar != genis, "genis farkli"); genis[0] = 0;
+    bak(dar, genis, true, "32 ve 64 bit"); assert(genis == genis, "64 bit");
+    json kutulu = kur(100, 7); kutulu[3] = "x"; bak(dar, kutulu, false, "kutulu farkli"); kutulu[3] = 3;
+    bak(dar, kutulu, true, "kutulu"); dar[99] = 8; bak(dar, kutulu, false, "son eleman");
+    bak(array_fill(50, 2), array_fill(50, 2.0), true, "int ve float dildeki == gibi");
+    var bd = [true, false]; bak(bd, [1, 0], false, "bool int degil");
+    bak(["1"], [1], false, "dizgi sayi degil"); bak([null], [0], false, "null 0 degil"); bak([null], [null], true, "null");
+    U[] us = [{ a: 1, b: 2 }]; U[] ut = [{ a: 1, b: 2 }]; bak(us, ut, true, "struct dizisi"); ut[0].b = 3; bak(us, ut, false, "struct dizisi");
+    U u = { a: 1, b: 2 }; bak(us, [u], true, "struct dizisi ve json dizisi");
+    bak(split("a,b,c", ","), ["a", "b", "c"], true, "split");
+});
+
+test("json: ic ice dizi ve nesne", () => {
+    json a = [1, "a", [2, [3]], {"x": 1}]; json b = [1, "a", [2, [3]], {"x": 1}];
+    bak(a, b, true, "ic ice"); b[2][1][0] = 4; bak(a, b, false, "ic ice fark"); b[2][1][0] = 3; b[3]["x"] = 2; bak(a, b, false, "nesne farki");
+    json o = {"x": 1, "y": "s"}; json p = {"y": "s", "x": 1}; bak(o, p, true, "anahtar sirasi onemsiz");
+    p["z"] = 0; bak(o, p, false, "fazla anahtar 0 olsa da farkli"); json bos = {}; bak(bos, {}, true, "bos nesne"); bak(bos, [], false, "nesne dizi degil");
+    bak(go, {"k": [1, {"z": null}]}, true, "global"); bak(fromJson(toJson(go)), go, true, "fromJson");
+    bak(o["yok"], null, false, "olmayan alan 0 okunur"); assert({"l": [1, 2]}["l"] == [1, 2], "alan");
+    json cok = {}; json cok2 = {};
+    for (int i = 0; i < 40; i++) { cok["k" + toString(i)] = i; cok2["k" + toString(39 - i)] = 39 - i; }
+    bak(cok, cok2, true, "40 anahtar"); cok2["k7"] = 8; bak(cok, cok2, false, "40 anahtar farkli");
+    json dongu = [1]; push(dongu, dongu); assert(dongu == dongu, "kendini iceren");
+});
+
+test("dizi olmayanla ve null ile", () => {
+    json a = [1]; assert(!esit(a, 1) && !esit(a, "1") && !esit(a, null) && !esit(a, true), "skaler");
+    assert(a != null && null != a, "null"); json yok = null; assert(yok == null, "null null");
+    var f = (int x) => x; var g = (int x) => x; assert(f == f && f != g, "fonksiyon kimlikle");
+});
+
+test("contains / indexOf / match ayni kurali kullanir", () => {
+    json d = [[1, 2], {"x": 1}, [3]];
+    assert(contains(d, [1, 2]) && contains(d, {"x": 1}) && !contains(d, [2]), "contains");
+    assert_eq_int(indexOf(d, [3]), 2); assert_eq_int(indexOf(d, [4]), -1);
+});
+
+test_summary();
