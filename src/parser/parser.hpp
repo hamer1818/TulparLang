@@ -7,6 +7,7 @@
 #include <memory>
 #include <stdexcept>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -162,17 +163,49 @@ private:
     // parse_enum_decl'de, kaynak sirasiyla, tr_en mesajiyla yapilir.
     // `decl_token`, ayni adin ikinci bildirimini ("yeniden tanimlandi")
     // on taramanin gordugu ilk bildirimden AYIRT ETMEK icin tutulur.
+    // VERI TASIYAN ENUM (2026-12-28): `enum Sekil { Daire(float r), Nokta }`.
+    // En az bir uyesi yuk tasiyan enum `struct Sekil { <etiket>; <yuvalar> }`
+    // olarak acilir (parse_enum_decl): kurucu `Sekil.Daire(2.0)` sentezlenmis
+    // `Sekil.Daire` fonksiyonu, `match` deseni `Sekil.Daire(r)` etiket kisitli
+    // struct deseni olur. Yuva, alanin tipinin METNI + o tipteki sirasi
+    // (`$float0`): kollar yuvalari paylasir ve ad yalniz sozcuklerden cikar,
+    // yani ice aktaran dosya modulun tiplerini cozmeden ayni yuvayi bulur.
+public:
+    struct EnumPayload {
+        std::string type_text;  // tani icin: `float`, `Dusman[]`
+        std::string name;
+        std::string slot;
+    };
     struct EnumInfo {
         std::vector<std::pair<std::string, long long>> members;
         size_t decl_token = 0;
+        // members ile ayni sirada; `carries` degilse kullanilmaz.
+        std::vector<std::vector<EnumPayload>> payloads;
+        bool carries = false;
     };
+private:
     std::unordered_map<std::string, EnumInfo> enums_;
     void prescan_enums();
     // K028: `import "m"` edilen modullerin (gecisli) enum'larini tabloya
     // ekler; yerel bildirim her zaman kazanir. Bkz. dosya sonundaki
     // TulparImportLoader notu.
     void prescan_imported_enums();
+    // Yalniz TAMSAYI enum'u: veri tasiyan enum bir struct tipidir.
     bool is_enum_name(const std::string& name) const;
+    const EnumInfo* data_enum(const std::string& name) const;
+    // Etiket alaninin adi: `$Sekil;Daire r $float0;Nokta`. Yalniz etiket
+    // degil, runtime'in print/toJson/match icin okudugu betimleme de budur
+    // (runtime_bindings.cpp "VERI TASIYAN ENUM") — ayri kayit tablosu yok.
+    static std::string enum_tag_field(const std::string& name, const EnumInfo& info);
+    std::unique_ptr<ASTNode> parse_data_enum_body(const std::string& name, SourceLocation loc,
+                                                  size_t decl_tok);
+    std::unique_ptr<ASTNode> parse_enum_constructor(const std::string& name, const EnumInfo& info,
+                                                    const Token& member, SourceLocation loc);
+    // Imlec `Sekil . Daire` deseninin basinda mi / onu ayristir.
+    bool enum_pattern_ahead() const;
+    std::unique_ptr<ASTNode> parse_enum_pattern(
+        const std::function<std::unique_ptr<ASTNode>()>& sub_pattern, std::string* enum_name,
+        std::string* member, bool* irrefutable);
     // Uye yoksa nullptr.
     const long long* enum_member_value(const std::string& enum_name,
                                        const std::string& member) const;

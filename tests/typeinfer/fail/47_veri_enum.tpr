@@ -1,0 +1,18 @@
+// Veri tasiyan enum: kurucu argumani, atama, alan okuma ve match oznesi denetlenir.
+// EXPECT: Argument 1 of 'S.D': expected float, got str at line 13
+// EXPECT: Type mismatch in assignment to 's': expected S, got int at line 14
+// EXPECT: 'S' is an enum; field 'r' cannot be read directly, use `match` at line 15
+// EXPECT: match: subject is enum 'S'; patterns must be `S.Member(...)` at line 16
+// EXPECT: match: subject is int but the pattern is of enum 'S' - it can never match at line 17
+// EXPECT: match: subject is Q but the pattern is of enum 'S' - it can never match at line 18
+enum S { D(float r), N }
+enum Q { A(int x), B }
+S s = S.N;
+Q q = Q.B;
+int n = 5;
+s = S.D("x");
+s = 3;
+print(s.r);
+match s { 5 => { print(1); } _ => { print(2); } }
+match n { S.N => { print(1); } _ => { print(2); } }
+match q { S.D(r) => { print(r); } _ => { print(2); } }

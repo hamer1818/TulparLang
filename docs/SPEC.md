@@ -65,7 +65,7 @@ print([1, 2, 3]);
 | `json` | dinamik değer: nesne, dizi ya da skaler |
 | `var` | tip çıkarımı yapılan / dinamik yerel |
 | `struct Ad { ... }` | adlandırılmış kayıt |
-| `enum Ad { ... }` | adlandırılmış **tamsayı** sabitleri |
+| `enum Ad { ... }` | adlandırılmış **tamsayı** sabitleri; üye veri taşıyorsa (`Daire(float r)`) ayrı bir tip (2.2) |
 
 Statik tipler **derleme öncesi denetlenir** (`[typecheck]` uyarısı; `--strict` ile hata).
 Çalışma zamanında her değer bir tip etiketi taşır; tipli yollarda kutusuz koşulur.
@@ -134,6 +134,42 @@ print(r);
 // cikti:
 // 6
 ```
+
+**Veri taşıyan enum.** En az bir üye alan taşıyorsa enum tamsayı değil, kendi başına bir tiptir. Değer
+`Ad.Uye(...)` ile kurulur, içi yalnız `match` ile okunur. `match` **tam** olmalıdır: karşılanmayan üye ve
+`_` yokluğu derleme hatasıdır. Alt desen ad, `_`, sabit ya da iç içe desendir.
+
+```tpr
+enum Sekil { Daire(float r), Dik(float en, float boy), Nokta }
+func alan(Sekil s): float {
+    return match s {
+        Sekil.Daire(r)     => 3.0 * r * r,
+        Sekil.Dik(en, boy) => en * boy,
+        Sekil.Nokta        => 0.0
+    };
+}
+Sekil[] hepsi = [Sekil.Daire(2.0), Sekil.Dik(2.0, 5.0), Sekil.Nokta];
+for (s in hepsi) { print(s, alan(s)); }
+print(toJson(hepsi));
+// cikti:
+// Sekil.Daire(2) 12
+// Sekil.Dik(2, 5) 10
+// Sekil.Nokta 0
+// [{"Daire":{"r":2}},{"Dik":{"en":2,"boy":5}},"Nokta"]
+```
+
+```tpr
+enum Sekil { Daire(float r), Nokta }
+Sekil s = Sekil.Nokta;
+match s { Sekil.Daire(r) => { print(r); } }
+// hata: match is not exhaustive: 'Sekil' members not covered: Nokta
+```
+
+Enum kendini içerebilir (`enum Ifade { Sayi(int v), Topla(Ifade sol, Ifade sag) }`). Bütün alanları
+`int`/`float`/`bool` olan enum kutusuzdur ve `Ad[]` dizisi kurulabilir; ötekiler için `array` kullanılır.
+Değişken başlangıç değeri ister; `struct` alanı olarak verilmezse ilk üye ya da boş değerdir. Statik tipi
+bilinmeyen (`json`) özne enum değeri değilse `_`siz `match` çalışma zamanı hatası fırlatır.
+Yok: jenerik enum, veri taşıyan enum'da `= sayı`, desenler arasında `|`, varsayılan parametre değeri olarak enum.
 
 ### 2.3 Çoklu dönüş
 
@@ -290,7 +326,7 @@ print(e);
 ### 4.3 `match`
 
 Desenler: sabit, `_`, dizi (`[a, b]`, `[ilk, ..kalan]`), nesne (`{x, y}`, `{tamam: true,
-deger}` — sabit alan **kısıt**, ad **bağlama**), enum üyesi.
+deger}` — sabit alan **kısıt**, ad **bağlama**), enum üyesi, veri taşıyan enum üyesi (`Sekil.Daire(r)`, 2.2).
 
 ```tpr
 func tarif(json v): str {
