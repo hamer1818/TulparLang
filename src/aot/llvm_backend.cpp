@@ -23819,8 +23819,15 @@ static void strip_unused_embedded(LLVMBackend *backend) {
   int once = 0;
   for (LLVMValueRef f = LLVMGetFirstFunction(m); f; f = LLVMGetNextFunction(f))
     if (!LLVMIsDeclaration(f)) once++;
+  // Butun kayitlar cikarildiysa globaldce aot_register_func BILDIRIMINI de
+  // siler; asagidaki yeniden kayit serbest birakilmis Function'a cagri
+  // uretiyordu ve derleyici cokuyordu (import "orm", 2026-12-28).
+  LLVMTypeRef kayit_tipi = LLVMGlobalGetValueType(backend->func_aot_register_func);
   LLVMPassBuilderOptionsRef o = LLVMCreatePassBuilderOptions();
   LLVMErrorRef err = LLVMRunPasses(m, "globaldce", nullptr, o);
+  backend->func_aot_register_func = LLVMGetNamedFunction(m, "aot_register_func");
+  if (!backend->func_aot_register_func)
+    backend->func_aot_register_func = LLVMAddFunction(m, "aot_register_func", kayit_tipi);
   LLVMDisposePassBuilderOptions(o);
   if (err) {
     char *msg = LLVMGetErrorMessage(err);
@@ -23847,7 +23854,12 @@ static void strip_unused_embedded(LLVMBackend *backend) {
       if (k->yerel_cagri && !k->ciplak.empty()) {
         LLVMValueRef bare = LLVMGetNamedFunction(m, k->ciplak.c_str());
         LLVMValueRef rn = LLVMGetNamedFunction(m, "aot_register_func_native");
-        if (bare && rn) {
+        if (!rn) {
+          LLVMTypeRef np[] = {backend->ptr_type, backend->ptr_type};
+          rn = LLVMAddFunction(m, "aot_register_func_native",
+                               LLVMFunctionType(backend->void_type, np, 2, 0));
+        }
+        if (bare) {
           LLVMValueRef rargs[] = {hedef, bare};
           LLVMBuildCall2(backend->builder, LLVMGlobalGetValueType(rn), rn, rargs, 2, "");
         }

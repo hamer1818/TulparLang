@@ -22,6 +22,7 @@ tag still works;
 - `str s; s += "a"` `"0a"` veriyordu; `str` artık boş dizgiyle başlıyor. Yazılmamış `str`/dizi struct alanı `""`/`[]`.
 - Adlı fonksiyon değeri `fn(x)` diye çağrılınca ("kapanış" sanılıp) hata veriyor, `int a; a()` çöküyordu.
 - `range(1, 4)` `[0]` veriyordu; `range(baş, son[, adım])` eklendi.
+- Hiç fonksiyonu olmayan bir program gömülü modül import edince derleyici çökebiliyordu (`import "orm"`).
 - `push` dizi olmayan değerde sessizce kayboluyordu; eksik argüman (`carp(3)`) uyarı vermiyordu.
 
 ### Eklendi — döngüde kendiliğinden bellek geri alma
