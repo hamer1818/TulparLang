@@ -632,18 +632,38 @@ Kapı IR düzeyine indi (öz-çağrı sayısı + pozitif kontrol); zorla-K=1 ora
 her CI koşumunda `[bilgi]` satırıyla makine adına bağlı birikiyor.
 Bkz. [[Tuzaklar]] 1p.
 
-### Kalan TEK öz-çağrı O3'ten SONRA açılıyor (2026-12-28)
-Zincir `ack`ı yavaşlatıyordu çünkü çağrı yerini 1'den 3'e çıkarıyordu. O3'ten
-sonra kuyruk çağrıları döngü olmuş, geriye tek öz-çağrı kalmış oluyor; onu
-fonksiyonun klonuyla satır içine almak yine **tek** öz-çağrı bırakıyor.
-`src/aot/llvm_ozyineleme.cpp` bunu 3 seviye yapıyor (yalnız skaler imza, alloca
-yok, ≤ 60 IR komutu). `TULPAR_NO_SELFREC=1` bunu da kapatır.
+### Klon zinciri KALKTI, açma IR düzeyinde (2026-12-28)
+Yukarıdaki AST zinciri (`f.recN`) silindi; yerini `src/aot/llvm_ozyineleme.cpp`
+aldı. LLVM'in satır içi alıcısına bırakmak yerine kaç seviye açılacağını biz
+belirliyoruz. İki geçiş:
 
-Xeon VM, LLVM 18, en iyi ms — ackermann(3,9), seviye 0/1/2/3/4/6: 9,6 / 5,2 /
-5,0 / **4,3** / 4,2 / 4,5; gcc -O2 4,7. 100 bin seviyelik tek çağrılı özyineleme
-(kuyruk değil): 13,0 → 11,4. İnilebilen derinlik azalmadı (550 bin → 1 milyon).
-Çağrı yeri sayısının neden önemli olduğu tahmin (dönüş adresi yığını taşınca
-tek çağrı yerinde bütün kayıtlar aynı adresi gösterir), ölçülmedi.
+- **Dallanan** özyineleme (kuyrukta olmayan ≥ 2 öz-çağrı): O3'ten **önce** bütün
+  öz-çağrılar fonksiyonun değişmemiş klonuyla iki tur açılır, kalanlara yalnız
+  giriş kapısı (`if (taban) return x; return f(...)`) açılır. Bütçe 800 IR komutu.
+- **Tek** öz-çağrı (`ack`, `pw`): O3'ten **sonra** en çok üç seviye. Çağrı yeri
+  sayısı 1 kalır; zincir `ack`ı 1 → 3'e çıkardığı için Zen 4'te yavaşlatıyordu.
+
+Yalnız skaler imza. `TULPAR_NO_SELFREC=1` ikisini de kapatır.
+
+Xeon VM, LLVM 18, en iyi ms (gcc -O2 aynı makinede):
+
+| program | zincirli | bugün | gcc |
+|---|--:|--:|--:|
+| ackermann(3,9) | 9,9 | **4,4** | 4,7 |
+| treesum(24) | 28,9 | **6,7** | 9,6 |
+| tak(18) | 16,5 | **8,2** | 15,0 |
+| fib(32) | 1,3 | **1,0** | 3,6 |
+| `yol(a-1,b)+yol(a,b-1)` | 4,8 | **1,3** | — |
+| deep (100 bin seviye, kuyruk değil) | 13,0 | 11,7 | — |
+
+**Tuzak — tek `n` ile karar verme:** treesum'da kazanç `n mod (tur+1)`e bağlı,
+çünkü en alttaki gerçek çağrıların kaç seviye iş yaptığını o belirliyor. İki tur
++ kapı ile gcc'ye oran: n=23 1,07 · n=24 0,70 · n=25 1,83 · n=26 1,15. Kapısız
+dört turda n=24 5,6 ms, n=25 **45 ms** idi. Yani treesum'da C'yi her `n`de
+geçmiyoruz; eskiden (n=24) 3 kat gerideydik.
+
+Derinlik sınırı azalmadı: `deep` 550 binde düşüyordu, şimdi daha derine iniyor;
+iki çağrılı eğri ağaç 300 bin → 400 bin.
 
 ## i32 dizi elemanı ÖLÇÜLDÜ ve BIRAKILDI (2026-09-07)
 

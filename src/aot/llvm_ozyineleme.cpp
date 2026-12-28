@@ -1,23 +1,29 @@
-// KALAN OZ-CAGRIYI ACMA (2026-12-28).
+// OZYINELEMEYI SATIR ICINE ACMA (2026-12-28).
 //
-// LLVM kendini cagiran bir fonksiyonu satir icine almaz; gcc alir. llvm_backend.cpp'deki
-// ozyineleme zinciri (`selfrec_*`) bunu O3'ten ONCE cozuyor ama IC ICE oz-cagri
-// seklinde (`ack(m-1, ack(m, n-1))`) kapali: orada zincir @ack'in icindeki
-// cagri YERI sayisini 1'den 3'e cikariyor ve Zen 4'te %49 yavaslatiyordu.
+// LLVM kendini cagiran bir fonksiyonu satir icine almaz, gcc alir; ozyinelemeli
+// programlarda C'nin 1,2-2,6 kat onde olmasinin sebebi buydu. Iki gecis:
 //
-// Burada is O3'ten SONRA yapiliyor. O noktada LLVM kuyruk cagrilarini donguye
-// cevirmis oluyor ve `ack`ta TEK oz-cagri kaliyor. Onu bir seviye acmak yerine
-// yine tek bir oz-cagri koyar, yani kac seviye acilirsa acilsin cagri yeri
-// sayisi 1 kalir. Muhtemelen onemli olan da bu: derin ozyinelemede donus
-// adresi yigini tasar; tek cagri yerinde tasan kayitlar bile dogru adresi
-// gosterir, uc cagri yerinde gostermez. (Mekanizma olculmedi; sure olculdu.)
+// 1) DALLANAN ozyineleme (`fib(n-1) + fib(n-2)`, treesum, tak): kuyrukta
+//    olmayan en az iki oz-cagri. O3'ten ONCE butun oz-cagrilar fonksiyonun
+//    degismemis klonuyla kDalTuru tur acilir. Sonra kalan oz-cagrilara yalniz
+//    GIRIS KAPISI acilir: `if (taban) return x; return f(...)`. Kapisiz surumde
+//    n, tur sayisinin katina denk gelince yapraklarin HEPSI gercek cagri
+//    oluyordu (treesum n=24: 5,6 ms, n=25: 45 ms).
 //
-// Olcum (Xeon VM, LLVM 18, en iyi ms): ackermann(3,9) seviye 0/1/2/3/4/6 =
-// 9,6 / 5,2 / 5,0 / 4,3 / 4,2 / 4,5; gcc -O2 4,7.
+// 2) TEK oz-cagri (ackermann'in ic cagrisi, `pw(b, e / 2)`): O3'ten SONRA. O
+//    noktada kuyruk cagrilari dongu olmus, geriye bir oz-cagri kalmistir. Onu
+//    acmak yerine yine tek bir oz-cagri koyar, yani cagri yeri sayisi 1 kalir.
+//    O3'ten once acmak ackermann'da cagri yerini 1'den 3'e cikariyor ve Zen
+//    4'te %49 yavaslatiyordu. Muhtemel sebep: derin ozyinelemede donus adresi
+//    yigini tasar; tek cagri yerinde tasan kayitlar yine dogru adresi gosterir.
+//    (Mekanizma olculmedi; sure olculdu.)
+//
+// Olcumler: docs/mindmap/Performance.md "Ozyineleme".
 
 #include "llvm_ozyineleme.hpp"
 
 #include <llvm/IR/Function.h>
+#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
@@ -26,9 +32,11 @@
 #include <llvm/Support/Error.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/Transforms/Utils/Cloning.h>
+#include <llvm/Transforms/Utils/Local.h>
 
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -36,59 +44,164 @@ using namespace llvm;
 
 namespace {
 
-// Kac seviye acilacagi. 3'ten sonrasi olcumde kazanc getirmiyor.
-constexpr int kSeviye = 3;
-// Acilmadan onceki govde siniri (IR komutu): govde kSeviye+1 katina cikar.
-constexpr unsigned kEnCokKomut = 60;
+// Dallanan ozyineleme: tur sayisi ve acilmis govdenin tahmini ust siniri (IR
+// komutu). Sinir asilirsa bir tur denenir, o da asarsa dokunulmaz.
+constexpr int kDalTuru = 2;
+constexpr unsigned kDalSiniri = 800;
 
-// Govdedeki TEK dogrudan oz-cagri; hic yoksa ya da birden coksa nullptr.
-CallInst *tek_oz_cagri(Function &f) {
-  CallInst *bulunan = nullptr;
-  for (Instruction &i : instructions(f)) {
-    auto *c = dyn_cast<CallInst>(&i);
-    if (!c || c->getCalledFunction() != &f) continue;
-    if (bulunan) return nullptr;
-    bulunan = c;
-  }
-  return bulunan;
+// Tek oz-cagri: en cok seviye (3'ten sonrasi olcumde kazanc getirmiyor) ve
+// acilmis govdenin ust siniri.
+constexpr unsigned kTekSeviye = 3;
+constexpr unsigned kTekSiniri = 240;
+
+std::vector<CallInst *> oz_cagrilar(Function &f) {
+  std::vector<CallInst *> v;
+  for (Instruction &i : instructions(f))
+    if (auto *c = dyn_cast<CallInst>(&i))
+      if (c->getCalledFunction() == &f) v.push_back(c);
+  return v;
 }
 
 bool skaler(Type *t) { return t->isIntegerTy() || t->isFloatingPointTy(); }
 
-bool aday(Function &f) {
+// Yalniz skaler imza: kutulu govdede denendi (tipsiz fib 1,4 kat YAVASLADI) ve
+// cercevesi buyudugu icin derin ozyinelemede yigini tuketir.
+bool imza_uygun(Function &f) {
   if (f.isDeclaration() || f.isVarArg()) return false;
   if (f.hasFnAttribute(Attribute::NoInline) || f.hasFnAttribute(Attribute::OptimizeNone))
     return false;
-  // Yalniz skaler imza: kutulu govdenin cerceve buyumesi derin ozyinelemede
-  // yigini tuketir, kazanci da olculmedi. Yerel yuva (alloca) ayni gerekce.
   if (!skaler(f.getReturnType())) return false;
   for (Argument &a : f.args())
     if (!skaler(a.getType())) return false;
-  if (f.getInstructionCount() > kEnCokKomut) return false;
-  for (Instruction &i : instructions(f))
-    if (isa<AllocaInst>(i)) return false;
-  return tek_oz_cagri(f) != nullptr;
+  return !f.callsFunctionThatReturnsTwice();
 }
 
-// `f`i kSeviye kez kendi icine acar; en az bir seviye acildiysa true.
-bool ac(Function &f) {
-  // Acilan kopya degismeyen bir klon olmali: `f`in kendisi her adimda buyuyor.
-  // Klonun oz-cagrisi `f`i gosterir, yani her adimdan sonra yine tek oz-cagri.
+bool yerel_yuvali(Function &f) {
+  for (Instruction &i : instructions(f))
+    if (isa<AllocaInst>(i)) return true;
+  return false;
+}
+
+// `c`yi `hedef`in govdesiyle degistirir. `hedef` `f`in bir klonudur; icindeki
+// oz-cagrilar `f`i gosterir.
+bool satir_icine_al(CallInst *c, Function &f, Function &hedef) {
+  c->setCalledFunction(&hedef);
+  InlineFunctionInfo bilgi;
+  if (InlineFunction(*c, bilgi).isSuccess()) return true;
+  c->setCalledFunction(&f);
+  return false;
+}
+
+// `b`den girilince yan etkisiz ve dallanmadan bir `ret`e mi variliyor?
+bool hemen_doner(BasicBlock *b) {
+  for (int adim = 0; adim < 3; adim++) {
+    for (Instruction &i : *b)
+      if (i.mayReadOrWriteMemory() || i.mayHaveSideEffects()) return false;
+    Instruction *son = b->getTerminator();
+    if (isa<ReturnInst>(son)) return true;
+    if (son->getNumSuccessors() != 1) return false;
+    b = son->getSuccessor(0);
+  }
+  return false;
+}
+
+// Oz-cagrinin sonucu oldugu gibi mi donuyor? O3 bunlari donguye cevirir,
+// geriye cagri birakmaz.
+bool kuyrukta(CallInst *c) {
+  Instruction *son = c->getParent()->getTerminator();
+  if (c->getNextNode() != son) return false;
+  if (auto *r = dyn_cast<ReturnInst>(son)) return r->getReturnValue() == c;
+  if (son->getNumSuccessors() != 1 || !c->hasOneUse()) return false;
+  auto *phi = dyn_cast<PHINode>(c->user_back());
+  if (!phi || phi->getParent() != son->getSuccessor(0)) return false;
+  auto *r = dyn_cast<ReturnInst>(phi->getParent()->getTerminator());
+  return r && r->getReturnValue() == phi;
+}
+
+// Giris kapisi: `f`in ilk dali hemen donuyorsa, oteki dali `return f(...)` olan
+// kucuk bir klon. Uymuyorsa nullptr.
+Function *giris_kapisi(Function &f) {
+  BasicBlock &giris = f.getEntryBlock();
+  for (Instruction &i : giris)
+    if (i.mayReadOrWriteMemory() || i.mayHaveSideEffects()) return nullptr;
+  Instruction *son = giris.getTerminator();
+  if (son->getNumSuccessors() != 2) return nullptr;
+  const bool d0 = hemen_doner(son->getSuccessor(0));
+  const bool d1 = hemen_doner(son->getSuccessor(1));
+  if (d0 == d1) return nullptr;
+  const unsigned derin = d0 ? 1 : 0;
+
+  ValueToValueMapTy esleme;
+  Function *kapi = CloneFunction(&f, esleme);
+  BasicBlock &kg = kapi->getEntryBlock();
+  BasicBlock *eski = kg.getTerminator()->getSuccessor(derin);
+  BasicBlock *cagir = BasicBlock::Create(kapi->getContext(), "derine", kapi);
+  IRBuilder<> b(cagir);
+  std::vector<Value *> args;
+  for (Argument &a : kapi->args()) args.push_back(&a);
+  CallInst *c = b.CreateCall(&f, args);
+  c->setCallingConv(f.getCallingConv());
+  // Hata ayiklama bilgili bir fonksiyonda konumsuz cagri dogrulayiciyi dusurur.
+  c->setDebugLoc(kg.getTerminator()->getDebugLoc());
+  b.CreateRet(c);
+  eski->removePredecessor(&kg);
+  kg.getTerminator()->setSuccessor(derin, cagir);
+  removeUnreachableBlocks(*kapi);
+  return kapi;
+}
+
+// c dalli, s komutluk govdenin `tur` tur acilmis boyu: s * (1 + c + c^2 ...).
+unsigned dal_boyu(unsigned s, unsigned c, int tur) {
+  unsigned toplam = s, kat = s;
+  for (int i = 0; i < tur; i++) {
+    kat *= c;
+    toplam += kat;
+    if (toplam > kDalSiniri) break;
+  }
+  return toplam;
+}
+
+bool dallan(Function &f) {
+  std::vector<CallInst *> cagrilar = oz_cagrilar(f);
+  unsigned dal = 0;
+  for (CallInst *c : cagrilar)
+    if (!kuyrukta(c)) dal++;
+  if (dal < 2 || yerel_yuvali(f)) return false;
+
+  int tur = kDalTuru;
+  while (tur > 0 &&
+         dal_boyu(f.getInstructionCount(), cagrilar.size(), tur) > kDalSiniri)
+    tur--;
+  if (tur == 0) return false;
+
   ValueToValueMapTy esleme;
   Function *klon = CloneFunction(&f, esleme);
-  int acilan = 0;
-  for (; acilan < kSeviye; acilan++) {
-    CallInst *c = tek_oz_cagri(f);
-    if (!c) break;
-    c->setCalledFunction(klon);
-    InlineFunctionInfo bilgi;
-    if (!InlineFunction(*c, bilgi).isSuccess()) {
-      c->setCalledFunction(&f);
-      break;
-    }
+  Function *kapi = giris_kapisi(f);
+  for (int t = 0; t < tur; t++)
+    for (CallInst *c : oz_cagrilar(f)) satir_icine_al(c, f, *klon);
+  if (kapi) {
+    for (CallInst *c : oz_cagrilar(f)) satir_icine_al(c, f, *kapi);
+    kapi->eraseFromParent();
   }
   klon->eraseFromParent();
-  return acilan > 0;
+  return true;
+}
+
+bool tek_ac(Function &f) {
+  if (oz_cagrilar(f).size() != 1 || yerel_yuvali(f)) return false;
+  const unsigned boy = f.getInstructionCount();
+  unsigned seviye = boy < kTekSiniri ? kTekSiniri / boy - 1 : 0;
+  if (seviye > kTekSeviye) seviye = kTekSeviye;
+  if (seviye == 0) return false;
+  // Acilan kopya degismeyen bir klon olmali: `f`in kendisi her adimda buyuyor.
+  ValueToValueMapTy esleme;
+  Function *klon = CloneFunction(&f, esleme);
+  for (unsigned i = 0; i < seviye; i++) {
+    std::vector<CallInst *> c = oz_cagrilar(f);
+    if (c.size() != 1 || !satir_icine_al(c[0], f, *klon)) break;
+  }
+  klon->eraseFromParent();
+  return true;
 }
 
 bool kapali() {
@@ -96,49 +209,62 @@ bool kapali() {
   return e && *e && std::strcmp(e, "0") != 0;
 }
 
-}  // namespace
+using Donusum = std::function<bool(Function &)>;
 
-LLVMModuleRef tulpar_ozyineleme_ac(LLVMModuleRef mod, LLVMTargetMachineRef tm) {
+// Adaylari bir modul kopyasinda isler: `once` hatti (bossa atlanir), `don`,
+// degistiyse `sonra` hatti (bossa atlanir), dogrulama.
+LLVMModuleRef uygula(LLVMModuleRef mod, LLVMTargetMachineRef tm, const char *once,
+                     const char *sonra, const Donusum &don) {
   if (kapali()) return mod;
   std::vector<std::string> adlar;
   for (Function &f : *unwrap(mod))
-    if (aday(f)) adlar.push_back(f.getName().str());
+    if (imza_uygun(f) && !oz_cagrilar(f).empty()) adlar.push_back(f.getName().str());
   if (adlar.empty()) return mod;
 
   LLVMModuleRef kopya = LLVMCloneModule(mod);
-  Module &m = *unwrap(kopya);
-
-  PassBuilder pb(reinterpret_cast<TargetMachine *>(tm));
-  LoopAnalysisManager lam;
-  FunctionAnalysisManager fam;
-  CGSCCAnalysisManager cam;
-  ModuleAnalysisManager mam;
-  pb.registerModuleAnalyses(mam);
-  pb.registerCGSCCAnalyses(cam);
-  pb.registerFunctionAnalyses(fam);
-  pb.registerLoopAnalyses(lam);
-  pb.crossRegisterProxies(lam, fam, cam, mam);
-  FunctionPassManager temizlik;
-  if (Error e = pb.parsePassPipeline(
-          temizlik, "early-cse,instcombine,simplifycfg,gvn,jump-threading,"
-                    "instcombine,simplifycfg")) {
-    consumeError(std::move(e));
-    LLVMDisposeModule(kopya);
-    return mod;
-  }
-
   bool saglam = true;
-  for (const std::string &ad : adlar) {
-    Function *f = m.getFunction(ad);
-    if (!f || !ac(*f)) continue;
-    temizlik.run(*f, fam);
-    if (verifyFunction(*f)) saglam = false;
+  {
+    PassBuilder pb(reinterpret_cast<TargetMachine *>(tm));
+    LoopAnalysisManager lam;
+    FunctionAnalysisManager fam;
+    CGSCCAnalysisManager cam;
+    ModuleAnalysisManager mam;
+    pb.registerModuleAnalyses(mam);
+    pb.registerCGSCCAnalyses(cam);
+    pb.registerFunctionAnalyses(fam);
+    pb.registerLoopAnalyses(lam);
+    pb.crossRegisterProxies(lam, fam, cam, mam);
+    auto kos = [&](Function &f, const char *hat) {
+      if (!*hat) return;
+      FunctionPassManager fpm;
+      if (Error e = pb.parsePassPipeline(fpm, hat)) {
+        consumeError(std::move(e));
+        saglam = false;
+        return;
+      }
+      fpm.run(f, fam);
+      fam.clear();
+    };
+    for (const std::string &ad : adlar) {
+      Function *f = unwrap(kopya)->getFunction(ad);
+      kos(*f, once);
+      if (don(*f)) kos(*f, sonra);
+      if (verifyFunction(*f)) saglam = false;
+    }
   }
-  if (!saglam) {
-    fam.clear();
-    LLVMDisposeModule(kopya);
-    return mod;
-  }
-  LLVMDisposeModule(mod);
-  return kopya;
+  LLVMDisposeModule(saglam ? mod : kopya);
+  return saglam ? kopya : mod;
+}
+
+}  // namespace
+
+LLVMModuleRef tulpar_ozyineleme_dallan(LLVMModuleRef mod) {
+  return uygula(mod, nullptr, "sroa,early-cse,instcombine,simplifycfg", "", dallan);
+}
+
+LLVMModuleRef tulpar_ozyineleme_ac(LLVMModuleRef mod, LLVMTargetMachineRef tm) {
+  return uygula(mod, tm, "",
+                "early-cse,instcombine,simplifycfg,gvn,jump-threading,"
+                "instcombine,simplifycfg",
+                tek_ac);
 }

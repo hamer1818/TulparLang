@@ -101,7 +101,7 @@ flamegraph.pl / speedscope'un okuduğu "folded" yığınları yazar (`<ust duzey
 
 Nasıl doğru sayıyor (`instrument_profile` llvm_backend.cpp, runtime_bindings.cpp sonu):
 - Bir Tulpar fonksiyonu IR'de birkaç biçimde: `f` (tam tipli), `t_f.f` (tipsizin
-  dağıtıcısı), `f$i`/`t_f.n` (uzmanlaşma), `f.recN` (özyineleme klonu), `t_f`/`tb_f`/`tw_f`
+  dağıtıcısı), `f$i`/`t_f.n` (uzmanlaşma), `t_f`/`tb_f`/`tw_f`
   (sarmalayıcı). Sarmalayıcılar atlanır, diğerleri **aynı ada** katlanır; dağıtıcının kendi
   uzmanlaşmasına geçişi tek çağrı sayılır.
 - Kapsayıcı süre özyinelemede iki kez sayılmaz (yalnız en dış çerçeve).

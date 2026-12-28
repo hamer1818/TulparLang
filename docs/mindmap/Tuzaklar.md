@@ -287,6 +287,10 @@ enjeksiyonuyla kırmızıya döndürüldü. Zorla-K=1 oranı `[bilgi]` satırı 
 makine adıyla basılıyor: kural beş CPU'luk veriyle kondu, veri seti her CI
 koşumunda büyümeye devam ediyor.
 
+**2026-12-28:** zincir kalktı; `ack` artık O3'ten **sonra** açılıyor ve çağrı yeri
+1 kalıyor (`llvm_ozyineleme.cpp`). Kapının pozitif kontrolü de değişti: zorla-K=1
+yerine `@ack` gövdesinin büyüdüğüne bakıyor.
+
 **Kural:** bir zamanlama kapısı CI'da "bazen" düşüyorsa, gürültü demeden önce
 sonuçları `[makine]` satırıyla eşle (`gh run view --log | grep '\[makine\]'`).
 CI filosu heterojen (bu depo üç EPYC nesli gördü), yerel makine **tek bir
@@ -1418,7 +1422,8 @@ kur —
 Artık her kenar İKİ FARKLI fonksiyon arasında; sıradan alıcı onları kendi
 maliyet bütçesiyle açıyor ve bütçe bitince duruyor. Yani derinliği biz değil
 LLVM sınırlıyor — kod patlaması olmuyor (`.text` 2 KB'de kaldı, derleme süresi
-değişmedi). `llvm_backend.cpp` içinde `selfrec_*`.
+değişmedi). (2026-12-28'de yerini `llvm_ozyineleme.cpp` aldı: [[Performance]]
+"Klon zinciri KALKTI".)
 
 Ölçüldü (fib N=36): 25,2 → **2,26 ms**. gcc'nin 4,6, Rust'ın 10,7 katı hızlı.
 
