@@ -117,7 +117,10 @@ def main() -> int:
     port = free_port()
     env = dict(os.environ, SMOKE_PORT=str(port), TULPAR_HTTP_QUIET="1",
                TULPAR_WINGS_NODOCS="1")
-    p = subprocess.Popen([binp], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    # Cikti dosyaya: "port dolu" stdout'a yaziliyor; cokme ise yalniz cikis
+    # kodundan belli olur. macOS CI'da ikisi ayirt edilemedi (2026-12-28).
+    cikti = open(os.path.join(d, "srv.log"), "w+b")
+    p = subprocess.Popen([binp], env=env, stdout=cikti, stderr=subprocess.STDOUT)
     fails = []
 
     def check(cond, why):
@@ -125,14 +128,22 @@ def main() -> int:
             fails.append(why)
 
     try:
+        son = None
         for _ in range(100):
             try:
                 req(port, "GET", "/whoami")
                 break
-            except OSError:
+            except OSError as e:
+                son = e
+                if p.poll() is not None:
+                    break
                 time.sleep(0.05)
         else:
-            print("FAIL: sunucu acilmadi: " + p.stderr.read().decode()[-500:])
+            son = "5 s icinde yanit yok"
+        if p.poll() is not None or son == "5 s icinde yanit yok":
+            cikti.seek(0)
+            print(f"FAIL: sunucu acilmadi: port={port} cikis={p.poll()} son={son!r} "
+                  + cikti.read().decode(errors="replace")[-500:])
             return 1
 
         # 1. client_ip
