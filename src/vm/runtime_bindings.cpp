@@ -3436,6 +3436,7 @@ static ObjString *metin_buyut(MetinDurum *d, ObjString *o, int64_t gerek, ObjStr
     if (b && (char *)o + eski_boy == b->memory + b->used && (char *)o >= b->memory &&
         b->used + (boy - eski_boy) <= b->size) {
       b->used += boy - eski_boy;
+      g_aot_string_arena->total_allocated += boy - eski_boy;
       d->kap = kap;
       return o;
     }
