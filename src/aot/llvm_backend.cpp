@@ -21,6 +21,7 @@
 #include "../vm/obj_layout.h"     // ObjString karakter ofseti (eklenti dizgi argumani)
 #include "../ext/extensions.hpp"  // yerel eklentiler (K303)
 #include "aot_cache.hpp"          // onbellek oz denetimi (import okumalari)
+#include "llvm_ozyineleme.hpp"    // kalan oz-cagriyi acma (O3 sonrasi)
 #include "llvm_bolum.hpp"         // bolumlu (paralel) nesne uretimi
 #include <llvm-c/Analysis.h>
 #include <llvm-c/IRReader.h>
@@ -24143,7 +24144,10 @@ static void optimize_modul(LLVMBackend *backend) {
         printf("[AOT] Optimizations (O3) applied successfully.\n");
     }
     LLVMDisposeModule(codegen_ir);
-    backend->module = chosen;
+    // Yalniz O3: dusuk basamaklar ya istendi (TULPAR_AOT_OPT) ya da bu LLVM'de
+    // O3 gecersiz IR uretti; ikisinde de ek donusum yapilmaz.
+    backend->module =
+        chosen_idx == 0 ? tulpar_ozyineleme_ac(chosen, opt_tm) : chosen;
   } else {
     fprintf(stderr, "%s",
             tulpar::i18n::tr_for_en(
