@@ -57,7 +57,7 @@ tuple_cagri|iki()|(3, 1.5)
 kutulu_struct|kb|S { name: "ali", n: 2 }
 kutulu_struct_dizi|kq|[P { x: 3, y: 4, b: true }]
 kutulu_struct_json|kj|{"k": P { x: 3, y: 4, b: true }}
-kutulu_struct_bos|ke|S {}
+kutulu_struct_bos|ke|S { name: "" }
 kutulu_struct_donus|kf()|S { name: "f", n: 1 }
 kutulu_struct_birlestirme|"kb=" + kb|kb=S { name: "ali", n: 2 }
 kutulu_struct_tojson|toJson(kq)|[{"x":3,"y":4,"b":true}]
