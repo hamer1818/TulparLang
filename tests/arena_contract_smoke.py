@@ -30,7 +30,7 @@ ARASINDA fark olMAmali. Sabit sayi donduren kor bir olcum (1)'i, her kola
 rastgele sayi donduren biri (2)'yi dusurur. Olcum sabit de olamaz, gurultu
 de.
 """
-import os, subprocess, sys, tempfile, time
+import os, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "tests", "fixtures")
@@ -55,32 +55,34 @@ def check(name, cond, detail):
 
 
 def peak_rss_kb(binary, env):
-    """Cocugun VmHWM zirvesi — /proc'tan yoklanarak. VmHWM monoton, yani
-    son basarili okuma zirvedir."""
-    p = subprocess.Popen([binary], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    """Cocugun VmHWM zirvesi, is BITTIKTEN sonra: fikstur sonucunu basip
+    `input()`te bekler, o an okunur. VmHWM monoton, yani deger butun kosunun
+    zirvesidir.
+
+    2026-12-28'e kadar /proc 5 ms'de bir yoklaniyordu. Program 5-8 ms'de
+    bitmeye baslayinca (kalipli json nesnesi) tek okuma cogu kez acilis anina
+    dusuyordu: ayni ikili bir 216 KB, bir 2744 KB cikti ve oran 3.7x'e indi;
+    gercek oran 40x. (wait4'un ru_maxrss'i de olmaz: exec oncesi PYTHON'un
+    ~15 MB'ini taban sayar.)"""
+    p = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, env=env)
     hi = 0
-    real = os.path.realpath(binary)
-    while p.poll() is None:
+    satir = p.stdout.readline()   # bos: program sonuc basmadan bitti
+    if satir:
         try:
-            # exec'ten ONCE okunan deger cocugun degil, fork edilmis PYTHON
-            # kopyasinin VmHWM'i (~15 MB). Yuk altinda fork->exec penceresi
-            # uzuyor ve yoklama onu yakaliyordu: drop/restore kollari "15 MB"
-            # cikip oran esigin altina dusuyordu (2026-11-26, suites'te 3.8x;
-            # tek basina 90x+). Yalniz exec'ten sonraki okumalar sayilir.
-            if os.path.realpath("/proc/%d/exe" % p.pid) != real:
-                time.sleep(0.001)
-                continue
             with open("/proc/%d/status" % p.pid) as f:
                 for ln in f:
                     if ln.startswith("VmHWM:"):
-                        hi = max(hi, int(ln.split()[1]))
-                        break
+                        hi = int(ln.split()[1])
         except (IOError, OSError):
-            break
-        time.sleep(0.005)
-    out, err = p.communicate()
+            pass
+    try:
+        out, err = p.communicate(b"\n", timeout=60)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        out, err = p.communicate()
     peak_rss_kb.last_err = err.decode("utf-8", "replace")
-    return hi, out.decode("utf-8", "replace").strip(), p.returncode
+    return hi, (satir + out).decode("utf-8", "replace").strip(), p.returncode
 
 
 def main():
@@ -102,6 +104,8 @@ def main():
             print(b.stdout.decode("utf-8", "replace")[-1500:])
             return 1
         vals = [peak_rss_kb(binary, env) for _ in range(RUNS)]
+        if arm != LOUD_ARM and min(v[0] for v in vals) == 0:
+            fails.append("%s olculemedi" % arm)
         peak[arm] = max(v[0] for v in vals)
         outs[arm] = vals[0][1]
         rcs[arm] = [v[2] for v in vals]
