@@ -13,6 +13,12 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — çok bağlantıda uzun ilk bekleme
+
+- `evented_workers(n)` ile çalışan sunucu, işçiler doluyken yeni bağlantıları tur başına tek tek alıyordu; aynı anda gelen
+  1000 bağlantının sonuncusu büyük yanıtta ~1,5 sn bekliyordu. Artık ~0,25 sn. Toplam hız aynı; ağır istekler işçilere
+  eskisi gibi dağılıyor.
+
 ### Düzeltildi — dizi ve `json` nesnesinde `==`
 
 - **Davranış değişikliği:** `==` / `!=` artık iki diziyi ve iki `json` nesnesini içerikleriyle karşılaştırıyor. Eskiden

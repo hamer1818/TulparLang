@@ -3187,8 +3187,11 @@ func _wings_evented_loop(server) {
         }
 
         // Listen socket fired. One loop drains the accept queue. With several
-        // loops sharing the socket, each takes ONE connection per tick, after
-        // serving its ready clients. While it holds a connection whose first
+        // loops sharing the socket, each takes connections after serving its
+        // ready clients: one if it was idle, else up to as many as it just
+        // served, while it does not run ahead of the other loops
+        // (`http_accept_shared` returns -1 when the share is used up; one per
+        // tick left the last of 1000 connections queued for 1.3 s). While it holds a connection whose first
         // request has not arrived, it leaves the next one to an idle loop
         // holding fewer of those (`http_accept_shared`). Without that rule the loop
         // that won a connection whose request had not arrived yet was free to
@@ -3196,8 +3199,11 @@ func _wings_evented_loop(server) {
         // requests on 4 workers took 3-4x instead of 1x).
         if (listen_ready) {
             if (_wings_evented_workers > 1) {
-                int client = http_accept_shared(server);
-                if (client >= 0) {
+                while (true) {
+                    int client = http_accept_shared(server);
+                    if (client < 0) {
+                        break;
+                    }
                     push(next_fds, client);
                 }
             } else {

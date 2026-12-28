@@ -54,9 +54,18 @@ Eskiden `http_recv_request` recv'i **sınırsız** bekliyordu: başlığı damla
     kabulü ona bırakır (`http_accept_shared`); aday 1 ms içinde almazsa kendisi alır, yani takılan döngü kabulü durduramaz.
   - Verim: keep-alive aynı (214,6k / 214,6k RPS). `Connection: close`'da fark gürültü içinde (75,1k / 76,6k). Denenip
     bırakılan: **toplam** bağlantı sayısına bakan kural (close 89k → 70k) ve seçeneksiz kural (close p99,9 8 → 13 ms).
+- **Turda kaç kabul (2026-12-28):** döngü turda BİR bağlantı alıyordu. İşçiler doluyken tur ~10 ms sürüyor ve uzadıkça
+  kabul yavaşlıyor: aynı anda gelen 1000 bağlantının sonuncusu `/big`'de (50 öğelik json, 4 işçi) **1,4–1,75 s**
+  bekledi. Go'yla yarışta "aç kalan bağlantı" olarak göründü; p99 (21 ms) ve RPS onu göstermiyordu. Şimdi döngü o turda
+  karşıladığı istek kadar alır (boş döngü yine bir): en uzun bekleme **0,21–0,29 s**, RPS aynı (69,2k / 67,9k, gürültü).
+  - İlkinden sonrakiler, canlı döngülerin en az bağlantılısını 8'den çok geçemez. Bu olmadan ilk gelen döngü katlanıp
+    kaçıyor: dağılım 137/219/250/398, `/big` p90 16 → 23 ms. Pay kuralıyla 248/249/251/256.
+  - Denenip bırakılan: turda sınırsız ya da sabit 16 kabul (aynı dengesizlik).
+  - `Connection: close` (50 ve 400 bağlantı) ve 50 bağlantılı keep-alive'da fark gürültü içinde.
 - Kapı `tests/wings_yazma_smoke.py`: yavaş okuyucu varken /ping hemen (kontrol: bloklu `listen()`
   kilitli), 8 MB eksiksiz + kapanış, pipelining sırası, 4 işçide CPU yoğun 4 istek 1.0x (kontrol:
-  1 işçide 4.0x).
+  1 işçide 4.0x). Kabul kuyruğu: 2 işçi, 1 ms uyuyan işleyici, 240 bağlantı; en geç ilk yanıt bir turluk işin 12 katından
+  kısa olmalı.
 
 ### İstek başına sistem çağrısı: 8 → 2,4 (2026-12-27)
 `strace -c -f`, 4 döngü, 50 keep-alive bağlantı, `/ping`. Node cluster aynı işte ~2 yapıyor.

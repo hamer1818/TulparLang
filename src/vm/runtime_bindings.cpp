@@ -12502,17 +12502,33 @@ VMValue aot_http_access_log_ptr(VMValue *methodv, VMValue *pathv,
 // uyaniktir; istek isleyen dongu sayilmaz, yani kimse mesgul birini beklemez.
 // Aday gene de almazsa (zamanlanmadi, stdout'ta takildi) KABUL_BEKLE_MS sonra
 // baglanti alinir: sessiz ya da takili bir dongu kabulu durduramaz.
+//
+// TURDA KAC KABUL (2026-12-28): eskiden bir. Donguler doluyken tur ~10 ms
+// suruyor, yani ayni anda gelen 1000 baglantinin sonuncusu kuyrukta 1,3 s
+// bekliyordu (olculdu: /big, 4 dongu; 1/3'ten cok bekleyen 300'e kadar). Artik
+// dongu o turda karsiladigi istek kadar alir: bos dongu yine BIR alir (agir
+// istek yigilmaz), dolu dongu kuyrugu katlanarak eritir. Ilkinden sonrakiler,
+// canli dongulerin en az baglantilisini KABUL_PAY'dan cok gecemez — sinirsiz
+// hali baglantiyi 137/219/250/398 dagitiyor, p90'i 16 -> 23 ms yapiyordu.
+// "Canli": son KABUL_CANLI_MS icinde tur donmus; takili dongu olcu degil.
 #define KABUL_DONGU_MAX 256
 #define KABUL_BEKLE_MS 1.0
-struct KabulYuvasi {
+#define KABUL_PAY 8
+#define KABUL_CANLI_MS 100.0
+struct alignas(64) KabulYuvasi {  // her tur yazilir: satir paylasma
   std::atomic<int> dolu{0};
   std::atomic<int> mesgul{0};
   std::atomic<int> bekleyen{0};  // kabul edildi, ilk istegi gelmedi
+  std::atomic<int> bagli{0};     // dongunun tuttugu baglanti
+  std::atomic<double> tur_ms{0.0};  // son tur basi
 };
 static KabulYuvasi g_kabul[KABUL_DONGU_MAX];
+static std::atomic<int> g_kabul_ust{0};  // kullanilmis en buyuk yuva + 1
 struct KabulKaydi {
   int i = -1;
   double birakma_basi = 0.0;
+  int hazir = 0;   // bu turda istegi gelen baglanti
+  int alinan = 0;  // bu turda kabul edilen
   std::unordered_set<int64_t> bekleyen;
   void yayinla() {
     if (i >= 0) g_kabul[i].bekleyen.store((int)bekleyen.size(), std::memory_order_relaxed);
@@ -12530,18 +12546,48 @@ static void kabul_mesgul(int m) {
   if (g_kabul_ben.i >= 0) g_kabul[g_kabul_ben.i].mesgul.store(m, std::memory_order_relaxed);
 }
 
-// http_accept_shared(server) -> fd | -1 (yok ya da baska donguye birakildi)
+// http_poll'dan donuste: tur basladi.
+static void kabul_tur(const VMValue *fdsv, VMValue hazir) {
+  KabulKaydi &ben = g_kabul_ben;
+  if (ben.i < 0 || !fdsv || !IS_ARRAY(*fdsv) || !IS_ARRAY(hazir)) return;
+  ObjArray *h = AS_ARRAY(hazir);
+  VMValue ilk = h->count > 0 ? arr_get(h, 0) : VM_INT(-1);
+  ben.hazir = h->count - (IS_INT(ilk) && AS_INT(ilk) == 0 ? 1 : 0);  // 0: dinleme soketi
+  ben.alinan = 0;
+  g_kabul[ben.i].bagli.store(AS_ARRAY(*fdsv)->count - 1, std::memory_order_relaxed);
+  g_kabul[ben.i].tur_ms.store(tulpar_clock_ms(), std::memory_order_relaxed);
+}
+
+// Turun ilkinden sonraki kabulu: hak bitti mi, dongu one mi gecti?
+static bool kabul_hakki_var(const KabulKaydi &ben) {
+  if (ben.alinan >= ben.hazir) return false;
+  const int bagli = g_kabul[ben.i].bagli.load(std::memory_order_relaxed);
+  const double simdi = tulpar_clock_ms();
+  const int ust = g_kabul_ust.load(std::memory_order_relaxed);
+  for (int k = 0; k < ust; k++)
+    if (k != ben.i && g_kabul[k].dolu.load(std::memory_order_relaxed) &&
+        g_kabul[k].bagli.load(std::memory_order_relaxed) + KABUL_PAY <= bagli &&
+        simdi - g_kabul[k].tur_ms.load(std::memory_order_relaxed) < KABUL_CANLI_MS)
+      return false;
+  return true;
+}
+
+// http_accept_shared(server) -> fd | -1 (yok, bu turun hakki bitti ya da baska
+// donguye birakildi). Dongu -1 gorene kadar cagirir.
 VMValue aot_http_accept_shared_ptr(VMValue *serverv) {
   if (!serverv || !IS_INT(*serverv)) return VM_INT(-1);
   KabulKaydi &ben = g_kabul_ben;
   if (ben.i < 0) return aot_socket_accept(*serverv);
   kabul_mesgul(0);  // turun hazir istekleri bitti
+  if (ben.alinan > 0 && !kabul_hakki_var(ben)) return VM_INT(-1);
   const int sayi = (int)ben.bekleyen.size();
-  for (int k = 0; sayi > 0 && k < KABUL_DONGU_MAX; k++) {
+  const int ust = g_kabul_ust.load(std::memory_order_relaxed);
+  for (int k = 0; sayi > 0 && k < ust; k++) {
     if (k == ben.i || !g_kabul[k].dolu.load(std::memory_order_relaxed) ||
         g_kabul[k].mesgul.load(std::memory_order_relaxed) ||
         g_kabul[k].bekleyen.load(std::memory_order_relaxed) >= sayi)
       continue;
+    if (ben.alinan > 0) return VM_INT(-1);
     const double simdi = tulpar_clock_ms();
     if (ben.birakma_basi == 0.0) ben.birakma_basi = simdi;
     if (simdi - ben.birakma_basi < KABUL_BEKLE_MS) {
@@ -12555,6 +12601,8 @@ VMValue aot_http_accept_shared_ptr(VMValue *serverv) {
   if (IS_INT(fd) && AS_INT(fd) >= 0) {
     ben.bekleyen.insert(AS_INT(fd));
     ben.yayinla();
+    ben.alinan++;
+    g_kabul[ben.i].bagli.fetch_add(1, std::memory_order_relaxed);
   }
   return fd;
 }
@@ -12572,7 +12620,11 @@ VMValue aot_http_loop_register_ptr(VMValue *serverv) {
     if (g_kabul[k].dolu.load() == 0 && g_kabul[k].dolu.compare_exchange_strong(bos, 1)) {
       g_kabul[k].mesgul.store(0);
       g_kabul[k].bekleyen.store(0);
+      g_kabul[k].bagli.store(0);
+      g_kabul[k].tur_ms.store(0.0);
       g_kabul_ben.i = k;
+      int u = g_kabul_ust.load();
+      while (u < k + 1 && !g_kabul_ust.compare_exchange_weak(u, k + 1)) {}
       break;
     }
   }
@@ -12589,6 +12641,7 @@ VMValue aot_http_poll_ptr(VMValue *fdsv, VMValue *msv) {
     fflush(stdout);
   }
   VMValue hazir = aot_http_poll(fdsv ? *fdsv : VM_VOID(), msv ? *msv : VM_INT(0));
+  kabul_tur(fdsv, hazir);
   if (g_http_onoku && fdsv && IS_ARRAY(*fdsv) && IS_ARRAY(hazir)) {
     ObjArray *h = AS_ARRAY(hazir), *f = AS_ARRAY(*fdsv);
     int64_t fds[TULPAR_BATCH_MAX];

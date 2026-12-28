@@ -22,9 +22,16 @@ OLCULEN
      turlarin ~%40'inda aliyordu: istegi gelmemis baglantiyi kabul eden dongu
      sonrakileri de kapiyordu. Bir isci mesgulken yeni baglantilar beklemez.
   5. Cok iscide 32 baglanti x 10 istek: hepsi 200.
+  6. KABUL KUYRUGU: 2 isci, 240 baglanti ayni anda gelir ve yanit aldikca yeni
+     istek yollar; islem 1 ms `sleep` (sure islemciden degil uykudan gelir, dolu
+     makinede oran bozulmaz). Her baglantinin ILK yaniti, bir turluk isin
+     (240 x 1 ms / 2 isci) birkac katinda gelmeli. 2026-12-28'e dek dongu turda
+     tek baglanti aliyordu: tur uzadikca kabul yavasliyor, sonuncu baglanti
+     n^2/8 islem (~7 s) bekliyordu.
 """
 import json
 import os
+import selectors
 import socket
 import subprocess
 import sys
@@ -55,6 +62,8 @@ func isci() {
     for (int i = 0; i < 8000000; i++) { t = (t + i * 7) % 1000003; }
     return {"w": isci_no, "t": t};
 }
+func uyku() { sleep(1); return {"ok": 1}; }
+get("/uyku", "uyku");
 get("/isci", "isci");
 get("/ping", "ping");
 get("/buyuk", "buyuk");
@@ -188,6 +197,38 @@ def dagilim_olc(port):
     check("bir isci mesgulken yeni baglanti beklemiyor", en_uzun < 0.8)
 
 
+def kabul_kuyrugu_olc(port, n=240, sinir=20.0):
+    """n baglanti ayni anda; en gec ilk yanit (s) ve kac baglanti yanit aldi."""
+    istek = b"GET /uyku HTTP/1.1\r\nHost: x\r\n\r\n"
+    sec = selectors.DefaultSelector()
+    ss = []
+    t0 = time.monotonic()
+    for _ in range(n):
+        s = socket.create_connection(("127.0.0.1", port), timeout=10)
+        s.sendall(istek)
+        s.setblocking(False)
+        sec.register(s, selectors.EVENT_READ)
+        ss.append(s)
+    ilk = {}
+    while len(ilk) < n and time.monotonic() - t0 < sinir:
+        for k, _ in sec.select(0.5):
+            s = k.fileobj
+            try:
+                veri = s.recv(65536)
+            except OSError:
+                veri = b""
+            if not veri:
+                sec.unregister(s)
+                continue
+            if s not in ilk and veri.startswith(b"HTTP/1.1 200"):
+                ilk[s] = time.monotonic() - t0
+            s.sendall(istek)
+    for s in ss:
+        s.close()
+    sec.close()
+    return max(ilk.values()) if ilk else sinir, len(ilk)
+
+
 def main():
     d = tempfile.mkdtemp(prefix="wings_yazma_")
     src = os.path.join(d, "srv.tpr")
@@ -249,6 +290,18 @@ def main():
     finally:
         p.kill(); p.wait(5)
 
+    # 6) kabul kuyrugu (uykuyla olculur, cekirdek sayisina bagli degil)
+    p, port = start(binp, "evented", 2)
+    try:
+        # Bir istegin bedeli: Windows'ta sleep(1) ~15 ms olabilir, sinir ona gore.
+        tek = min(get(port, "/uyku", 5)[1] for _ in range(5))
+        turluk = 240 * tek / 2
+        en_gec, kac = kabul_kuyrugu_olc(port, 240, 16 * turluk + 5)
+        check("2 isci: 240 baglantinin hepsi birkac turda ilk yanitini aldi", kac == 240 and en_gec < 12 * turluk,
+              "(%d/240, en gec %.2f s, bir turluk is %.2f s, %.1fx)" % (kac, en_gec, turluk, en_gec / turluk))
+    finally:
+        p.kill(); p.wait(5)
+
     # 4-5) cok cekirdek
     cores = os.cpu_count() or 1
 
@@ -304,7 +357,7 @@ def main():
         print("FAIL: wings_yazma_smoke — %d dustu" % len(fails))
         return 1
     print("PASS: wings_yazma_smoke — evented yavas okuyucuyla bloklamiyor (kontrol: listen kilitli), "
-          "8 MB eksiksiz + kapanis, pipelining sirasi, 4 isci paralel (kontrol: 1 isci seri)")
+          "8 MB eksiksiz + kapanis, pipelining sirasi, 4 isci paralel (kontrol: 1 isci seri), kabul kuyrugu birkac turda eriyor")
     return 0
 
 
