@@ -632,6 +632,19 @@ Kapı IR düzeyine indi (öz-çağrı sayısı + pozitif kontrol); zorla-K=1 ora
 her CI koşumunda `[bilgi]` satırıyla makine adına bağlı birikiyor.
 Bkz. [[Tuzaklar]] 1p.
 
+### Kalan TEK öz-çağrı O3'ten SONRA açılıyor (2026-12-28)
+Zincir `ack`ı yavaşlatıyordu çünkü çağrı yerini 1'den 3'e çıkarıyordu. O3'ten
+sonra kuyruk çağrıları döngü olmuş, geriye tek öz-çağrı kalmış oluyor; onu
+fonksiyonun klonuyla satır içine almak yine **tek** öz-çağrı bırakıyor.
+`src/aot/llvm_ozyineleme.cpp` bunu 3 seviye yapıyor (yalnız skaler imza, alloca
+yok, ≤ 60 IR komutu). `TULPAR_NO_SELFREC=1` bunu da kapatır.
+
+Xeon VM, LLVM 18, en iyi ms — ackermann(3,9), seviye 0/1/2/3/4/6: 9,6 / 5,2 /
+5,0 / **4,3** / 4,2 / 4,5; gcc -O2 4,7. 100 bin seviyelik tek çağrılı özyineleme
+(kuyruk değil): 13,0 → 11,4. İnilebilen derinlik azalmadı (550 bin → 1 milyon).
+Çağrı yeri sayısının neden önemli olduğu tahmin (dönüş adresi yığını taşınca
+tek çağrı yerinde bütün kayıtlar aynı adresi gösterir), ölçülmedi.
+
 ## i32 dizi elemanı ÖLÇÜLDÜ ve BIRAKILDI (2026-09-07)
 
 Elekte C/Rust/Go'nun üçü de **32-bit** eleman kullanıyor (`int*`,

@@ -1543,6 +1543,17 @@ TPREOF
         echo -e "${RED}Zincir ackermann SONUCUNU DEGISTIRDI! varsayilan=$AR_O1 zorla=$AR_O2 beklenen=16381${NC}"
         rm -rf "$AR_TMP"; exit 1
     fi
+    # O3 SONRASI ACMA (src/aot/llvm_ozyineleme.cpp, 2026-12-28): @ack'te kalan
+    # TEK oz-cagri uc seviye satir icine alinir. Etkisi yukaridaki sayimda
+    # GORUNMEZ (cagri yeri tasarim geregi 1 kalir), o yuzden govde boyuyla
+    # sinaniyor. Kapatilinca (TULPAR_NO_SELFREC) govde kucuk kalmali.
+    ar_govde() { awk '/^define .*@ack\(/,/^}/' "$1" | grep -c '^  '; }
+    AR_G_ON=$(ar_govde "$AR_TMP/ack_on.ll"); AR_G_OFF=$(ar_govde "$AR_TMP/ack_off.ll")
+    if [ "$AR_G_ON" -lt $((AR_G_OFF * 2)) ]; then
+        echo -e "${RED}Kalan oz-cagri ACILMIYOR — ackermann yeniden ~2 kat yavas!${NC}"
+        echo "  @ack govdesi (IR komutu): varsayilan=$AR_G_ON kapali=$AR_G_OFF (en az 2 kati olmali)"
+        rm -rf "$AR_TMP"; exit 1
+    fi
     echo -e "${GREEN}ic ice oz-cagri sekli zincirlenmiyor${NC} (@ack oz-cagri: varsayilan=$AR_C_ON zincirsiz=$AR_C_OFF zorla-K=1=$AR_C_FORCE; cikti 16381)"
     # [bilgi] — KARAR YOK. Zorla-K=1 / zincirsiz orani, makine adiyla (bkz. yukari).
     # Bu satir KARAR VERMIYOR, yalnizca bilgi — python3 yoksa sessizce dusuyor.
