@@ -22,7 +22,9 @@ const std::unordered_map<std::string, YerlesikTur> &yerlesikler() {
           "round", "trunc", "fmod", "hypot", "min", "max", "mod", "random", "randint", "time_ms",
           "clock_ms", "timestamp", "toInt", "toFloat", "toBool", "ord", "isInt", "isFloat",
           "isBool", "isString", "isArray", "isObject", "isEmpty", "isAlpha", "isDigit", "contains",
-          "startsWith", "endsWith", "indexOf", "count", "file_exists", "write_file", "append_file"})
+          "startsWith", "endsWith", "indexOf", "count", "file_exists", "write_file", "append_file",
+          "make_dirs", "delete_file", "delete_dir", "delete_tree", "move_file", "copy_file", "is_dir",
+          "is_file", "file_size", "file_mtime"})
       m[n] = Y_SAYI;
     for (const char *n : {"print", "pop", "remove_at", "typeof"}) m[n] = Y_AYIRMAZ;
     for (const char *n :
@@ -32,7 +34,7 @@ const std::unordered_map<std::string, YerlesikTur> &yerlesikler() {
           "date_add_seconds", "now_iso8601", "base64_encode", "base64_decode", "hex_decode",
           "sha256", "sha1", "sha1_hex", "hmac_sha256", "html_escape", "regex_match",
           "regex_search", "regex_capture", "regex_replace", "read_file", "input", "uuid_v4",
-          "secure_token", "db_query", "db_execute"})
+          "secure_token", "db_query", "db_execute", "list_dir", "current_dir", "temp_dir"})
       m[n] = Y_AYIRIR;
     return m;
   }();
