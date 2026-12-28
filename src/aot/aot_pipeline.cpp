@@ -1614,6 +1614,7 @@ static void warn_if_prebuilt_archive_stale(const char *dist_dir,
   static const char *srcs[] = {
       "src/vm/runtime_bindings.cpp", "src/vm/vm.cpp",
       "src/vm/runtime_server.cpp",
+      "src/vm/runtime_files.cpp",
   };
   struct stat as;
   time_t oldest_archive = 0;
