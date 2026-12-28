@@ -1,0 +1,197 @@
+// KALIPLI JSON NESNESI — sabit anahtarli {...} literali tek ayirmayla kurulur,
+// kacmiyorsa hic ayrilmaz (2026-12-28). Burada anlam sinanir; uretilen kodun
+// yapisini tests/nesne_kalibi.sh olcer.
+import "test";
+
+int g_iz = 0;
+json g_nesne = {};
+
+func iz(int basamak): int { g_iz = g_iz * 10 + basamak; return basamak; }
+func kur(int a, var b): json { return {"x": a, "y": b, "ic": {"d": a}}; }
+func ilk(json p): var { return p["x"]; }
+func degis(json p, int v) { p["x"] = v; }
+func patlat(json p) { p["x"] = 7; p["y"] = 8; throw "patladi"; }
+func yaz(var v): str { return toString(v); }
+
+func test_oku_yaz() {
+    json p = {"x": 1, "y": 2.5, "ad": "a", "yok": null, "dogru": true};
+    assert_eq_int(p["x"], 1);
+    assert(p["y"] == 2.5, "float alan");
+    assert_eq_str(p["ad"], "a");
+    assert(p["yok"] == null, "null alan");
+    p["x"] = p["x"] + 10;
+    p["y"] = "metin";
+    p["ad"] = 3;
+    p["x"] += 4;
+    p["x"]++;
+    assert_eq_str(yaz(p), "{\"x\": 16, \"y\": \"metin\", \"ad\": 3, \"yok\": null, \"dogru\": true}");
+    p.x = 5;
+    assert_eq_int(p.x, 5);
+    assert_eq_int(len(p), 5);
+}
+
+func test_konum_kacirma() {
+    // ayni ad, baska anahtar sirasi: tahmin tutmaz, deger yine dogru
+    int s = 0;
+    for (int i = 0; i < 4; i++) {
+        json p = {"x": i, "y": 100};
+        if (i % 2 == 1) { p = {"y": 200, "ek": 0, "x": i * 10}; }
+        s = s + ilk(p) + p["y"];
+    }
+    assert_eq_int(s, 0 + 100 + 10 + 200 + 2 + 100 + 30 + 200);
+    json f = fromJson("{\"y\": 1, \"x\": 2}");
+    assert_eq_int(ilk(f), 2);
+    json d = {};
+    d["y"] = 3;
+    d["x"] = 4;
+    assert_eq_int(ilk(d), 4);
+    json tek = {"y": 9};
+    assert(tek["x"] == null || tek["x"] == 0, "olmayan anahtar");
+    assert_eq_int(len(tek), 1);
+}
+
+func test_takma_ad() {
+    json p = {"x": 1, "y": 2};
+    json r = p;
+    r["x"] = 9;
+    assert_eq_int(p["x"], 9);
+    degis(p, 12);
+    assert_eq_int(r["x"], 12);
+    var f = () => { p["y"] = p["y"] + 1; return p["y"]; };
+    f();
+    f();
+    assert_eq_int(p["y"], 4);
+    json l = [];
+    for (int i = 0; i < 3; i++) { json t = {"x": i}; push(l, t); t["x"] = i + 50; }
+    assert_eq_str(yaz(l), "[{\"x\": 50}, {\"x\": 51}, {\"x\": 52}]");
+}
+
+func test_sira_ve_yinelenen() {
+    g_iz = 0;
+    json p = {"b": iz(1), "a": iz(2), "b": iz(3)};
+    assert_eq_int(g_iz, 123);
+    assert_eq_int(len(p), 3);
+    assert_eq_int(p["b"], 1);
+    p["b"] = 8;
+    assert_eq_str(yaz(p), "{\"b\": 8, \"a\": 2, \"b\": 3}");
+    str s = "";
+    json q = {"z": 1, "a": 2, "m": 3};
+    for (k in keys(q)) { s = s + k; }
+    assert_eq_str(s, "zam");
+    assert_eq_str(toJson(q), "{\"z\":1,\"a\":2,\"m\":3}");
+}
+
+func test_buyume() {
+    json p = {"x": 1};
+    json r = p;
+    for (int i = 0; i < 40; i++) { p["k" + toString(i)] = i; }
+    p["yeni"] = "s";
+    assert_eq_int(len(r), 42);
+    assert_eq_int(r["x"], 1);
+    assert_eq_int(r["k39"], 39);
+    assert_eq_str(r["yeni"], "s");
+    r["x"] = 2;
+    assert_eq_int(p["x"], 2);
+}
+
+func genis(int i): json {
+    return {"a0": i, "a1": 1, "a2": 2, "a3": 3, "a4": 4, "a5": 5, "a6": 6, "a7": 7, "a8": 8,
+            "a9": 9, "b0": 10, "b1": 11, "b2": 12, "b3": 13, "b4": 14, "b5": 15, "b6": 16};
+}
+
+func test_genis() {
+    // 16+ anahtar: hash indeksi kalip basina paylasiliyor
+    for (int i = 0; i < 3; i++) {
+        json p = genis(i);
+        str k = "a";
+        assert_eq_int(p[k + "0"], i);
+        assert_eq_int(p[k + "9"], 9);
+        assert(p[k + "yok"] == null || p[k + "yok"] == 0, "olmayan");
+        if (i == 1) { p["c" + toString(i)] = 77; }
+        assert_eq_int(len(p), i == 1 ? 18 : 17);
+        if (i == 1) { assert_eq_int(p["c1"], 77); assert_eq_int(p["b6"], 16); }
+        else { assert(p["c1"] == null || p["c1"] == 0, "kalip kirlendi"); }
+    }
+}
+
+func test_try() {
+    json p = {"x": 1};
+    json r = p;
+    try { patlat(p); } catch (e) { assert_eq_str(e, "patladi"); }
+    assert_eq_str(yaz(r), "{\"x\": 7, \"y\": 8}");
+    json n = {"n": 0};
+    int s = 0;
+    for (int i = 0; i < 5; i++) {
+        try {
+            n["n"] = i;
+            if (i % 2 == 0) { throw "a"; }
+            n["n"] = n["n"] * 10;
+        } catch (e) { n["n"] = n["n"] + 100; }
+        s = s * 7 + n["n"];
+    }
+    assert_eq_int(n["n"], 104);
+    assert_eq_int(s, (((100 * 7 + 10) * 7 + 102) * 7 + 30) * 7 + 104);
+}
+
+func test_kalici() {
+    int w = arena_save();
+    json k = persist({"ad": "s" + toString(4), "l": [1, 2], "ic": {"d": 1}});
+    g_nesne = {"x": "t" + toString(5), "y": kur(6, "u" + toString(7))};
+    arena_drop(w);
+    for (int i = 0; i < 100; i++) { str c = "cop" + toString(i); }
+    assert_eq_str(yaz(k), "{\"ad\": \"s4\", \"l\": [1, 2], \"ic\": {\"d\": 1}}");
+    assert_eq_str(yaz(g_nesne), "{\"x\": \"t5\", \"y\": {\"x\": 6, \"y\": \"u7\", \"ic\": {\"d\": 6}}}");
+    k["ad"] = "z";
+    k["ek"] = 1;
+    assert_eq_str(yaz(k), "{\"ad\": \"z\", \"l\": [1, 2], \"ic\": {\"d\": 1}, \"ek\": 1}");
+    g_nesne["y"]["ic"]["d"] = 11;
+    assert_eq_int(g_nesne["y"]["ic"]["d"], 11);
+}
+
+async func es_kur(int i): json {
+    json p = {"i": i, "s": "a" + toString(i)};
+    await sleep_async(1);
+    p["i"] = p["i"] + 1;
+    return p;
+}
+
+func test_async() {
+    json a = await es_kur(1);
+    json b = await es_kur(5);
+    assert_eq_str(yaz(a) + yaz(b), "{\"i\": 2, \"s\": \"a1\"}{\"i\": 6, \"s\": \"a5\"}");
+}
+
+func is_parcasi(json a) {
+    int t = 0;
+    for (int i = 0; i < 2000; i++) {
+        json p = genis(i);
+        t = t + p["a0"] + p["b6"];
+        json q = {"x": i, "y": {"x": t}};
+        if (i == 1999) { push(a, q["y"]["x"]); }
+    }
+}
+
+func test_is_parcaciklari() {
+    json a1 = [];
+    json a2 = [];
+    var t1 = thread_create("is_parcasi", a1);
+    var t2 = thread_create("is_parcasi", a2);
+    thread_join(t1);
+    thread_join(t2);
+    json yerel = [];
+    is_parcasi(yerel);
+    assert_eq_int(yerel[0], 1999 * 1000 + 2000 * 16);
+}
+
+print("=== nesne kalibi ===");
+test("oku / yaz / bilesik atama", "test_oku_yaz");
+test("konum tahmini tutmayinca deger dogru", "test_konum_kacirma");
+test("takma ad ve kacis", "test_takma_ad");
+test("degerlendirme ve anahtar sirasi, yinelenen anahtar", "test_sira_ve_yinelenen");
+test("kaliptan cikma: yeni anahtar", "test_buyume");
+test("16+ anahtar, paylasilan indeks", "test_genis");
+test("try icindeki yazma catch'te gorunur", "test_try");
+test("persist ve arena", "test_kalici");
+test("async", "test_async");
+test("is parcaciklari", "test_is_parcaciklari");
+test_summary();

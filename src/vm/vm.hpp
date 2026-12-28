@@ -125,6 +125,8 @@ typedef struct Obj {
   ObjType type;            // @0 (1 bayt; codegen i8 yukler)
   uint8_t arena_allocated; // @1  1 if allocated from arena, 0 if malloc
   uint8_t is_moved;        // @2  Move semantics: 1 if ownership transferred
+                           //     OBJ_OBJECT'te NESNE_KALIPLI isareti (asagida
+                           //     NesneKalip); codegen okur, HER kurucu yazmali
   // @3  KUTULU STRUCT'IN TIP ETIKETI (2026-10-02; eskiden kullanilmayan
   //      dolgu). Yalniz OBJ_OBJECT okur: 0 = duz json nesnesi, 1..255 =
   //      aot_struct_tag_name() tablosundaki struct adi. Kutulu struct
@@ -382,6 +384,20 @@ typedef struct {
   VMValue *values;
   struct ObjIndex *index;
 } ObjObject;
+
+// KALIPLI NESNE (2026-12-28): sabit anahtarli `{"x": .., "y": ..}` literali tek
+// malloc: baslik + degerler. `values` nesnenin kendi icine, `keys` derleyicinin
+// SALT OKUNUR anahtar tablosuna bakar — ikisi de birakilmaz ve tabloya
+// yazilmaz. `capacity == count`: ilk yeni anahtar buyume yoluna duser, orasi
+// iki tamponu malloc'a kopyalayip isareti kaldirir (nesne siradanlasir).
+#define NESNE_KALIPLI 2
+typedef struct {
+  ObjObject o;
+  VMValue d[];
+} NesneKalip;
+static inline bool nesne_kalipli(const ObjObject *o) {
+  return !o->obj.arena_allocated && o->obj.is_moved == NESNE_KALIPLI;
+}
 
 // Indeks sahibinin (malloc'lu) indeksini birakir; nesne serbest birakilirken
 // keys/values ile birlikte cagrilir. Arena indeksi arena ile gider.

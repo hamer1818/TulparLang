@@ -140,6 +140,9 @@ typedef struct {
   // struct ObjArray — dizi erisiminin satir ici hizli yolu icin. Alan
   // ofsetleri runtime_bindings.cpp'deki static_assert'lerle kilitli.
   LLVMTypeRef obj_array_type;
+  // struct ObjObject ve kalipli nesne { ObjObject, [0 x VMValue] } (vm.hpp)
+  LLVMTypeRef obj_object_type;
+  LLVMTypeRef nesne_kalip_type;
   LLVMTypeRef obj_sarr_type;  // struct ObjStructArray (P1.1)
 
   // TBAA: dizi ELEMAN deposu ile ObjArray BASLIGI/VMValue yuvalari ayri

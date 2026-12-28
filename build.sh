@@ -1757,6 +1757,10 @@ TPREOF
     # kacan kutulu; analiz kapaliyken ayirma gorulmeli (pozitif kontrol).
     kapi_kuyruk "struct var kacis analizi bozuk!" bash tests/struct_kacis.sh ./tulpar
 
+    # KALIPLI JSON NESNESI (2026-12-28): kucuk {...} literali tek ayirma,
+    # kacmiyorsa sifir; sabit anahtar satir ici okunur.
+    kapi_kuyruk "json nesne kalibi bozuk!" bash tests/nesne_kalibi.sh ./tulpar
+
     # UST DUZEY MAIN-YERELI + STRUCT DIZISI SEKIL ONBELLEGI (2026-10-01):
     # yalniz main'de gorulen ad global degil; fonksiyon/lambda/try adlari
     # global; sekli degismeyen dongude baslik bir kez okunuyor (iki pozitif

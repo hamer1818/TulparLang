@@ -1455,6 +1455,7 @@ static inline bool deger_kaptan_kisa(Obj *kap, Obj *o) {
 // NOT recurse: nested containers are tracked separately, and element strings
 // are arena-owned (reclaimed by the arena rewind).
 static void obj_index_note(ObjObject *o); // json nesnesi hash indeksi (asagida)
+static ObjIndex *kalip_indeksi(ObjString **keys, int n, ObjIndex **yuva); // asagida
 
 // Async RFC A.4: kontrol noktasi icinde kurulan promise bolgede izlenir.
 // Geri sarmada YALNIZ yerine gelmis, gorevi bitmis, red kokeni olmayan ve
@@ -1476,9 +1477,11 @@ static inline void region_free_one(Obj *o) {
   }
   if (o->type == OBJ_OBJECT) {
     ObjObject *x = (ObjObject *)o;
-    free(x->keys);
-    free(x->values);
-    obj_index_release(x);
+    if (!nesne_kalipli(x)) {
+      free(x->keys);
+      free(x->values);
+    }
+    if (x->index) obj_index_release(x);
   } else if (o->type == OBJ_ARRAY) {
     free(((ObjArray *)o)->items_);
     free(((ObjArray *)o)->idata);
@@ -1620,7 +1623,7 @@ static void region_zehirle_one(Obj *o) {
   size_t boy = o->type == OBJ_PROMISE ? sizeof(ObjPromise) : sizeof(Obj);
   if (o->type == OBJ_OBJECT) {
     ObjObject *x = (ObjObject *)o;
-    if (x->keys) memset(x->keys, ARENA_ZEHIR_BAYT, sizeof(ObjString *) * (size_t)x->capacity);
+    if (x->keys && !nesne_kalipli(x)) memset(x->keys, ARENA_ZEHIR_BAYT, sizeof(ObjString *) * (size_t)x->capacity);
     if (x->values) memset(x->values, ARENA_ZEHIR_BAYT, sizeof(VMValue) * (size_t)x->capacity);
     obj_index_release(x);
     boy = sizeof(ObjObject);
@@ -2333,6 +2336,19 @@ static VMValue sarr_field_value(const ObjStructArray *a, const char *e, int f) {
 }
 static_assert((int)OBJ_STRUCT_ARRAY == 7, "OBJ_STRUCT_ARRAY = 7 olmali (codegen varsayimi)");
 static_assert((int)OBJ_DILIM == 8, "OBJ_DILIM = 8 olmali (codegen kObjDilim)");
+// Kalipli nesne: codegen (obj_object_type + [0 x VMValue]) ayni ofsetleri kurar.
+#if UINTPTR_MAX > 0xFFFFFFFFu
+static_assert(sizeof(ObjObject) == 40 && offsetof(ObjObject, count) == 8 &&
+                  offsetof(ObjObject, keys) == 16 && offsetof(ObjObject, values) == 24 &&
+                  offsetof(NesneKalip, d) == 40,
+              "ObjObject / NesneKalip yerlesimi (codegen varsayimi, 64-bit)");
+#else
+static_assert(sizeof(ObjObject) == 28 && offsetof(ObjObject, count) == 8 &&
+                  offsetof(ObjObject, keys) == 16 && offsetof(ObjObject, values) == 20 &&
+                  offsetof(NesneKalip, d) == 32,
+              "ObjObject / NesneKalip yerlesimi (codegen varsayimi, 32-bit)");
+#endif
+static_assert((int)OBJ_OBJECT == 2 && (int)OBJ_STRING == 0, "codegen varsayimi");
 static_assert(offsetof(ObjDilim, count) == 8, "ObjDilim::count @8 olmali (codegen varsayimi)");
 static_assert(offsetof(Obj, type) == 0, "Obj::type @0 olmali");
 static_assert((int)VM_VAL_INT == 0 && (int)VM_VAL_OBJ == 4,
@@ -2723,6 +2739,38 @@ static inline void persist_kayit(Obj *o) {
   else if (g_persist_toplayici) g_persist_toplayici->push_back(o);
 }
 
+// Kalipli nesnenin govdesi (vm.hpp NesneKalip): baslik tam, degerler BOS —
+// cagiran hemen yazar.
+static ObjObject *nesne_kalip_ayir(ObjString **keys, int n, ObjIndex *indeks, bool kalici) {
+  const size_t boy = sizeof(NesneKalip) + sizeof(VMValue) * (size_t)n;
+  NesneKalip *k = (NesneKalip *)(kalici ? persist_malloc(boy) : malloc(boy));
+  if (!k) return nullptr;
+  ObjObject *o = &k->o;
+  o->obj.type = OBJ_OBJECT;
+  o->obj.arena_allocated = 0;
+  o->obj.is_moved = NESNE_KALIPLI;
+  o->obj.struct_tag = 0;
+  o->obj.ref_count = 1;
+  o->count = n;
+  o->capacity = n;
+  o->keys = keys;
+  o->values = k->d;
+  o->index = indeks;
+  return o;
+}
+// `{"x": .., "y": ..}`: `keys` modulun sabit tablosu (hepsi olumsuz ve AYRI).
+// Derleyici degerleri kendisi yazar. Cagri yerinde `allockind(alloc)`: nesneyi
+// hicbir sey gormuyorsa LLVM ayirmayi siler (llvm_backend.cpp emit_nesne_kalip)
+// — bu yuzden baslik burada TAM kurulur, derleyicinin yazdigina guvenilmez.
+// 16+ anahtarda `yuva` kalibin indeksini tutar (modul global'i), yoksa null.
+extern "C" ObjObject *aot_nesne_kalip(ObjString **keys, int32_t n, ObjIndex **yuva) {
+  ObjIndex *ix = nullptr;
+  if (yuva && !(ix = __atomic_load_n(yuva, __ATOMIC_ACQUIRE))) ix = kalip_indeksi(keys, n, yuva);
+  ObjObject *o = nesne_kalip_ayir(keys, n, ix, false);
+  region_track((Obj *)o);
+  return o;
+}
+
 static ObjString *aot_persist_string_obj(ObjString *src) {
   ObjString *p = (ObjString *)persist_malloc(sizeof(ObjString) + src->length + 1);
   if (!p) return src;
@@ -2822,6 +2870,14 @@ VMValue aot_persist(VMValue v) {
   }
   if (IS_OBJECT(v)) {
     ObjObject *src = AS_OBJECT(v);
+    if (nesne_kalipli(src)) {
+      ObjObject *k = nesne_kalip_ayir(src->keys, src->count, src->index, true);
+      if (!k) return v;
+      k->obj.struct_tag = src->obj.struct_tag;
+      for (int i = 0; i < src->count; i++) k->values[i] = aot_persist(src->values[i]);
+      persist_kayit((Obj *)k);
+      return VM_OBJ((Obj *)k);
+    }
     ObjObject *dst = (ObjObject *)persist_malloc(sizeof(ObjObject));
     if (!dst) return v;
     dst->index = nullptr;
@@ -2837,8 +2893,8 @@ VMValue aot_persist(VMValue v) {
       dst->keys = (ObjString **)persist_malloc(sizeof(ObjString *) * n);
       dst->values = (VMValue *)persist_malloc(sizeof(VMValue) * n);
       for (int i = 0; i < n; i++) {
-        dst->keys[i] =
-            src->keys[i] ? aot_persist_string_obj(src->keys[i]) : nullptr;
+        ObjString *k = src->keys[i];  // olumsuz anahtar (sabit) paylasilir
+        dst->keys[i] = !k || k->obj.ref_count >= (1 << 28) ? k : aot_persist_string_obj(k);
         dst->values[i] = aot_persist(src->values[i]);
       }
     } else {
@@ -3136,10 +3192,9 @@ TULPAR_NOINLINE static VMValue aot_tasi(VMValue v, int dk) {
     sira.pop_back();
     if (o->type == OBJ_OBJECT) {
       ObjObject *x = (ObjObject *)o;
-      for (int i = 0; i < x->count; i++) {
-        x->keys[i] = (ObjString *)indir((Obj *)x->keys[i]);
-        indir_deger(x->values[i]);
-      }
+      if (!nesne_kalipli(x))  // kalibin anahtarlari olumsuz, tablosu salt okunur
+        for (int i = 0; i < x->count; i++) x->keys[i] = (ObjString *)indir((Obj *)x->keys[i]);
+      for (int i = 0; i < x->count; i++) indir_deger(x->values[i]);
     } else if (ObjArray *a = (ObjArray *)o; a->idata) {
       if (a->elem_bits != ARR_ELEM_STR) continue;
       ObjString **t = (ObjString **)a->idata;
@@ -4404,8 +4459,10 @@ void aot_array_set_raw_fast(ObjArray *arr, int64_t index, VMValue value) {
 //     isaretciyi paylasirsa kopya onu yok sayar, yalniz sahibi degistirir ve
 //     birakir. Arena nesnesinin indeksi arenadan (arena ile gider), digerleri
 //     malloc'tan (obj_index_release).
+//   * Kalipli nesnelerin (vm.hpp NesneKalip) indeksi KALIBA aittir: `owner`
+//     anahtar tablosunun adresi, ilk nesnede bir kez kurulur, hic birakilmaz.
 struct ObjIndex {
-  const ObjObject *owner;
+  const void *owner;
   int32_t cap;      // 2'nin kuvveti
   int32_t covered;  // keys[0..covered) indekste
   uint8_t heap;     // 1: malloc, 0: arena
@@ -4448,6 +4505,10 @@ static inline bool obj_key_eq(const ObjString *k, const char *key, size_t len) {
   memcpy(&x, a + n - 8, 8); // son 8 bayt (oncekiyle ortusebilir)
   memcpy(&y, key + n - 8, 8);
   return x == y;
+}
+
+static inline bool obj_index_gecerli(const ObjObject *o, const ObjIndex *ix) {
+  return ix && (ix->owner == o || ix->owner == (const void *)o->keys) && ix->covered <= o->count;
 }
 
 void obj_index_release(ObjObject *o) {
@@ -4593,6 +4654,22 @@ static void obj_index_note_h(ObjObject *o, uint32_t last_h, bool has_last) {
 
 static void obj_index_note(ObjObject *o) { obj_index_note_h(o, 0, false); }
 
+// Kalibin indeksi: gecici bir nesneyle kurulur, sahibi anahtar tablosu olur.
+// Iki thread ayni anda kurarsa ikisi de gecerli; kaybeden kendininkini birakir.
+TULPAR_NOINLINE static ObjIndex *kalip_indeksi(ObjString **keys, int n, ObjIndex **yuva) {
+  ObjObject g = {};
+  g.count = g.capacity = n;
+  g.keys = keys;
+  obj_index_note(&g);
+  ObjIndex *ix = g.index, *eski = nullptr;
+  if (!ix) return nullptr;
+  ix->owner = keys;
+  if (__atomic_compare_exchange_n(yuva, &eski, ix, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    return ix;
+  free(ix);
+  return eski;
+}
+
 // OKUMA yolu: hicbir sey yazmaz. -1 = yok. `*h_out` verilirse indeks varken
 // hesaplanan hash oraya yazilir (`*h_ok` = 1) — yazma yolu eklemede onu
 // yeniden kullanir. Ikisi de cagiranin YIGIN degiskeni; nesneye yazilmaz.
@@ -4600,7 +4677,7 @@ static int obj_find_h(const ObjObject *o, const char *key, uint32_t *h_out,
                       bool *h_ok) {
   const ObjIndex *ix = o->index;
   int start = 0;
-  if (ix && ix->owner == o && ix->covered <= o->count) {
+  if (obj_index_gecerli(o, ix)) {
     size_t len;
     uint32_t h = obj_key_hash(key, &len);
     if (h_out) { *h_out = h; *h_ok = true; }
@@ -4616,10 +4693,12 @@ static int obj_find_h(const ObjObject *o, const char *key, uint32_t *h_out,
   // Ilk harf elemesi: kucuk nesnede (Wings istegi, 7-11 anahtar) aramanin
   // cogu tutmayan anahtarlar icin strcmp cagrisiydi.
   const char c0 = key[0];
-  for (int i = start; i < o->count; i++)
-    if (o->keys[i] && o->keys[i]->chars[0] == c0 &&
-        strcmp(o->keys[i]->chars, key) == 0)
-      return i;
+  for (int i = start; i < o->count; i++) {
+    const ObjString *k = o->keys[i];
+    if (!k) continue;
+    if (k->chars == key) return i;  // sabit anahtar: programda tek nesne
+    if (k->chars[0] == c0 && strcmp(k->chars, key) == 0) return i;
+  }
   return -1;
 }
 
@@ -4695,6 +4774,17 @@ static ObjString *obj_key_alloc(ObjObject *obj, const char *key, int len) {
   return p ? p : aot_allocate_string(key, len);
 }
 
+// Kalipli nesneye yeni anahtar: tamponlar malloc'a, nesne siradanlasir.
+TULPAR_NOINLINE static void nesne_kaliptan_cik(ObjObject *o, int cap) {
+  ObjString **k = (ObjString **)malloc(sizeof(ObjString *) * (size_t)cap);
+  VMValue *d = (VMValue *)malloc(sizeof(VMValue) * (size_t)cap);
+  memcpy(k, o->keys, sizeof(ObjString *) * (size_t)o->count);
+  memcpy(d, o->values, sizeof(VMValue) * (size_t)o->count);
+  o->keys = k;
+  o->values = d;
+  o->obj.is_moved = 0;
+}
+
 static void obj_append(ObjObject *obj, ObjString *keyObj, VMValue value,
                        uint32_t h = 0, bool has_h = false) {
   if (obj->count >= obj->capacity) {
@@ -4709,6 +4799,8 @@ static void obj_append(ObjObject *obj, ObjString *keyObj, VMValue value,
       }
       obj->keys = new_keys;
       obj->values = new_values;
+    } else if (nesne_kalipli(obj)) {
+      nesne_kaliptan_cik(obj, obj->capacity);
     } else {
       obj->keys =
           (ObjString **)realloc(obj->keys, sizeof(ObjString *) * obj->capacity);
@@ -4836,6 +4928,24 @@ void vm_set_element_ptr(VM *vm, VMValue *target, VMValue *index,
     return;
   }
   vm_set_element(vm, *target, *index, *value);
+}
+
+// Sabit anahtarli erisimin yavas yolu (codegen emit_nesne_oku / _yaz).
+// Hedef etiketi + yuku ayri gelir: derleyici `nesne`yi nocapture isaretliyor
+// (isaretci cagridan sonra SAKLANMAZ), bellekteki bir VMValue ile bu soylenemez.
+static VMValue nesne_hedef(int32_t tur, int64_t yuk, void *nesne) {
+  VMValue h = VM_INT(yuk);
+  h.type = (VMValueType)tur;
+  if (tur == (int32_t)VM_VAL_OBJ) AS_OBJ(h) = (Obj *)nesne;
+  return h;
+}
+extern "C" void aot_nesne_al(VMValue *sonuc, int32_t tur, int64_t yuk, void *nesne,
+                             ObjString *ad) {
+  *sonuc = vm_get_element(nesne_hedef(tur, yuk, nesne), VM_OBJ((Obj *)ad));
+}
+extern "C" void aot_nesne_koy(int32_t tur, int64_t yuk, void *nesne, ObjString *ad,
+                              VMValue *deger) {
+  vm_set_element(nullptr, nesne_hedef(tur, yuk, nesne), VM_OBJ((Obj *)ad), *deger);
 }
 
 // Asagidaki struct dizisi yedegi icin (tanimlari daha asagida).
@@ -6796,6 +6906,8 @@ void vm_object_set_aot_wrapper(void *vm, ObjObject *obj, char *key,
       }
       obj->keys = new_keys;
       obj->values = new_values;
+    } else if (nesne_kalipli(obj)) {
+      nesne_kaliptan_cik(obj, new_cap);
     } else {
       obj->keys = (ObjString **)realloc(obj->keys, sizeof(ObjString *) * new_cap);
       obj->values = static_cast<VMValue*>(realloc(obj->values, sizeof(VMValue) * new_cap));
@@ -10238,6 +10350,7 @@ ObjObject *aot_http_make_obj(int initial_capacity) {
   ObjObject *o = (ObjObject *)aot_arena_alloc(sizeof(ObjObject));
   o->obj.type = OBJ_OBJECT;
   o->obj.arena_allocated = 1;
+  o->obj.is_moved = 0;
   o->obj.struct_tag = 0;
   o->capacity = initial_capacity > 0 ? initial_capacity : 4;
   o->count = 0;
@@ -14174,6 +14287,7 @@ static VMValue parse_json_object(const char **p, const char *end) {
   ObjObject *obj = (ObjObject *)aot_arena_alloc(sizeof(ObjObject));
   obj->obj.type = OBJ_OBJECT;
   obj->obj.arena_allocated = 1;
+  obj->obj.is_moved = 0;
   obj->obj.struct_tag = 0;
   obj->capacity = 8;
   obj->count = 0;
