@@ -13,6 +13,11 @@ tag still works;
 
 ## [Unreleased]
 
+### Hızlandı — büyük sözlükler
+
+- Büyük `json` sözlüğünün tabloları Linux'ta 2 MB'lık sayfalar istiyor, anahtar karşılaştırması satır içi. 1 milyon
+  dizgi anahtarlı ekleme + arama (`benchmarks/fair/hashmap`) aynı makinede 280 → 187 ms, C 237 ms; bellek aynı (66 MB).
+
 ### Eklendi — dosya ve klasör işlevleri
 
 - `delete_file`, `delete_dir` (yalnız boş), `delete_tree`, `move_file`, `copy_file`, `list_dir`, `is_dir`, `is_file`,
