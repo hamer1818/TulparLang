@@ -421,6 +421,7 @@ VMValue aot_db_query(VMValue dbVal, VMValue sqlVal) {
     ObjObject *row = (ObjObject *)aot_arena_alloc(sizeof(ObjObject));
     row->obj.type = OBJ_OBJECT;
     row->obj.struct_tag = 0;
+    row->obj.is_moved = 0;
     row->obj.arena_allocated = 1;
     row->capacity = col_count;
     row->count = 0;
@@ -568,6 +569,7 @@ VMValue aot_db_query_params(VMValue dbVal, VMValue sqlVal, VMValue paramsVal) {
     ObjObject *row = (ObjObject *)aot_arena_alloc(sizeof(ObjObject));
     row->obj.type = OBJ_OBJECT;
     row->obj.struct_tag = 0;
+    row->obj.is_moved = 0;
     row->obj.arena_allocated = 1;
     row->capacity = col_count;
     row->count = 0;

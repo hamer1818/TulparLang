@@ -2823,3 +2823,99 @@ Son satır 26 Aralık'taki 91 → 157 ms olayının kendisi: tek ikiliyle bakıl
 **Kapılar:** `tests/metin_gezme.test.tpr` (anlam; aynı karşılaştırmanın çağrılı yolunu ölçüt alır), `tests/metin_gezme.sh`
 (yapı, kapatma anahtarı `TULPAR_NO_METIN_GEZ=1`, ayırma, iki sabotaj). Eski/yeni rastgele A/B: 320 program, fark yok
 (sabotajla 25 programın 22'si farklı).
+
+## Küçük `json` nesnesi — 150 → 7 ms (2026-12-28)
+
+`for (...) { json p = {"x": i, "y": i + 1, "ad": "a"}; s = s + p["x"] + p["y"]; }`, 2M tur (Xeon sanal makine, en iyi
+CPU süresi). Callgrind: tur başına 1632 komut; hesabın kendisi bir avuç. Gerisi üç `malloc` + `free` (başlık, anahtar
+ve değer tamponu), anahtar başına bir arena dizgisi, bölge kümesine kayıt ve `strcmp`'li arama.
+
+**Kalıplı nesne** (`llvm_backend.cpp` "KALIPLI JSON NESNESI"). Literalin anahtarları derleme anında belli:
+
+- her anahtar adı modülde tek, ölümsüz bir `ObjString` global'i; anahtar dizisi salt okunur tablo;
+- literal = tek ayırma (`aot_nesne_kalip`: başlık + değerler) + değer saklamaları. 16+ anahtarda hash indeksi kalıp
+  başına bir kez kurulup paylaşılıyor;
+- `p["x"]` önce **beklenen konuma** bakar (tahmin: aynı adlı değişkenin literali, yoksa çoğunluk). Oradaki anahtar
+  *işaretçisi* aynı global ise değer orada; değilse eski arama. İşaretçi eşitliği yeter: ölümsüz anahtar nesneye ancak
+  içeriği yokken eklenir, yani hep ilk eşleşmedir. Yinelenen anahtarlı literal eski yolda;
+- kaçış analizi ayrıca yazılmadı: çağrı `allockind(alloc)` taşıdığı için LLVM, kimsenin görmediği nesnenin ayırmasını
+  saklamalarıyla siler (kullanıcı fonksiyonu satır içi açılınca da).
+
+| Program | önce | sonra | C |
+| --- | ---: | ---: | ---: |
+| literal + iki okuma, 2M | 150 ms | 7,4 ms | 36 ms |
+| aynısı fonksiyonda, 2M | 158 ms | 8,6 ms | |
+| fonksiyondan dönen + `json` parametre, 1M | 113 ms | 33 ms | |
+| diziye `push`, sonra oku/yaz, 1M | 421 ms, 369 MB | 125 ms, 125 MB | |
+| iç içe literal, 1M | 165 ms | 49 ms | |
+| 8 anahtar, 1M | 338 ms, 446 MB | 75 ms, 171 MB | |
+| 20 anahtar, 250k | 275 ms, 451 MB | 37 ms, 91 MB | |
+| güncelleme + yeni anahtar, 1M | 251 ms | 78 ms | |
+
+C karşılığı bilerek `volatile` işaretçiyle `malloc` + `strdup` yapıyor; ayırma silindiği için Tulpar onu geçiyor.
+
+**Ayırmanın silinmesini bozan üç şey** (üçü de "kod doğru, ayırma duruyor" diye göründü):
+
+1. `values` alanına nesnenin kendi içini yazmak: LLVM nesneyi kendine saklanmış sayar. Yazılmıyor; okuyan taraf
+   `is_moved == 2` ise adresi kendisi hesaplıyor.
+2. Hiç koşmayan yavaş kolun nesneyi bir çağrıya vermesi: aradaki `s + p["x"]` genel toplaması başlığı değiştirebilir
+   sanılıyor, ikinci okuma katlanmıyor. Yavaş yol nesneyi `nocapture` alıyor (`aot_nesne_al/koy`).
+3. Değeri bütün `VMValue` olarak okumak: hiç yazılmamış dolgu alanının yüklemesi nesneyi canlı tutuyor. Etiket ve yük
+   ayrı okunuyor.
+
+**Dikkat:** `try` öncesi görünür yerellerin nesneleri "görülmüş" sayılıyor (`emit_nesne_gorunur`); yoksa gövdedeki
+`p["x"] = 2` ölü saklama sayılıp `catch`'te eski değer okunurdu (Tuzaklar 7i'nin yığın dışı karşılığı).
+`mem_stats()` çağıran programda ayırma silinmez, sayaçlar doğru kalsın diye. Yeni bir fırlatan runtime çağrısı
+`firlatabilir` listesine girmeli: unutulunca hata satırı sessizce kayboldu, rastgele karşılaştırma yakaladı.
+
+**Hızlanmayan:** boş `{}`'e tek tek eklenerek kurulan ya da `fromJson`'dan gelen nesne (anahtarları ölümsüz değil),
+hesaplanan anahtar (`p[k]`). `benchmarks/fair`'in 13 programının IR'ı bayt bayt aynı. `TULPAR_NO_NESNE_KALIP=1`
+kapatır; kapı `tests/nesne_kalibi.sh`, anlam `tests/nesne_kalibi.test.tpr`.
+
+## `bool[]` kutusuz — eleman başına 1 bayt (2026-12-28)
+
+(Xeon 2,3 GHz 4 çekirdek sanal makine, LLVM 18, en iyi 11. Bellek küçük bir C başlatıcıyla: Python'dan ölçmek
+`ru_maxrss`'e harness'in 13,8 MB'ını taban koyuyor ve küçük değerleri gizliyordu.)
+
+| Program (`bool[]`, 5M aksi yazılmadıkça) | önce | sonra | bellek |
+|---|--:|--:|---|
+| elek, `push` ile (C `-O2`: 33,1 ms / 6,6 MB; aynı program `int[]`: 63,5 / 22,1) | 283,9 ms | 41,2 | 79,2 → 7,9 MB |
+| elek ×3, `array_fill(n, true)`, `bool[]` parametre | 741,5 | 84,9 | 78,8 → 7,7 MB |
+| global dizi | 237,3 | 15,3 | 79,2 → 7,8 MB |
+| `for (x in a)` | 211,4 | 36,2 | 79,3 → 7,9 MB |
+| `var a = array_fill(n, true)` | 117,5 | 38,3 | 79,2 → 7,8 MB |
+| doğrusal elek | 99,8 | 40,2 | 80,8 → 9,2 MB |
+| ızgara BFS (490k, ×5) | 9,2 | 3,2 | |
+| özyineli DFS (200k, ×20) | 53,5 | 24,6 | |
+| yaşam oyunu 400², 20 tur | 41,5 | 14,9 | |
+| 11 vezir | 13,5 | 10,1 | |
+| `json` içinde `g[i][j]`, 1000² | 39,1 | 22,5 | 18,2 → 4,0 MB |
+| 1M × `[true, false, i % 2 == 0]` | 32,6 | **35,4** | kısa karma literal ~%9 yavaş |
+
+`benchmarks/fair`: 13 programda gerileme yok; `hashmap`/`matmul` komut sayısı aynı (callgrind).
+
+- **Depo:** `ARR_ELEM_BOOL` (-1), eleman başına 1 bayt (kutulu: 16). İlk `push`, literal, `array_fill`,
+  `fromJson` seçer; bool olmayan bir değer yazılınca dizi kutuya çevrilir, eleman türleri korunur
+  (`a[0] = 1` → `[1, true]`). Bit paketleme bilerek yok: ayrı elemanlara yazan iki thread aynı bayta dokunurdu.
+- **Okuma/yazma satır içi:** kanıtlı döngüde tek `i8` erişimi; şekil önbelleğinde sınır + etiket; genel yolda
+  `bool[]` adında ilk sınav, türü bilinmeyen adda (`json`, `g[i][j]`) zincirin sonunda. `int[]`/`float[]`
+  bildirilmiş adda bool bloğu **yok** (sıcak int kodu büyümesin; oraya düşen bool deposu yavaş yoldan doğru çalışır).
+- **`bool[]` parametresi `.s` gövdesine girer** (`gez(sol, sag, bool[] g)`); yazılan değer kesin bool olmalı
+  (sabit, `!x`, karşılaştırma, `&&`/`||`, eleman). Kutulu bağlamdaki `!g[v]`, `a[i] && …` da artık `.s`de tek sınavlı
+  (`int[]` için de — orada genel yola düşüyordu).
+- **Yazma kanıtının takma ad kısmı:** `y[i] = i > 1`, `y` bir `int[]`'in başka adıysa onu kutular. Kanıt, yazılan
+  her türün hedefini listeler; karşı türün hedefi döngü başında **öteki depo türünde sınanmış** bir dizi değilse
+  sürüm kurulmaz (iki dizi iki ayrı depo türündeyse aynı nesne olamaz).
+
+**Tuzak — eski derleyici + yeni runtime:** bağlayıcı arşivi önce geliştirme ağacında arıyor. Worktree'nin içinden
+koşan *taban* derleyici worktree'nin yeni `libtulpar_runtime.a`'sını bağladı ve -1 deposunu 64-bit int sanıp sessizce
+yanlış sonuç verdi. A/B ölçümünü derleyicinin ağacı dışındaki bir dizinden koş.
+
+**Açık kalan:** `bool[]` yerel/parametre skalerinden (`bool d`) `.s` içinde yazma `.f`/`.n`de kalır.
+
+**Kısa vadeli not:** ilk tampon 64 bayt = 64 eleman. `push` ile karışan dizide kutulu kapasite `2n + 2`ye
+kırpılır; elemana yazarak karışan (`a[0] = 5`) dizide kapasite korunur (`arr_debox` sözleşmesi), yani kısa dizi
+~1 KB kutulu tampon alır.
+
+**Kapılar:** `tests/bool_dizisi.test.tpr` (anlam), `tests/bool_dizisi.sh` (depo bayt/eleman, IR, kapatma anahtarı,
+iki sabotaj). Kapatma: `TULPAR_NO_BOOL_DIZI=1` (derlerken satır içi yolları, çalışırken depoyu).

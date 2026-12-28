@@ -187,4 +187,17 @@ void llvm_init_types(LLVMBackend *backend) {
       LLVMInt32TypeInContext(ctx), // hash
   };
   LLVMStructSetBody(backend->obj_string_type, str_elements, 3, 0);
+
+  // --- ObjObject (json nesnesi) ve kalipli nesne (vm.hpp NesneKalip) ---
+  // 64-bit: count@8 capacity@12 keys@16 values@24 index@32, sizeof 40, degerler
+  // @40; wasm32: keys@16 values@20 index@24, sizeof 28, degerler @32 (VMValue
+  // 8'e hizali). Ofsetler sembolik; runtime_bindings.cpp static_assert'leri.
+  LLVMTypeRef i8p = LLVMPointerType(LLVMInt8TypeInContext(ctx), 0);
+  LLVMTypeRef nesne_el[] = {backend->obj_type, LLVMInt32TypeInContext(ctx),
+                            LLVMInt32TypeInContext(ctx), i8p, i8p, i8p};
+  backend->obj_object_type = LLVMStructCreateNamed(ctx, "struct.ObjObject");
+  LLVMStructSetBody(backend->obj_object_type, nesne_el, 6, 0);
+  LLVMTypeRef kalip_el[] = {backend->obj_object_type, LLVMArrayType(backend->vm_value_type, 0)};
+  backend->nesne_kalip_type = LLVMStructCreateNamed(ctx, "struct.NesneKalip");
+  LLVMStructSetBody(backend->nesne_kalip_type, kalip_el, 2, 0);
 }

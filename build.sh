@@ -1752,10 +1752,15 @@ TPREOF
     kapi_kuyruk "sayi dizileri kutusuz baslamiyor!" bash tests/sayi_dizisi.sh ./tulpar
     kapi_kuyruk "sabit boylu global float dizisi bozuk!" bash tests/sabit_dizi.sh ./tulpar
     kapi_kuyruk "metin gezme (t[i], ord, tek harf ==) satir ici degil!" bash tests/metin_gezme.sh ./tulpar
+    kapi_kuyruk "bool dizileri 1 baytlik / satir ici degil!" bash tests/bool_dizisi.sh ./tulpar
 
     # STRUCT `var` KACIS ANALIZI (K064): kacmayan `var q = mk()` ayirmasiz,
     # kacan kutulu; analiz kapaliyken ayirma gorulmeli (pozitif kontrol).
     kapi_kuyruk "struct var kacis analizi bozuk!" bash tests/struct_kacis.sh ./tulpar
+
+    # KALIPLI JSON NESNESI (2026-12-28): kucuk {...} literali tek ayirma,
+    # kacmiyorsa sifir; sabit anahtar satir ici okunur.
+    kapi_kuyruk "json nesne kalibi bozuk!" bash tests/nesne_kalibi.sh ./tulpar
 
     # UST DUZEY MAIN-YERELI + STRUCT DIZISI SEKIL ONBELLEGI (2026-10-01):
     # yalniz main'de gorulen ad global degil; fonksiyon/lambda/try adlari

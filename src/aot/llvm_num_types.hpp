@@ -46,6 +46,7 @@ struct NumEnv {
   // Bu `int[]`in elemanlari KESIN int mi (sabit sekilli govde: giriste
   // kutusuz int depoda oldugu sinandi)? Varsayilan hayir: icinde float
   // olabilir, eleman DYN.
+  // Sabit sekilli ad: elemani KESIN bildirilen turde (int[] / bool[]).
   virtual bool int_elems(const char *) const { return false; }
 };
 
@@ -100,12 +101,15 @@ bool num_global_stores_numeric(ASTNode_C *program, const char *name,
 //   * her eleman yazmasi bu dizilerden birine ve degeri i32'ye SIGIYOR (ayni
 //     dizilerden okunan deger, kucuk sabit, `x % C`, ya da butun yazmalari
 //     boyle olan yerel) — yani genisletme de kutulama da olamaz;
+//   * `bool[]` parametresi (bool_dizi; 1 baytlik depo) ayni kurallarla: yazilan
+//     deger KESIN bool (sabit, `!x`, karsilastirma, `&&`/`||`, ayni turden
+//     eleman);
 //   * saf olmayan yerlesik, kapanis, try/throw, for-in, push... yok (izinli
 //     dugum listesi; tanimadigi her sey ret).
 struct NumPinPlan {
   bool ok = false;
   const char *why = nullptr;       // ret nedeni (TULPAR_DBG_TE)
-  std::vector<int> arrays;         // `int[]` parametre siralari
+  std::vector<int> arrays;         // `int[]` / `bool[]` parametre siralari
   std::vector<ASTNode_C *> calls;  // kullanici fonksiyonu cagrilari
   bool loops = false;
   bool others = false;             // baska bir diziden de okuyor
@@ -115,7 +119,7 @@ struct NumPinPlan {
 void num_pin_plan(ASTNode_C *fn, const FnNumInfo &info, const NumEnv &outer,
                   ASTNode_C *(*callee)(const char *name, void *ctx),
                   int (*pure)(const char *name, void *ctx), void *ctx,
-                  NumPinPlan *out);
+                  bool bool_dizi, NumPinPlan *out);
 
 // SABIT BOYLU GLOBAL FLOAT DIZISI (2026-12-26). `float[] x = array_fill(5, 0.0);`
 // ya da `float[] k = [0.5, 1.0];` ust duzeyde bir kez kuruluyor ve programin

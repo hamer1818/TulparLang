@@ -17,3 +17,5 @@ while (i < 100000) {
     i = i + 1;
 }
 print(toString(n));
+// Zirve RSS program BITMEDEN okunuyor: harness satiri gorur, VmHWM okur, birakir.
+input();

@@ -569,10 +569,10 @@ VM *vm_create() {
   case OBJ_OBJECT: {
     ObjObject *o = (ObjObject *)obj;
     // keys and values are always malloc'd
-    if (o->keys)
+    if (!nesne_kalipli(o)) {
       free(o->keys);
-    if (o->values)
       free(o->values);
+    }
     obj_index_release(o);
     if (!from_arena)
       free(o);
@@ -847,6 +847,7 @@ ObjObject *vm_allocate_object(VM *vm) {
       (ObjObject *)allocate_object(vm, sizeof(ObjObject), OBJ_OBJECT);
   obj->count = 0;
   obj->capacity = 0;
+  obj->obj.is_moved = 0;
   obj->keys = nullptr;
   obj->values = nullptr;
   obj->index = nullptr;

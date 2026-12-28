@@ -2875,3 +2875,9 @@ sayılmalı, (2) aynı fd'yi okuyan **her** yol önce o tampona bakmalı.
 **Aynı turda:** art arda gelen isteğin kalanı ayrı bir ayrıştırma yolundan geçiyor, `max_body` orada denetlenmiyordu
 (413 yerine 200; `main`'de 2026-11-26'dan beri). Sınır denetimi olan ayrıştırmanın ikinci kopyasını yazma.
 Kapı: `tests/wings_toplu_gonderim_smoke.py`. [[Wings Serve Modes]]
+
+## 7au. Kabuk kapısında `[ "$(wc -w …)" = 3 ]` Linux'ta yeşil, macOS'ta kırmızı (2026-12-28)
+
+BSD `wc` sayıyı boşlukla dolduruyor (`"       3"`); metin karşılaştırması tutmaz. Aynı gün iki PR'ın macOS işini
+düşürdü (`metin_gezme.sh`, `nesne_kalibi.sh`). **Kural:** sayıları `-eq` ile karşılaştır (dolguyu yutar).
+Push'tan önce yerelde dene: PATH'in başına çıktıyı dolduran bir `wc` sarmalayıcısı koyup yeni kapıyı onunla koş.

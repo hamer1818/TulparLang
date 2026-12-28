@@ -13,6 +13,19 @@ tag still works;
 
 ## [Unreleased]
 
+### Hızlandı — küçük `json` nesneleri
+
+- `{"x": i, "y": j}` gibi sabit anahtarlı literaller artık tek bellek ayırmasıyla kuruluyor, `p["x"]` arama yapmadan
+  okunuyor; nesne bulunduğu yerden dışarı çıkmıyorsa hiç ayrılmıyor. Ölçülen programların çoğunda 3–7 kat, dışarı çıkmayan
+  nesnede 20 kat hızlı; saklanan nesneler 2,6–5 kat az yer tutuyor. Anlam değişmedi; `fromJson`'dan gelen ya da
+  boş `{}`'e eklenerek kurulan nesnelerde hız eskisi gibi.
+
+### Hızlandı — `bool[]`
+
+- Bütün elemanları `bool` olan diziler eleman başına 16 yerine 1 bayt tutuyor, okuma/yazma/`push` satır içi. 5M'lik
+  elek 284 → 41 ms (C: 33 ms), bellek 79 → 8 MB. `bool[]` alan özyineli fonksiyonlar (DFS) ~2 kat hızlı. Anlam
+  değişmedi: `bool` olmayan bir değer yazılan dizi eskisi gibi karışık olur. Kapatma: `TULPAR_NO_BOOL_DIZI=1`.
+
 ### Hızlandı — metni harf harf gezmek
 
 - `t[i]`, `ord(t[i])`, `ord(t, i)`, `t[i] == "x"`, `c >= "a"`, `for (c in t)`, `length(t)` ve `chr(k)` artık runtime

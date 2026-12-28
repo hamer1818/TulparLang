@@ -140,6 +140,9 @@ typedef struct {
   // struct ObjArray — dizi erisiminin satir ici hizli yolu icin. Alan
   // ofsetleri runtime_bindings.cpp'deki static_assert'lerle kilitli.
   LLVMTypeRef obj_array_type;
+  // struct ObjObject ve kalipli nesne { ObjObject, [0 x VMValue] } (vm.hpp)
+  LLVMTypeRef obj_object_type;
+  LLVMTypeRef nesne_kalip_type;
   LLVMTypeRef obj_sarr_type;  // struct ObjStructArray (P1.1)
 
   // TBAA: dizi ELEMAN deposu ile ObjArray BASLIGI/VMValue yuvalari ayri
@@ -170,6 +173,10 @@ typedef struct {
     // 1 ise len_slot dongu basinda KESIN dolduruldu (dizi degilse bile
     // aot_len ile) -> kullanim yerinde dal da cagri da gerekmiyor.
     int len_eager;
+    // `bool[]` bildirilmis ad: yuvalar 1 baytlik MANTIK depoya gore dolduruldu
+    // (is32_slot burada "depo bool" demek; surum kosulu degismez). Erisimler
+    // emit_shape_bool_load/store ile, sonuc BOOL etiketli.
+    int is_bool;
   };
   ArrShapeEntry shape_cache[4];
   int shape_count;
@@ -192,7 +199,7 @@ typedef struct {
   // bilinmeyen etkileri BUTUN fonksiyonu kirletiyor ve `len` kullanmayan
   // sicak dongular de bedelini oduyordu (olculdu: sieve 9,07 -> 9,60).
   // [eager][want]  want: 0 = 64-bit varsay, 1 = 32-bit varsay, 2 = varsayma
-  LLVMValueRef fn_shape_refill[2][3];
+  LLVMValueRef fn_shape_refill[2][4];
   // Su an uretilen kodun ELEMAN GENISLIGI VARSAYIMI:
   //   1  -> dizi 32-bit (dongunun HIZLI surumu icindeyiz)
   //   0  -> dizi 64-bit (GENEL surum)

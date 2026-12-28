@@ -265,6 +265,8 @@ struct IntCtx {
 static const double kI32Min = -2147483648.0;
 static const double kI32Max = 2147483647.0;
 
+static bool bool_dizisi(const char *ad);
+
 struct IRange {
   double lo, hi;
 };
@@ -325,7 +327,7 @@ static bool expr_int_range(ASTNode_C *n, IntCtx *ic, IRange *r) {
                        : (n->left && n->left->type == AST_IDENTIFIER) ? n->left->name
                                                                       : nullptr;
     if (!base || !n->index || n->index->type != AST_IDENTIFIER || !n->index->name ||
-        !ic->ivar || strcmp(n->index->name, ic->ivar) != 0)
+        !ic->ivar || strcmp(n->index->name, ic->ivar) != 0 || bool_dizisi(base))
       return false;
     if (!note_arr_read(ic, base)) return false;
     r->lo = kI32Min;
@@ -439,8 +441,55 @@ static bool expr_int_range(ASTNode_C *n, IntCtx *ic, IRange *r) {
   }
 }
 
+// ---- `bool[]` (2026-12-28) --------------------------------------------------
+// 1 baytlik depoda yazma kaniti: deger KESIN bool. `X[i]` (X bool[], kanitli),
+// `true`/`false`, `!x`, `&&`/`||` ve iki tarafi da kanitli int (ya da ikisi de
+// bool) olan karsilastirma — hepsinin sonucu BOOL etiketli, istisnasiz.
+static int (*g_bool_dizi_fn)(const char *, void *) = nullptr;
+static void *g_bool_dizi_ctx = nullptr;
+extern "C" void tulpar_bool_dizi_sor(int (*fn)(const char *, void *), void *ctx) {
+  g_bool_dizi_fn = fn;
+  g_bool_dizi_ctx = ctx;
+}
+static bool bool_dizisi(const char *ad) {
+  return ad && g_bool_dizi_fn && g_bool_dizi_fn(ad, g_bool_dizi_ctx) != 0;
+}
+static bool expr_bool(ASTNode_C *n, IntCtx *ic) {
+  if (!n || !g_bool_dizi_fn) return false;
+  if (n->type == AST_BOOL_LITERAL) return true;
+  if (n->type == AST_UNARY_OP) return n->op == TOKEN_BANG;
+  if (n->type == AST_ARRAY_ACCESS) {
+    const char *base = n->name ? n->name
+                       : (n->left && n->left->type == AST_IDENTIFIER) ? n->left->name
+                                                                      : nullptr;
+    return bool_dizisi(base) && n->index && n->index->type == AST_IDENTIFIER &&
+           n->index->name && ic->ivar && strcmp(n->index->name, ic->ivar) == 0 &&
+           note_arr_read(ic, base);
+  }
+  if (n->type != AST_BINARY_OP) return false;
+  switch (n->op) {
+  case TOKEN_AND:
+  case TOKEN_OR:
+    return true;
+  case TOKEN_EQUAL:
+  case TOKEN_NOT_EQUAL:
+    if (expr_bool(n->left, ic)) return expr_bool(n->right, ic);
+    break;
+  case TOKEN_LESS:
+  case TOKEN_GREATER:
+  case TOKEN_LESS_EQUAL:
+  case TOKEN_GREATER_EQUAL:
+    break;
+  default:
+    return false;
+  }
+  IRange a, b;
+  return expr_int_range(n->left, ic, &a) && expr_int_range(n->right, ic, &b);
+}
+
 struct WriteCtx {
   IntCtx ic;
+  TulparWriteProof *wp;   // hedef listeleri (NULL: bool yazma kabul edilmez)
   bool unsafe;
   bool need_limit;   // bir yazma ancak ivar_hi kucultulurse sigiyor
   // K201: govdenin ILK deyimi `A[i] = e` ise ve e sigmiyorsa hizli surumde
@@ -461,9 +510,29 @@ static const char *write_target_base(ASTNode_C *n) {
   return (t->left && t->left->type == AST_IDENTIFIER) ? t->left->name : nullptr;
 }
 
+// Yazma hedefini turuyle listele (codegen takma ad sinavini bununla yapar).
+static void note_write(TulparWriteProof *wp, const char *ad, bool bl) {
+  if (!wp) return;
+  const char **l = bl ? wp->yaz_bool : wp->yaz_int;
+  int &n = bl ? wp->n_yaz_bool : wp->n_yaz_int;
+  bool &bilinmeyen = bl ? wp->yaz_bool_bilinmeyen : wp->yaz_int_bilinmeyen;
+  if (!ad) { bilinmeyen = true; return; }
+  for (int k = 0; k < n; k++)
+    if (strcmp(l[k], ad) == 0) return;
+  if (n < TULPAR_WP_MAX_INV) l[n++] = ad;
+  else bilinmeyen = true;
+}
+
 static bool visit_elem_write_ok(ASTNode_C *n, void *p) {
   WriteCtx *w = (WriteCtx *)p;
   if (!n->left || n->left->type != AST_ARRAY_ACCESS) return true;
+  if (n->type == AST_ASSIGNMENT || n->type == AST_COMPOUND_ASSIGN) {
+    const bool bl = n->type == AST_ASSIGNMENT && w->wp && expr_bool(n->right, &w->ic);
+    note_write(w->wp, write_target_base(n), bl);
+    if (bl) return true;
+    // `bool[]`e bool olmayan deger: dizi kutulanir — surum bosuna.
+    if (bool_dizisi(write_target_base(n))) { w->unsafe = true; return false; }
+  }
   IRange rg;
   switch (n->type) {
   case AST_INCREMENT:
@@ -534,12 +603,13 @@ static bool visit_elem_write_ok(ASTNode_C *n, void *p) {
 static long long elem_writes_limit(ASTNode_C *cond, ASTNode_C *body, ASTNode_C *incr,
                                    const char *ivar, const char **inv, int *n_inv,
                                    int max_inv, const char **arr, int *n_arr, int max_arr,
-                                   ASTNode_C *deopt_node, bool *deopt_used) {
+                                   ASTNode_C *deopt_node, bool *deopt_used,
+                                   TulparWriteProof *wp) {
   auto run = [&](double hi, bool *need) -> bool {
     int saved = n_inv ? *n_inv : 0;
     int saved_arr = n_arr ? *n_arr : 0;
     WriteCtx wc{IntCtx{ivar, hi, cond, body, incr, inv, n_inv, max_inv, arr, n_arr, max_arr},
-                false, false, deopt_node, false};
+                wp, false, false, deopt_node, false};
     walk_all(body, visit_elem_write_ok, &wc);
     walk_all(cond, visit_elem_write_ok, &wc);
     walk_all(incr, visit_elem_write_ok, &wc);
@@ -586,7 +656,11 @@ static bool write_proof(ASTNode_C *cond, ASTNode_C *body, ASTNode_C *incr, const
   const char *local_inv[TULPAR_WP_MAX_INV];
   const char **inv = wp ? wp->inv : local_inv;
   int *n_inv = wp ? &wp->n_inv : &n_local;
-  if (wp) { wp->n_inv = 0; wp->count_limit = 0; wp->n_arr = 0; wp->deopt_write = nullptr; }
+  if (wp) {
+    wp->n_inv = 0; wp->count_limit = 0; wp->n_arr = 0; wp->deopt_write = nullptr;
+    wp->n_yaz_int = wp->n_yaz_bool = 0;
+    wp->yaz_int_bilinmeyen = wp->yaz_bool_bilinmeyen = false;
+  }
   // K201 (yalniz for, yalniz cagiran sinayabiliyorsa): dizi okumasi ve ilk
   // deyimde deopt'lu yazma.
   const bool k201 = for_loop && wp;
@@ -611,13 +685,13 @@ static bool write_proof(ASTNode_C *cond, ASTNode_C *body, ASTNode_C *incr, const
   long long lim = elem_writes_limit(cond, body, incr, ivar, wp ? inv : nullptr,
                                     wp ? n_inv : nullptr, TULPAR_WP_MAX_INV,
                                     k201 ? wp->arr : nullptr, k201 ? &wp->n_arr : nullptr,
-                                    TULPAR_WP_MAX_INV, nullptr, nullptr);
+                                    TULPAR_WP_MAX_INV, nullptr, nullptr, wp);
   if (lim < 0 && first) {
     if (wp) { wp->n_inv = 0; wp->n_arr = 0; }
     lim = elem_writes_limit(cond, body, incr, ivar, wp ? inv : nullptr, wp ? n_inv : nullptr,
                             TULPAR_WP_MAX_INV, k201 ? wp->arr : nullptr,
                             k201 ? &wp->n_arr : nullptr, TULPAR_WP_MAX_INV, first,
-                            &deopt_used);
+                            &deopt_used, wp);
   }
   if (lim < 0) return false;
   if (lim > 0 && !wp) return false;

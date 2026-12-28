@@ -125,13 +125,13 @@ void arc_free_object(Obj *obj) {
         arc_release(AS_OBJ(object->values[i]));
       }
     }
-    if (!obj->arena_allocated) {
+    if (!obj->arena_allocated && !nesne_kalipli(object)) {
       free(object->values);
     }
   }
   
   // Free keys (strings)
-  if (object->keys) {
+  if (object->keys && !nesne_kalipli(object)) {
     for (int i = 0; i < object->count; i++) {
       if (object->keys[i]) {
         arc_release((Obj *)object->keys[i]);
