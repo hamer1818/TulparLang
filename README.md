@@ -738,7 +738,7 @@ Native built-ins (no `import` needed):
 | Array / object  | `push`, `pop`, `length`, `range`, `keys`                                      |
 | JSON            | `toJson`, `fromJson`, `parse_cookies`                                         |
 | Date / time     | `timestamp`, `time_ms`, `now_iso8601`, `format_iso8601`, `parse_iso8601`, `weekday`, `date_add_seconds`, `clock_ms`, `sleep` |
-| File            | `file_read`, `file_write`, `file_exists`, `file_delete`, `file_append`, `file_glob` |
+| File            | `read_file`, `write_file`, `append_file`, `file_exists`, `file_glob`, `delete_file`, `move_file`, `copy_file`, `make_dirs`, `list_dir`, `delete_dir`, `delete_tree`, `is_dir`, `is_file`, `file_size`, `file_mtime`, `current_dir`, `temp_dir` |
 | Process / env   | `env`, `exit`                                                                 |
 | Sockets         | `socket_server`, `socket_client`, `socket_accept`, `socket_send`, `socket_receive`, `socket_close`, `socket_set_nonblocking`, `socket_poll` |
 | TLS (server)    | `tls_init`, `tls_accept`, `tls_recv`, `tls_send`, `tls_close`, `tls_ctx_free` |

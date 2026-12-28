@@ -89,8 +89,12 @@ class Derleyici:
             surucu += " -fuse-ld=lld -Wl,-z,keep-text-section-prefix"
         env = dict(os.environ, TULPAR_AOT_NOCACHE="1",
                    TULPAR_CC=f"{surucu} {dolgu_o}", **self.ortam)
+        # cwd ŞART: derleyici runtime arşivini çalışma dizinindeki build/ ve
+        # build-linux/ altında da arıyor, oradaki daha yeniyse onu seçiyor.
+        # Depo kökünden koşunca TABAN da yeni runtime'a bağlanıyordu ve
+        # runtime'daki hiçbir gerileme görünmüyordu (2026-12-28).
         p = subprocess.run([str(self.yol), "build", str(kaynak), str(hedef)],
-                           capture_output=True, text=True, env=env)
+                           capture_output=True, text=True, env=env, cwd=hedef.parent)
         if p.returncode != 0 or not hedef.exists():
             return (p.stdout + p.stderr).strip()[-400:] or "çıktı yok"
         return None

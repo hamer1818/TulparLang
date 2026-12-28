@@ -139,6 +139,7 @@ build_abi() {
         "$ROOT/src/vm/runtime_net.cpp"
         "$ROOT/src/vm/runtime_db.cpp"
         "$ROOT/src/vm/runtime_server.cpp"
+        "$ROOT/src/vm/runtime_files.cpp"
         "$ROOT/src/vm/vm.cpp"
         "$ROOT/src/vm/bytecode.cpp"
         "$ROOT/runtime/tulpar_arc.cpp"

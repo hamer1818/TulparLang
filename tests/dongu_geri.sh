@@ -10,4 +10,8 @@ if cikti=$(TULPAR_NO_DONGU_GERI=1 "$T" "$P" 2>&1); then
   echo "HATA: geri alma kapaliyken bellek testi yine gecti"; exit 1
 fi
 [ "$(printf '%s\n' "$cikti" | grep -c '^  FAIL')" = 2 ] || { echo "HATA: kapaliyken yalniz iki bellek testi dusmeliydi"; exit 1; }
-echo "dongu geri almasi: zehir temiz, kapali kipte iki bellek testi kirmizi"
+if cikti=$(TULPAR_NO_METIN_TAMPON=1 "$T" "$P" 2>&1); then
+  echo "HATA: metin tamponu kapaliyken bellek testi yine gecti"; exit 1
+fi
+[ "$(printf '%s\n' "$cikti" | grep -c '^  FAIL')" = 1 ] || { echo "HATA: tampon kapaliyken yalniz metin bellek testi dusmeliydi"; exit 1; }
+echo "dongu geri almasi: zehir temiz, kapali kipte bellek testleri kirmizi"

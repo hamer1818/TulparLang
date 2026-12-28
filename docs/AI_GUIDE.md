@@ -289,7 +289,11 @@ Shared mutable globals need `mutex_create/lock/unlock` or `atomic_add`.
 ## Files, HTTP, database, tests
 
 `read_file(path)`, `write_file(path, text)`, `append_file`, `file_exists`, `file_glob(pattern)`,
-`make_dirs`, `args()`, `env(name)`, `input(prompt)`, `exit(code)`, `sys_run(command)`.
+`delete_file(path)`, `move_file(from, to)` (also renames, also directories), `copy_file(from, to)`,
+`make_dirs(path)`, `list_dir(path)` (sorted names; `null` if unreadable), `is_dir`, `is_file`,
+`file_size`, `file_mtime` (`-1` if missing), `delete_dir` (empty only), `delete_tree` (recursive),
+`current_dir()`, `temp_dir()`. They return `false` on failure and never throw. Also
+`args()`, `env(name)`, `input(prompt)`, `exit(code)`, `sys_run(command)`.
 
 A JSON API backed by SQLite (compiles as is; serves CRUD, validation and `/docs`):
 
@@ -331,7 +335,6 @@ Import your own file `utils.tpr` with `import "utils";`, or `import "utils" as u
 | `switch`, `do ... while`, `for (;;)`, labelled `break` | `match`, `while (true) { ... break; }` |
 | `private`, `defer`, macros, `yield` | Not available |
 | `format("%.2f", x)`, `toFixed` | Not available; `round(x * 100.0) / 100.0` rounds |
-| Deleting a file | `sys_run` |
 
 ## Reserved words that surprise
 
