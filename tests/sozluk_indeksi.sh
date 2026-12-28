@@ -131,6 +131,38 @@ case "$(uname -s)" in
     fi ;;
 esac
 
+# --- 4. BUYUK SAYFA (2026-12-28) --------------------------------------------
+# 4 MB ustu indeks ve anahtar/deger dizileri 2 MB'lik sayfa istiyor
+# (platform_memory.h). Olcut kucuk sayfa hatasi sayisi: 1M anahtarda 4 KB'lik
+# sayfalarla ~25 700, buyuk sayfayla ~12 600. Pozitif kontrol ayni ikili, PR_SET_THP_DISABLE ile
+# (cocuga exec'ten sonra da gecer): sayi en az 1,3 kat artmali. Yalniz Linux ve
+# yalniz cekirdek buyuk sayfaya izin veriyorsa; degilse GORUNUR atlanir.
+THP=/sys/kernel/mm/transparent_hugepage/enabled
+if [ "$(uname -s)" = "Linux" ] && command -v python3 >/dev/null 2>&1 &&
+   [ -r "$THP" ] && ! grep -q '\[never\]' "$THP"; then
+  python3 - "$TMP/ekle" <<'PYEOF' || HATA=1
+import ctypes, os, sys
+def hata(kapali):
+    pid = os.fork()
+    if pid == 0:
+        if kapali and ctypes.CDLL(None).prctl(41, 1, 0, 0, 0) != 0:
+            os._exit(97)
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        os.environ["SI_N"] = "1000000"
+        os.execv(sys.argv[1], [sys.argv[1]])
+    _, st, ru = os.wait4(pid, 0)
+    if st != 0:
+        sys.exit("  buyuk sayfa sondasi kosamadi (durum %d)" % st)
+    return ru.ru_minflt
+acik, kapali = hata(False), hata(True)
+print("  buyuk sayfa: sayfa hatasi %d, kapaliyken %d (oran en az 1,3 olmali)" % (acik, kapali))
+if kapali < acik * 1.3:
+    sys.exit("  BUYUK SAYFA istegi etkisiz: tablolar 4 KB'lik sayfalarda")
+PYEOF
+else
+  echo "  [buyuk sayfa ayagi ATLANDI: Linux degil, python3 yok ya da cekirdekte kapali]"
+fi
+
 if [ "$HATA" -ne 0 ]; then
   echo "sozluk indeksi kapisi DUSTU"
   exit 1

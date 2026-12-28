@@ -1,0 +1,168 @@
+// Dosya sistemi yerlesikleri (src/vm/runtime_files.cpp): silme, tasima,
+// kopyalama, listeleme, bilgi. Ayni sozlesme Linux, macOS ve Windows'ta.
+// Calistir: ./tulpar tests/dosya_sistemi.test.tpr
+import "test";
+
+str kok = temp_dir() + "/tulpar_fs_" + uuid_v4();
+
+func windows_mu(): bool { return is_dir("C:/Windows"); }
+
+func t_sil() {
+    str f = kok + "/sil.txt";
+    assert(write_file(f, "x"), "yazilamadi");
+    assert(is_file(f), "is_file");
+    assert(delete_file(f), "silinmedi");
+    assert(!file_exists(f), "hala var");
+    assert(!delete_file(f), "olmayan dosya true dondu");
+    assert(make_dirs(kok + "/dizin"), "make_dirs");
+    assert(!delete_file(kok + "/dizin"), "delete_file dizin sildi");
+    assert(is_dir(kok + "/dizin"), "dizin kayboldu");
+}
+
+func t_dizin_sil() {
+    str d = kok + "/dolu";
+    assert(make_dirs(d + "/a/b"), "make_dirs");
+    write_file(d + "/a/b/f.txt", "1");
+    write_file(d + "/g.txt", "2");
+    assert(!delete_dir(d), "dolu dizin silindi");
+    assert(is_file(d + "/a/b/f.txt"), "icerik kayboldu");
+    assert(!delete_tree(d + "/g.txt"), "delete_tree dosya sildi");
+    assert(delete_tree(d + "/"), "delete_tree");
+    assert(!file_exists(d), "agac duruyor");
+    assert(!delete_tree(d), "olmayan agac true");
+    make_dirs(d);
+    assert(delete_dir(d), "bos dizin silinmedi");
+}
+
+func t_tehlikeli_agac() {
+    make_dirs(kok + "/koru/alt");
+    write_file(kok + "/koru/f.txt", "x");
+    assert(!delete_tree(""), "bos yol");
+    assert(!delete_tree(kok + "/koru/."), "nokta");
+    assert(!delete_tree(kok + "/koru/alt/.."), "iki nokta");
+    assert(!delete_tree(kok + "/koru/alt/../"), "iki nokta /");
+    assert(is_file(kok + "/koru/f.txt"), "korunan dosya silindi");
+}
+
+func t_tasi() {
+    str a = kok + "/t1.txt";
+    str b = kok + "/t2.txt";
+    write_file(a, "yeni");
+    write_file(b, "eski icerik");
+    assert(move_file(a, b), "var olan dosyanin ustune tasinmadi");
+    assert(!file_exists(a), "kaynak duruyor");
+    assert_eq_str(read_file(b), "yeni");
+    assert(!move_file(a, b), "olmayan kaynak true");
+    assert_eq_str(read_file(b), "yeni");
+    make_dirs(kok + "/td/ic");
+    write_file(kok + "/td/ic/f", "z");
+    assert(move_file(kok + "/td", kok + "/td2"), "dizin tasinmadi");
+    assert_eq_str(read_file(kok + "/td2/ic/f"), "z");
+    make_dirs(kok + "/bos");
+    assert(!move_file(kok + "/td2", kok + "/bos"), "var olan dizinin yerine gecti");
+    assert(!move_file(b, kok + "/bos"), "dosya dizinin yerine gecti");
+    assert(is_file(b), "basarisiz tasima kaynagi sildi");
+}
+
+func t_kopyala() {
+    str a = kok + "/k1.bin";
+    str b = kok + "/k2.bin";
+    str blob = repeat("A" + chr(0) + chr(255) + "\n", 50000);
+    write_file(a, blob);
+    write_file(b, repeat("uzun eski", 100000));
+    assert(copy_file(a, b), "kopyalanmadi");
+    assert_eq_int(file_size(b), 200000);
+    assert(read_file(b) == blob, "icerik farkli");
+    assert(!copy_file(a, a), "kendi ustune kopya true");
+    assert_eq_int(file_size(a), 200000);
+    assert(!copy_file(kok, kok + "/k3"), "dizin kopyalandi");
+    assert(!copy_file(kok + "/yok", kok + "/k3"), "olmayan kopyalandi");
+    assert(!file_exists(kok + "/k3"), "basarisiz kopya dosya birakti");
+}
+
+func t_listele() {
+    str d = kok + "/liste";
+    make_dirs(d + "/Alt");
+    write_file(d + "/b.txt", "");
+    write_file(d + "/a.txt", "");
+    write_file(d + "/.gizli", "");
+    write_file(d + "/çğış.txt", "utf8");
+    assert_eq_str(toJson(list_dir(d)), "[\".gizli\",\"Alt\",\"a.txt\",\"b.txt\",\"çğış.txt\"]");
+    int n = 0;
+    for (ad in list_dir(d)) { if (is_file(d + "/" + ad)) { n++; } }
+    assert_eq_int(n, 4);
+    assert(delete_file(d + "/çğış.txt"), "utf-8 ad silinmedi");
+    make_dirs(d + "/bos");
+    assert_eq_int(len(list_dir(d + "/bos")), 0);
+    assert(list_dir(d + "/yok") == null, "olmayan dizin null degil");
+    assert(list_dir(d + "/a.txt") == null, "dosya null degil");
+}
+
+func t_bilgi() {
+    str f = kok + "/bilgi.txt";
+    write_file(f, "12345");
+    assert_eq_int(file_size(f), 5);
+    int yas = timestamp() - file_mtime(f);
+    assert(yas >= -5 && yas < 300, "mtime tutarsiz: " + toString(yas));
+    assert_eq_int(file_size(kok), -1);
+    assert(file_mtime(kok) > 0, "dizin mtime");
+    assert_eq_int(file_size(kok + "/yok"), -1);
+    assert_eq_int(file_mtime(kok + "/yok"), -1);
+    assert(!is_dir(f) && !is_file(kok), "tur karisti");
+    assert(is_dir(current_dir()) && is_dir(temp_dir()), "current_dir/temp_dir");
+    assert(!contains(current_dir() + temp_dir(), "\\"), "ters egik cizgi");
+    assert(!endsWith(temp_dir(), "/"), "temp_dir sonda /");
+}
+
+// NUL'da kesilen yol BASKA bir dosyayi silerdi.
+func t_nul_yol() {
+    str f = kok + "/nul.txt";
+    write_file(f, "x");
+    str kotu = f + chr(0) + ".yedek";
+    assert(!delete_file(kotu), "NUL'lu yol silindi");
+    assert(!is_file(kotu), "NUL'lu yol var gorundu");
+    assert(is_file(f), "baska dosya silindi");
+}
+
+func t_bag() {
+    if (windows_mu()) { print("      ATLANDI: sembolik bag Windows'ta yetki istiyor"); return; }
+    make_dirs(kok + "/hedef");
+    write_file(kok + "/hedef/onemli", "x");
+    make_dirs(kok + "/agac");
+    assert_eq_int(sys_run("ln -s ../hedef '" + kok + "/agac/bag' && ln -s hedef '" + kok + "/bag2'"), 0);
+    assert(is_dir(kok + "/agac/bag"), "bag izlenmedi");
+    assert(!delete_tree(kok + "/bag2/"), "bagin hedefi silindi");
+    assert(delete_tree(kok + "/agac"), "bagli agac silinmedi");
+    assert(is_file(kok + "/hedef/onemli"), "bag izlenip hedef silindi");
+    assert(delete_file(kok + "/bag2"), "bag silinmedi");
+    assert(is_dir(kok + "/hedef"), "bagla birlikte hedef silindi");
+}
+
+// Gecici geri alma: dizini dongude listelemek bellegi buyutmemeli.
+func t_dongu() {
+    str d = kok + "/dongu";
+    make_dirs(d);
+    int toplam = 0;
+    for (int i = 0; i < 300; i++) {
+        write_file(d + "/f" + toString(i), "x");
+        toplam += len(list_dir(d));
+        if (i % 2 == 0) { delete_file(d + "/f" + toString(i)); }
+    }
+    assert_eq_int(len(list_dir(d)), 150);
+    assert_eq_int(toplam, 22650);
+}
+
+make_dirs(kok);
+print("=== dosya sistemi ===");
+test("delete_file", "t_sil");
+test("delete_dir / delete_tree", "t_dizin_sil");
+test("delete_tree tehlikeli yollar", "t_tehlikeli_agac");
+test("move_file", "t_tasi");
+test("copy_file", "t_kopyala");
+test("list_dir", "t_listele");
+test("boyut, zaman, tur", "t_bilgi");
+test("NUL iceren yol", "t_nul_yol");
+test("sembolik bag", "t_bag");
+test("dongude listeleme", "t_dongu");
+delete_tree(kok);
+test_summary();

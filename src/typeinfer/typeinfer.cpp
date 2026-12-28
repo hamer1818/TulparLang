@@ -2783,6 +2783,19 @@ static void register_builtin_signatures(TypeInferContext *ctx) {
        {TYPE_STRING, TYPE_STRING, TYPE_INT, TYPE_FLOAT, TYPE_INT, TYPE_INT,
         TYPE_INT}},
       {"make_dirs", TYPE_BOOL, {TYPE_STRING}},
+      // Dosya sistemi (src/vm/runtime_files.cpp, k_std_builtins).
+      {"delete_file", TYPE_BOOL, {TYPE_STRING}},
+      {"delete_dir", TYPE_BOOL, {TYPE_STRING}},
+      {"delete_tree", TYPE_BOOL, {TYPE_STRING}},
+      {"move_file", TYPE_BOOL, {TYPE_STRING, TYPE_STRING}},
+      {"copy_file", TYPE_BOOL, {TYPE_STRING, TYPE_STRING}},
+      {"list_dir", TYPE_ARRAY, {TYPE_STRING}},
+      {"is_dir", TYPE_BOOL, {TYPE_STRING}},
+      {"is_file", TYPE_BOOL, {TYPE_STRING}},
+      {"file_size", TYPE_INT, {TYPE_STRING}},
+      {"file_mtime", TYPE_INT, {TYPE_STRING}},
+      {"current_dir", TYPE_STRING, {}},
+      {"temp_dir", TYPE_STRING, {}},
       // Sockets — handles + buffers are opaque to typeinfer; we still
       // catch arg-count typos via the wildcard params.
       {"socket_server", TYPE_UNKNOWN, {TYPE_STRING, TYPE_INT}},

@@ -4,6 +4,7 @@
 #include "../common/localization.hpp"
 #include "../common/platform_dl.h"
 #include "../common/platform.h"
+#include "../common/platform_memory.h"
 #include "../common/platform_sockets.h"
 #include "../common/platform_threads.h"
 #include "../pkg/sha256.hpp"
@@ -1060,8 +1061,10 @@ struct DonguYeri {
   std::atomic<uint64_t> cop, kalan;
   std::atomic<uint32_t> tur;
   std::atomic<uint32_t> karar;  // 0: olculuyor, 1: geri al, 2: kapali
+  std::atomic<uint32_t> giris;  // olcum sirasindaki giris sayisi
+  uint32_t metin;               // codegen: metin tamponu buyutuyor (asagida)
 };
-static_assert(sizeof(DonguYeri) == 24, "llvm_backend.cpp dongu_geri_ile_uret");
+static_assert(sizeof(DonguYeri) == 32, "llvm_backend.cpp dongu_geri_ile_uret");
 static inline void gevsek_ekle(std::atomic<uint64_t> &a, uint64_t n) {
   a.store(a.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
 }
@@ -1749,7 +1752,21 @@ static const uint64_t DONGU_KARAR_BAYT = 1 << 20;
 static const uint64_t DONGU_NESNE_BAYT = 160;  // kucuk kap: baslik + tampon
 extern "C" int32_t aot_dongu_basla(int32_t *derin, DonguYeri *yer) {
   *derin = g_arena_checkpoint_top;
-  if (yer->karar.load(std::memory_order_relaxed) == 2) return -1;
+  const uint32_t karar = yer->karar.load(std::memory_order_relaxed);
+  if (karar == 2) return -1;
+  // Kisa ic dongu (`for (j < 5) { s = s + upper(x); }`): coplugu azsa kendi
+  // noktasi masraf, distaki dongunun turu zaten birakiyor. Karar girise ozel,
+  // yer acik kalir. Yalniz metin buyuten dongude: otekilerin davranisi ayni.
+  if (yer->metin) {
+    const uint32_t g = yer->giris.load(std::memory_order_relaxed);
+    if (karar == 0) {
+      yer->giris.store(g + 1, std::memory_order_relaxed);
+    } else if (g * 32 > yer->tur.load(std::memory_order_relaxed) &&
+               yer->cop.load(std::memory_order_relaxed) < (uint64_t)g * 4096 &&
+               g_arena_checkpoint_top > 0 && g_arena_checkpoints[g_arena_checkpoint_top - 1].oto) {
+      return -1;
+    }
+  }
   VMValue v = aot_arena_save_try();
   const int idx = (int)AS_INT(v);
   if (idx >= 0) {
@@ -3379,6 +3396,140 @@ VMValue aot_string_concat_fast(VMValue a, VMValue b) {
   return VM_OBJ((Obj *)result);
 }
 
+// METIN TAMPONU (2026-12-28) — dongude `s = s + x` ile buyuyen dizgi yereli.
+// Eskiden her ekleme butun metni yeni bir dizgiye kopyaliyordu: n ekleme n^2/2
+// bayt, ve arena hicbirini geri almiyordu. Derleyici `s`e baska basvuru
+// olmadigini biliyorsa (llvm_backend.cpp metin_dongusu_uret) `sahip` tamponu
+// yerinde buyur; bilmedigi her kullanimdan once `sahip`i sifirlar.
+//
+// Omur: `derin` (degiskenin nokta derinligi). O derinlikteyken kucuk tampon
+// arenadan gelir, uctaysa kopyasiz uzar; ic noktadayken ve buyukken malloc —
+// buyuyunce eskisi hemen birakilir.
+void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
+                  VMValue *result);
+struct MetinDurum {  // yerlesim: llvm_backend.cpp metin_durum_tipi
+  ObjString *sahip;
+  int64_t kap;       // karakter kapasitesi (NUL haric)
+  int32_t derin;
+  int32_t malloclu;  // 1: buyurken eskisi birakilabilir
+};
+static const size_t METIN_ARENA_SINIR = 64 * 1024;
+
+static inline size_t metin_arena_boyu(int64_t kap) {
+  return (sizeof(ObjString) + (size_t)kap + 1 + AOT_ARENA_ALIGNMENT - 1) &
+         ~(size_t)(AOT_ARENA_ALIGNMENT - 1);
+}
+
+// `o`nun metnini tasiyan, en az `gerek` karakterlik sahipli tampon. Eski malloc
+// tamponu `*eski`ye yazilir: parcalar onu gosterebilir, kopyadan sonra birakilir.
+static ObjString *metin_buyut(MetinDurum *d, ObjString *o, int64_t gerek, ObjString **eski) {
+  const int top = g_arena_checkpoint_top;
+  if (top < d->derin) d->derin = top;
+  int64_t kap = gerek * 2 < 47 ? 47 : gerek * 2;
+  if (kap > INT32_MAX) kap = INT32_MAX;
+  const bool sahipli = o == d->sahip;
+  const size_t boy = metin_arena_boyu(kap);
+  const bool arenadan =
+      top == d->derin && (boy <= METIN_ARENA_SINIR || (g_arena_isci && d->derin == 0));
+  if (sahipli && !d->malloclu && arenadan && o->obj.arena_allocated && g_aot_string_arena) {
+    AOTArenaBlock *b = g_aot_string_arena->current;
+    const size_t eski_boy = metin_arena_boyu(d->kap);
+    if (b && (char *)o + eski_boy == b->memory + b->used && (char *)o >= b->memory &&
+        b->used + (boy - eski_boy) <= b->size) {
+      b->used += boy - eski_boy;
+      g_aot_string_arena->total_allocated += boy - eski_boy;
+      d->kap = kap;
+      return o;
+    }
+  }
+  ObjString *y = (ObjString *)(arenadan ? aot_arena_alloc(boy) : malloc(boy));
+  if (!y) return nullptr;
+  y->obj.type = OBJ_STRING;
+  y->obj.arena_allocated = arenadan ? 1 : 0;
+  y->obj.ref_count = 1;
+  y->obj.is_moved = 0;
+  y->length = o->length;
+  memcpy(y->chars, o->chars, (size_t)o->length);
+  if (sahipli && d->malloclu) *eski = o;
+  d->malloclu = 0;
+  if (!arenadan) {
+    if (d->derin > 0) derinlige_kaydet((Obj *)y, d->derin);
+    else if (g_arena_isci) thread_region_track((Obj *)y);
+    d->malloclu = d->derin > 0 || !g_arena_isci;
+  }
+  d->sahip = y;
+  d->kap = kap;
+  return y;
+}
+
+// v[0] = v[0] + v[1] + ... + v[n]. `soyulan`: derleyicinin toString(x) yerine
+// x gecirdigi parcalar.
+extern "C" void aot_metin_ekle(VMValue *v, int32_t n, uint32_t soyulan, MetinDurum *d) {
+  if (__builtin_expect(!IS_STRING(v[0]), 0)) {  // `str s = null`: siradan `+`
+    VMValue a = v[0];
+    for (int i = 1; i <= n; i++) {
+      VMValue b = (soyulan >> (i - 1)) & 1 ? aot_to_string(v[i]) : v[i], r;
+      vm_binary_op(nullptr, &a, &b, TOKEN_PLUS, &r);
+      a = r;
+    }
+    int32_t derin = d->derin;
+    v[0] = aot_yerel_derin(a, &derin);
+    return;
+  }
+  char metin[16][64];
+  const char *p[16];
+  int boy[16];
+  ObjString *o = AS_STRING(v[0]);
+  int64_t toplam = o->length;
+  for (int i = 0; i < n; i++) {
+    VMValue &x = v[i + 1];
+    if (IS_OBJ(x) && !IS_STRING(x)) x = aot_to_string(x);
+    if (IS_STRING(x)) { p[i] = AS_STRING(x)->chars; boy[i] = AS_STRING(x)->length; }
+    else { boy[i] = aot_value_text(x, metin[i], sizeof metin[i]); p[i] = metin[i]; }
+    toplam += boy[i];
+  }
+  ObjString *eski = nullptr;
+  if (o != d->sahip || toplam > d->kap) {
+    o = toplam > INT32_MAX - 64 ? nullptr : metin_buyut(d, o, toplam, &eski);
+    if (!o) {
+      aot_runtime_error(tulpar::i18n::tr_en("Calisma Zamani Hatasi: Metin icin bellek yetmedi",
+                                            "Runtime Error: out of memory growing a string"));
+      return;
+    }
+  }
+  char *uc = o->chars + o->length;
+  for (int i = 0; i < n; i++) {
+    memcpy(uc, p[i], (size_t)boy[i]);
+    uc += boy[i];
+  }
+  *uc = '\0';
+  o->length = (int)toplam;
+  o->hash = 0;
+  if (eski) {
+    if (d->derin > 0) g_region_set.erase((Obj *)eski);  // g_region_ek girisi bosa duser
+    if (arena_zehir_acik()) memset(eski, ARENA_ZEHIR_BAYT, sizeof(ObjString) + (size_t)eski->length);
+    else free(eski);
+  }
+  v[0] = VM_OBJ((Obj *)o);
+}
+
+// `s = "sabit"`: sahipli tampon varsa onu yeniden kullan.
+extern "C" void aot_metin_yaz(VMValue *v, MetinDurum *d) {
+  if (!d->sahip || !IS_STRING(*v)) return;
+  const ObjString *k = AS_STRING(*v);
+  ObjString *o = d->sahip;
+  if (k->length > d->kap) return;
+  memcpy(o->chars, k->chars, (size_t)k->length + 1);
+  o->length = k->length;
+  o->hash = 0;
+  *v = VM_OBJ((Obj *)o);
+}
+
+// Kap parcanin metnini hemen al (sonraki parca kabi degistirebilir).
+extern "C" void aot_metin_sabitle(VMValue *v) {
+  if (IS_OBJ(*v) && !IS_STRING(*v)) *v = aot_to_string(*v);
+}
+
 VMValue aot_string_concat_fast_ptr(VMValue *a_ptr, VMValue *b_ptr) {
   if (!a_ptr || !b_ptr)
     return VM_INT(0);
@@ -4156,10 +4307,37 @@ struct ObjIndex {
 static const int kObjIndexMin = 16;
 static const int32_t kObjIndexBig = 1 << 20; // yuva (8 MB): ustunde x2 buyume
 
-static inline uint32_t obj_key_hash(const char *s) {
+static inline uint32_t obj_key_hash(const char *s, size_t *len_out = nullptr) {
   uint32_t h = 2166136261u;
-  for (; *s; s++) { h ^= (unsigned char)*s; h *= 16777619u; }
+  const char *p = s;
+  for (; *p; p++) { h ^= (unsigned char)*p; h *= 16777619u; }
+  if (len_out) *len_out = (size_t)(p - s);
   return h;
+}
+
+// strcmp(k->chars, key) == 0 ile AYNI sonuc; `len` = strlen(key), hash
+// dongusunden bedava geliyor. NUL dahil len + 1 bayt karsilastirilir, yani
+// gomulu NUL'lu sakli anahtar da strcmp'teki gibi ilk NUL'a kadar eslesir.
+// Kisa anahtarda kutuphane cagrisi karsilastirmanin kendisinden pahali.
+static inline bool obj_key_eq(const ObjString *k, const char *key, size_t len) {
+  if ((size_t)k->length < len) return false;
+  const char *a = k->chars;
+  const size_t n = len + 1;
+  if (n < 8) {
+    for (size_t i = 0; i < n; i++)
+      if (a[i] != key[i]) return false;
+    return true;
+  }
+  if (n > 32) return memcmp(a, key, n) == 0;
+  uint64_t x, y;
+  for (size_t i = 0; i + 8 < n; i += 8) {
+    memcpy(&x, a + i, 8);
+    memcpy(&y, key + i, 8);
+    if (x != y) return false;
+  }
+  memcpy(&x, a + n - 8, 8); // son 8 bayt (oncekiyle ortusebilir)
+  memcpy(&y, key + n - 8, 8);
+  return x == y;
 }
 
 void obj_index_release(ObjObject *o) {
@@ -4182,6 +4360,7 @@ static ObjIndex *obj_index_alloc(ObjObject *o, int32_t cap) {
     heap = 0;
   } else {
     ix = (ObjIndex *)calloc(1, bytes);
+    tulpar_buyuk_sayfa_iste(ix, bytes);
     heap = 1;
   }
   if (!ix) return nullptr;
@@ -4312,13 +4491,14 @@ static int obj_find_h(const ObjObject *o, const char *key, uint32_t *h_out,
   const ObjIndex *ix = o->index;
   int start = 0;
   if (ix && ix->owner == o && ix->covered <= o->count) {
-    uint32_t h = obj_key_hash(key);
+    size_t len;
+    uint32_t h = obj_key_hash(key, &len);
     if (h_out) { *h_out = h; *h_ok = true; }
     uint32_t m = (uint32_t)ix->cap - 1;
     for (uint32_t i = h & m;; i = (i + 1) & m) {
       const ObjIndex::Slot &sl = ix->slots[i];
       if (sl.pos1 == 0) break;
-      if (sl.hash == h && strcmp(o->keys[sl.pos1 - 1]->chars, key) == 0)
+      if (sl.hash == h && obj_key_eq(o->keys[sl.pos1 - 1], key, len))
         return sl.pos1 - 1;
     }
     start = ix->covered; // indeksin gormedigi kuyruk
@@ -4419,6 +4599,8 @@ static void obj_append(ObjObject *obj, ObjString *keyObj, VMValue value,
           (ObjString **)realloc(obj->keys, sizeof(ObjString *) * obj->capacity);
       obj->values =
           static_cast<VMValue*>(realloc(obj->values, sizeof(VMValue) * obj->capacity));
+      tulpar_buyuk_sayfa_iste(obj->keys, sizeof(ObjString *) * (size_t)obj->capacity);
+      tulpar_buyuk_sayfa_iste(obj->values, sizeof(VMValue) * (size_t)obj->capacity);
     }
   }
 
