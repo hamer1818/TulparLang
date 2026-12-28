@@ -13805,11 +13805,14 @@ static LLVMValueRef emit_nesne_kalip(LLVMBackend *backend, ASTNode_C *node) {
     LLVMSetInitializer(tablo, t);
     LLVMSetGlobalConstant(tablo, 1);
     LLVMSetLinkage(tablo, LLVMInternalLinkage);
+    // Kendi kesiti: ortak salt okunur kesitte (.rodata / .rdata) durursa
+    // hizalama boslugunun yeri bolumlu emit'te degisiyor ve veri yerlesimi tek
+    // nesneli derlemeden ayriliyor (tests/bolumlu_emit.sh, wings). COFF'ta
+    // `.rdata$ad` linkte yine .rdata'ya, ama sonuna girer.
+    if (!backend->target_web && codegen_hedef_windows(backend))
+      LLVMSetSection(tablo, ".rdata$tulpar");
 #if PLATFORM_LINUX
-    // ELF: kendi kesiti. .rodata'yi (switch tablolari) hangi parcanin once
-    // actigi bolumlu emit'te degisiyor; tablo orada dursa veri yerlesimi tek
-    // nesneli derlemeden ayrilirdi (tests/bolumlu_emit.sh, wings).
-    if (!backend->target_web) LLVMSetSection(tablo, ".data.rel.ro.tulpar");
+    else if (!backend->target_web) LLVMSetSection(tablo, ".data.rel.ro.tulpar");
 #endif
   }
   // Degerler ONCE (soldan saga), nesne sonra: hicbir ifade yarim nesneyi goremez.
