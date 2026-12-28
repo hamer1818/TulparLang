@@ -682,6 +682,9 @@ typedef struct {
   // olan bir islev olarak uretilir (`sort(d, lambda)`); sonuc sort_ham_fn'de.
   StructTypeEntry *sort_ham_st;
   LLVMValueRef sort_ham_fn;
+  // Adli karsilastiricinin lambda diye uretilen kopyasi: `: int` donus kirpmasi
+  // onda da gecerli.
+  const ASTNode_C *sort_ham_adli;
   int match_count;
 
   // Quiet mode - suppress [AOT] messages during compilation

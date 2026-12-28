@@ -4,6 +4,7 @@
 #include "../common/localization.hpp"
 #include "../common/platform_dl.h"
 #include "../common/platform.h"
+#include "../common/platform_memory.h"
 #include "../common/platform_sockets.h"
 #include "../common/platform_threads.h"
 #include "../common/platform_batch_send.h"
@@ -1061,8 +1062,10 @@ struct DonguYeri {
   std::atomic<uint64_t> cop, kalan;
   std::atomic<uint32_t> tur;
   std::atomic<uint32_t> karar;  // 0: olculuyor, 1: geri al, 2: kapali
+  std::atomic<uint32_t> giris;  // olcum sirasindaki giris sayisi
+  uint32_t metin;               // codegen: metin tamponu buyutuyor (asagida)
 };
-static_assert(sizeof(DonguYeri) == 24, "llvm_backend.cpp dongu_geri_ile_uret");
+static_assert(sizeof(DonguYeri) == 32, "llvm_backend.cpp dongu_geri_ile_uret");
 static inline void gevsek_ekle(std::atomic<uint64_t> &a, uint64_t n) {
   a.store(a.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
 }
@@ -1750,7 +1753,21 @@ static const uint64_t DONGU_KARAR_BAYT = 1 << 20;
 static const uint64_t DONGU_NESNE_BAYT = 160;  // kucuk kap: baslik + tampon
 extern "C" int32_t aot_dongu_basla(int32_t *derin, DonguYeri *yer) {
   *derin = g_arena_checkpoint_top;
-  if (yer->karar.load(std::memory_order_relaxed) == 2) return -1;
+  const uint32_t karar = yer->karar.load(std::memory_order_relaxed);
+  if (karar == 2) return -1;
+  // Kisa ic dongu (`for (j < 5) { s = s + upper(x); }`): coplugu azsa kendi
+  // noktasi masraf, distaki dongunun turu zaten birakiyor. Karar girise ozel,
+  // yer acik kalir. Yalniz metin buyuten dongude: otekilerin davranisi ayni.
+  if (yer->metin) {
+    const uint32_t g = yer->giris.load(std::memory_order_relaxed);
+    if (karar == 0) {
+      yer->giris.store(g + 1, std::memory_order_relaxed);
+    } else if (g * 32 > yer->tur.load(std::memory_order_relaxed) &&
+               yer->cop.load(std::memory_order_relaxed) < (uint64_t)g * 4096 &&
+               g_arena_checkpoint_top > 0 && g_arena_checkpoints[g_arena_checkpoint_top - 1].oto) {
+      return -1;
+    }
+  }
   VMValue v = aot_arena_save_try();
   const int idx = (int)AS_INT(v);
   if (idx >= 0) {
@@ -3380,6 +3397,140 @@ VMValue aot_string_concat_fast(VMValue a, VMValue b) {
   return VM_OBJ((Obj *)result);
 }
 
+// METIN TAMPONU (2026-12-28) — dongude `s = s + x` ile buyuyen dizgi yereli.
+// Eskiden her ekleme butun metni yeni bir dizgiye kopyaliyordu: n ekleme n^2/2
+// bayt, ve arena hicbirini geri almiyordu. Derleyici `s`e baska basvuru
+// olmadigini biliyorsa (llvm_backend.cpp metin_dongusu_uret) `sahip` tamponu
+// yerinde buyur; bilmedigi her kullanimdan once `sahip`i sifirlar.
+//
+// Omur: `derin` (degiskenin nokta derinligi). O derinlikteyken kucuk tampon
+// arenadan gelir, uctaysa kopyasiz uzar; ic noktadayken ve buyukken malloc —
+// buyuyunce eskisi hemen birakilir.
+void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
+                  VMValue *result);
+struct MetinDurum {  // yerlesim: llvm_backend.cpp metin_durum_tipi
+  ObjString *sahip;
+  int64_t kap;       // karakter kapasitesi (NUL haric)
+  int32_t derin;
+  int32_t malloclu;  // 1: buyurken eskisi birakilabilir
+};
+static const size_t METIN_ARENA_SINIR = 64 * 1024;
+
+static inline size_t metin_arena_boyu(int64_t kap) {
+  return (sizeof(ObjString) + (size_t)kap + 1 + AOT_ARENA_ALIGNMENT - 1) &
+         ~(size_t)(AOT_ARENA_ALIGNMENT - 1);
+}
+
+// `o`nun metnini tasiyan, en az `gerek` karakterlik sahipli tampon. Eski malloc
+// tamponu `*eski`ye yazilir: parcalar onu gosterebilir, kopyadan sonra birakilir.
+static ObjString *metin_buyut(MetinDurum *d, ObjString *o, int64_t gerek, ObjString **eski) {
+  const int top = g_arena_checkpoint_top;
+  if (top < d->derin) d->derin = top;
+  int64_t kap = gerek * 2 < 47 ? 47 : gerek * 2;
+  if (kap > INT32_MAX) kap = INT32_MAX;
+  const bool sahipli = o == d->sahip;
+  const size_t boy = metin_arena_boyu(kap);
+  const bool arenadan =
+      top == d->derin && (boy <= METIN_ARENA_SINIR || (g_arena_isci && d->derin == 0));
+  if (sahipli && !d->malloclu && arenadan && o->obj.arena_allocated && g_aot_string_arena) {
+    AOTArenaBlock *b = g_aot_string_arena->current;
+    const size_t eski_boy = metin_arena_boyu(d->kap);
+    if (b && (char *)o + eski_boy == b->memory + b->used && (char *)o >= b->memory &&
+        b->used + (boy - eski_boy) <= b->size) {
+      b->used += boy - eski_boy;
+      g_aot_string_arena->total_allocated += boy - eski_boy;
+      d->kap = kap;
+      return o;
+    }
+  }
+  ObjString *y = (ObjString *)(arenadan ? aot_arena_alloc(boy) : malloc(boy));
+  if (!y) return nullptr;
+  y->obj.type = OBJ_STRING;
+  y->obj.arena_allocated = arenadan ? 1 : 0;
+  y->obj.ref_count = 1;
+  y->obj.is_moved = 0;
+  y->length = o->length;
+  memcpy(y->chars, o->chars, (size_t)o->length);
+  if (sahipli && d->malloclu) *eski = o;
+  d->malloclu = 0;
+  if (!arenadan) {
+    if (d->derin > 0) derinlige_kaydet((Obj *)y, d->derin);
+    else if (g_arena_isci) thread_region_track((Obj *)y);
+    d->malloclu = d->derin > 0 || !g_arena_isci;
+  }
+  d->sahip = y;
+  d->kap = kap;
+  return y;
+}
+
+// v[0] = v[0] + v[1] + ... + v[n]. `soyulan`: derleyicinin toString(x) yerine
+// x gecirdigi parcalar.
+extern "C" void aot_metin_ekle(VMValue *v, int32_t n, uint32_t soyulan, MetinDurum *d) {
+  if (__builtin_expect(!IS_STRING(v[0]), 0)) {  // `str s = null`: siradan `+`
+    VMValue a = v[0];
+    for (int i = 1; i <= n; i++) {
+      VMValue b = (soyulan >> (i - 1)) & 1 ? aot_to_string(v[i]) : v[i], r;
+      vm_binary_op(nullptr, &a, &b, TOKEN_PLUS, &r);
+      a = r;
+    }
+    int32_t derin = d->derin;
+    v[0] = aot_yerel_derin(a, &derin);
+    return;
+  }
+  char metin[16][64];
+  const char *p[16];
+  int boy[16];
+  ObjString *o = AS_STRING(v[0]);
+  int64_t toplam = o->length;
+  for (int i = 0; i < n; i++) {
+    VMValue &x = v[i + 1];
+    if (IS_OBJ(x) && !IS_STRING(x)) x = aot_to_string(x);
+    if (IS_STRING(x)) { p[i] = AS_STRING(x)->chars; boy[i] = AS_STRING(x)->length; }
+    else { boy[i] = aot_value_text(x, metin[i], sizeof metin[i]); p[i] = metin[i]; }
+    toplam += boy[i];
+  }
+  ObjString *eski = nullptr;
+  if (o != d->sahip || toplam > d->kap) {
+    o = toplam > INT32_MAX - 64 ? nullptr : metin_buyut(d, o, toplam, &eski);
+    if (!o) {
+      aot_runtime_error(tulpar::i18n::tr_en("Calisma Zamani Hatasi: Metin icin bellek yetmedi",
+                                            "Runtime Error: out of memory growing a string"));
+      return;
+    }
+  }
+  char *uc = o->chars + o->length;
+  for (int i = 0; i < n; i++) {
+    memcpy(uc, p[i], (size_t)boy[i]);
+    uc += boy[i];
+  }
+  *uc = '\0';
+  o->length = (int)toplam;
+  o->hash = 0;
+  if (eski) {
+    if (d->derin > 0) g_region_set.erase((Obj *)eski);  // g_region_ek girisi bosa duser
+    if (arena_zehir_acik()) memset(eski, ARENA_ZEHIR_BAYT, sizeof(ObjString) + (size_t)eski->length);
+    else free(eski);
+  }
+  v[0] = VM_OBJ((Obj *)o);
+}
+
+// `s = "sabit"`: sahipli tampon varsa onu yeniden kullan.
+extern "C" void aot_metin_yaz(VMValue *v, MetinDurum *d) {
+  if (!d->sahip || !IS_STRING(*v)) return;
+  const ObjString *k = AS_STRING(*v);
+  ObjString *o = d->sahip;
+  if (k->length > d->kap) return;
+  memcpy(o->chars, k->chars, (size_t)k->length + 1);
+  o->length = k->length;
+  o->hash = 0;
+  *v = VM_OBJ((Obj *)o);
+}
+
+// Kap parcanin metnini hemen al (sonraki parca kabi degistirebilir).
+extern "C" void aot_metin_sabitle(VMValue *v) {
+  if (IS_OBJ(*v) && !IS_STRING(*v)) *v = aot_to_string(*v);
+}
+
 VMValue aot_string_concat_fast_ptr(VMValue *a_ptr, VMValue *b_ptr) {
   if (!a_ptr || !b_ptr)
     return VM_INT(0);
@@ -4157,10 +4308,37 @@ struct ObjIndex {
 static const int kObjIndexMin = 16;
 static const int32_t kObjIndexBig = 1 << 20; // yuva (8 MB): ustunde x2 buyume
 
-static inline uint32_t obj_key_hash(const char *s) {
+static inline uint32_t obj_key_hash(const char *s, size_t *len_out = nullptr) {
   uint32_t h = 2166136261u;
-  for (; *s; s++) { h ^= (unsigned char)*s; h *= 16777619u; }
+  const char *p = s;
+  for (; *p; p++) { h ^= (unsigned char)*p; h *= 16777619u; }
+  if (len_out) *len_out = (size_t)(p - s);
   return h;
+}
+
+// strcmp(k->chars, key) == 0 ile AYNI sonuc; `len` = strlen(key), hash
+// dongusunden bedava geliyor. NUL dahil len + 1 bayt karsilastirilir, yani
+// gomulu NUL'lu sakli anahtar da strcmp'teki gibi ilk NUL'a kadar eslesir.
+// Kisa anahtarda kutuphane cagrisi karsilastirmanin kendisinden pahali.
+static inline bool obj_key_eq(const ObjString *k, const char *key, size_t len) {
+  if ((size_t)k->length < len) return false;
+  const char *a = k->chars;
+  const size_t n = len + 1;
+  if (n < 8) {
+    for (size_t i = 0; i < n; i++)
+      if (a[i] != key[i]) return false;
+    return true;
+  }
+  if (n > 32) return memcmp(a, key, n) == 0;
+  uint64_t x, y;
+  for (size_t i = 0; i + 8 < n; i += 8) {
+    memcpy(&x, a + i, 8);
+    memcpy(&y, key + i, 8);
+    if (x != y) return false;
+  }
+  memcpy(&x, a + n - 8, 8); // son 8 bayt (oncekiyle ortusebilir)
+  memcpy(&y, key + n - 8, 8);
+  return x == y;
 }
 
 void obj_index_release(ObjObject *o) {
@@ -4183,6 +4361,7 @@ static ObjIndex *obj_index_alloc(ObjObject *o, int32_t cap) {
     heap = 0;
   } else {
     ix = (ObjIndex *)calloc(1, bytes);
+    tulpar_buyuk_sayfa_iste(ix, bytes);
     heap = 1;
   }
   if (!ix) return nullptr;
@@ -4313,13 +4492,14 @@ static int obj_find_h(const ObjObject *o, const char *key, uint32_t *h_out,
   const ObjIndex *ix = o->index;
   int start = 0;
   if (ix && ix->owner == o && ix->covered <= o->count) {
-    uint32_t h = obj_key_hash(key);
+    size_t len;
+    uint32_t h = obj_key_hash(key, &len);
     if (h_out) { *h_out = h; *h_ok = true; }
     uint32_t m = (uint32_t)ix->cap - 1;
     for (uint32_t i = h & m;; i = (i + 1) & m) {
       const ObjIndex::Slot &sl = ix->slots[i];
       if (sl.pos1 == 0) break;
-      if (sl.hash == h && strcmp(o->keys[sl.pos1 - 1]->chars, key) == 0)
+      if (sl.hash == h && obj_key_eq(o->keys[sl.pos1 - 1], key, len))
         return sl.pos1 - 1;
     }
     start = ix->covered; // indeksin gormedigi kuyruk
@@ -4425,6 +4605,8 @@ static void obj_append(ObjObject *obj, ObjString *keyObj, VMValue value,
           (ObjString **)realloc(obj->keys, sizeof(ObjString *) * obj->capacity);
       obj->values =
           static_cast<VMValue*>(realloc(obj->values, sizeof(VMValue) * obj->capacity));
+      tulpar_buyuk_sayfa_iste(obj->keys, sizeof(ObjString *) * (size_t)obj->capacity);
+      tulpar_buyuk_sayfa_iste(obj->values, sizeof(VMValue) * (size_t)obj->capacity);
     }
   }
 
@@ -4844,6 +5026,107 @@ static void repr_struct_close(ReprOut &out, const char *type_name) {
   out.put(repr_is_tuple(type_name) ? ")" : " }");
 }
 
+// ---- VERI TASIYAN ENUM (2026-12-28) ----------------------------------------
+// `enum Sekil { Daire(float r), Nokta }` bir struct'tir; ilk alaninin ADI
+// betimlemenin kendisidir: `$Sekil;Daire r $float0;Nokta` (uye, sonra alan adi
+// + yuva ciftleri), degeri uyenin sirasi. `$` ve `;` bir tanimlayicida
+// olamadigi icin kullanici struct'iyla karismaz. Ureten: Parser::enum_tag_field.
+struct EnumUye {
+  const char *ad = nullptr;
+  size_t ad_n = 0;
+  const char *p = nullptr;    // kalan `alan yuva` ciftleri
+  const char *son = nullptr;  // uyenin sonu
+  // Siradaki alan; yoksa false.
+  bool alan(const char **a, size_t *an, const char **y, size_t *yn) {
+    if (p >= son) return false;
+    const char *b1 = (const char *)memchr(p, ' ', (size_t)(son - p));
+    if (!b1) return false;
+    const char *b2 = (const char *)memchr(b1 + 1, ' ', (size_t)(son - b1 - 1));
+    if (!b2) b2 = son;
+    *a = p; *an = (size_t)(b1 - p);
+    *y = b1 + 1; *yn = (size_t)(b2 - b1 - 1);
+    p = b2 < son ? b2 + 1 : son;
+    return true;
+  }
+};
+static bool enum_uye_bul(const char *betim, long long sira, EnumUye *u) {
+  if (!betim || betim[0] != '$' || sira < 0) return false;
+  const char *q = strchr(betim, ';');
+  for (; q && sira > 0; sira--) q = strchr(q + 1, ';');
+  if (!q) return false;
+  q++;
+  const char *son = strchr(q, ';');
+  u->son = son ? son : q + strlen(q);
+  const char *b = (const char *)memchr(q, ' ', (size_t)(u->son - q));
+  u->ad = q;
+  u->ad_n = (size_t)((b ? b : u->son) - q);
+  u->p = b ? b + 1 : u->son;
+  return true;
+}
+// Kutulu enum nesnesi mi (struct etiketli, ilk alani betimleme)?
+static bool enum_nesne_uye(const ObjObject *o, EnumUye *u) {
+  return o->obj.struct_tag && o->count > 0 && o->keys[0] && IS_INT(o->values[0]) &&
+         enum_uye_bul(o->keys[0]->chars, AS_INT(o->values[0]), u);
+}
+static VMValue enum_nesne_yuva(const ObjObject *o, const char *y, size_t yn) {
+  for (int i = 1; i < o->count; i++)
+    if (o->keys[i] && (size_t)o->keys[i]->length == yn && memcmp(o->keys[i]->chars, y, yn) == 0)
+      return o->values[i];
+  return VM_INT(0);
+}
+static VMValue sarr_ad_deger(const ObjStructArray *a, const char *e, const char *y, size_t yn) {
+  for (int f = 1; f < a->field_count; f++)
+    if (strlen(a->field_names[f]) == yn && memcmp(a->field_names[f], y, yn) == 0)
+      return sarr_field_value(a, e, f);
+  return VM_INT(0);
+}
+// `Sekil.Daire(2)` — kaynaktaki yazim.
+extern "C++" {
+template <typename Yuva, typename Yaz>
+static void repr_enum(ReprOut &out, const char *type_name, EnumUye u, Yuva yuva, Yaz yaz) {
+  out.put(type_name ? type_name : "enum");
+  out.put('.');
+  out.put(u.ad, u.ad_n);
+  const char *a, *y;
+  size_t an, yn;
+  bool ilk = true;
+  while (u.alan(&a, &an, &y, &yn)) {
+    out.put(ilk ? "(" : ", ");
+    ilk = false;
+    yaz(yuva(y, yn));
+  }
+  if (!ilk) out.put(')');
+}
+}
+
+// Kodgen (match): kutulu deger bu enum'un degeriyse uyenin sirasi, degilse -1.
+// Salt okunur: ardisik kollarin sinavi tek cagriya iner.
+extern "C" int64_t aot_enum_uye(const Obj *o, const char *betim) {
+  if (!o || o->type != OBJ_OBJECT) return -1;
+  const ObjObject *ob = (const ObjObject *)o;
+  if (ob->count < 1 || !ob->keys[0] || !IS_INT(ob->values[0]) ||
+      strcmp(ob->keys[0]->chars, betim) != 0)
+    return -1;
+  return (int64_t)AS_INT(ob->values[0]);
+}
+// Yuva okuma (aot_enum_uye tuttuktan sonra). Ad aranmaz: kutulu enum nesnesini
+// yalniz kurucu (yuvalar parametre sirasiyla) ve skaler enum'un kutulanmasi
+// (butun alanlar bildirim sirasiyla) uretir, kopyalar sirayi korur.
+extern "C" const VMValue *aot_enum_yuva(const Obj *o, int32_t konum) {
+  static const VMValue bos = VM_INT(0);
+  const ObjObject *ob = (const ObjObject *)o;
+  return konum < ob->count ? &ob->values[konum] : &bos;
+}
+// Tam (`_`siz) enum match'inde hicbir kol tutmadi: ozne bu enum'un degeri degil.
+extern "C" void aot_enum_match_disi(const char *type_name) {
+  char b[256];
+  snprintf(b, sizeof b,
+           tulpar::i18n::tr_en("Calisma Zamani Hatasi: match oznesi bir '%s' degeri degil",
+                               "Runtime Error: match subject is not a '%s' value"),
+           type_name);
+  aot_runtime_error(b);
+}
+
 static void repr_value(ReprOut &out, VMValue v, ReprCtx &cx, bool nested) {
   char num[64];
   switch (v.type) {
@@ -4905,6 +5188,12 @@ static void repr_value(ReprOut &out, VMValue v, ReprCtx &cx, bool nested) {
         out.put(" {}");
         break;
       }
+      EnumUye u;
+      if (enum_nesne_uye(ob, &u)) {
+        repr_enum(out, tn, u, [&](const char *y, size_t yn) { return enum_nesne_yuva(ob, y, yn); },
+                  [&](VMValue fv) { repr_value(out, fv, cx, true); });
+        break;
+      }
       repr_struct_open(out, tn);
       int f = 0;
       for (int i = 0; i < ob->count; i++) {
@@ -4935,8 +5224,15 @@ static void repr_value(ReprOut &out, VMValue v, ReprCtx &cx, bool nested) {
     out.put('[');
     for (int i = 0; i < a->count; i++) {
       if (i > 0) out.put(", ");
-      repr_struct_open(out, a->type_name);
       const char *e = sarr_elem_at(a, i);
+      EnumUye u;
+      if (a->field_names && enum_uye_bul(a->field_names[0], AS_INT(sarr_field_value(a, e, 0)), &u)) {
+        repr_enum(out, a->type_name, u,
+                  [&](const char *y, size_t yn) { return sarr_ad_deger(a, e, y, yn); },
+                  [&](VMValue fv) { repr_struct_field(out, fv); });
+        continue;
+      }
+      repr_struct_open(out, a->type_name);
       for (int f = 0; f < a->field_count; f++) {
         repr_struct_field_head(out, a->type_name, f,
                                a->field_names ? a->field_names[f] : nullptr);
@@ -5592,21 +5888,31 @@ extern "C" VMValue aot_array_remove_at(VMValue arr, VMValue index) {
 static void repr_struct_slots(ReprOut &o, const char *type_name, int field_count,
                               const char *const *names, const int *types,
                               const int64_t *data) {
-  repr_struct_open(o, type_name);
-  for (int f = 0; f < field_count; f++) {
-    repr_struct_field_head(o, type_name, f, names ? names[f] : nullptr);
+  auto deger = [&](int f) -> VMValue {
     const int t = types ? types[f] : 0;
-    VMValue fv;
     if (t == 1) {
       double d;
       memcpy(&d, &data[f], sizeof d);
-      fv = VM_FLOAT(d);
-    } else if (t == 2) {
-      fv = VM_BOOL(data[f] != 0);
-    } else {
-      fv = VM_INT((long long)data[f]);
+      return VM_FLOAT(d);
     }
-    repr_struct_field(o, fv);
+    if (t == 2) return VM_BOOL(data[f] != 0);
+    return VM_INT((long long)data[f]);
+  };
+  EnumUye u;
+  if (names && field_count > 0 && enum_uye_bul(names[0], (long long)data[0], &u)) {
+    repr_enum(o, type_name, u,
+              [&](const char *y, size_t yn) {
+                for (int f = 1; f < field_count; f++)
+                  if (strlen(names[f]) == yn && memcmp(names[f], y, yn) == 0) return deger(f);
+                return VM_INT(0);
+              },
+              [&](VMValue fv) { repr_struct_field(o, fv); });
+    return;
+  }
+  repr_struct_open(o, type_name);
+  for (int f = 0; f < field_count; f++) {
+    repr_struct_field_head(o, type_name, f, names ? names[f] : nullptr);
+    repr_struct_field(o, deger(f));
   }
   repr_struct_close(o, type_name);
 }
@@ -6031,6 +6337,34 @@ static inline int js_int_to_str(char *buf, long long val) {
   return len;
 }
 
+static void js_serialize(JSBuilder *b, VMValue v, int depth);
+// Enum degeri: `{"Daire":{"r":2}}`, yuksuz uye `"Nokta"` (serde'nin varsayilani).
+extern "C++" {
+template <typename Yuva>
+static void js_enum(JSBuilder *b, EnumUye u, Yuva yuva, int depth) {
+  const char *a, *y;
+  size_t an, yn;
+  bool ilk = true;
+  const char *ad = u.ad;
+  const size_t ad_n = u.ad_n;
+  while (u.alan(&a, &an, &y, &yn)) {
+    if (ilk) {
+      js_append_char(b, '{');
+      js_escape_string(b, ad, (int)ad_n);
+      js_append_n(b, ":{", 2);
+    } else {
+      js_append_char(b, ',');
+    }
+    ilk = false;
+    js_escape_string(b, a, (int)an);
+    js_append_char(b, ':');
+    js_serialize(b, yuva(y, yn), depth + 1);
+  }
+  if (ilk) js_escape_string(b, ad, (int)ad_n);
+  else js_append_n(b, "}}", 2);
+}
+}
+
 static void js_serialize(JSBuilder *b, VMValue v, int depth) {
   if (depth > 20) {
     js_append_n(b, "\"<max_depth>\"", 13);
@@ -6074,6 +6408,11 @@ static void js_serialize(JSBuilder *b, VMValue v, int depth) {
     js_append_char(b, ']');
   } else if (IS_OBJECT(v)) {
     ObjObject *obj = AS_OBJECT(v);
+    EnumUye u;
+    if (enum_nesne_uye(obj, &u)) {
+      js_enum(b, u, [&](const char *y, size_t yn) { return enum_nesne_yuva(obj, y, yn); }, depth);
+      return;
+    }
     js_append_char(b, '{');
     for (int i = 0; i < obj->count; i++) {
       if (i > 0)
@@ -6089,8 +6428,13 @@ static void js_serialize(JSBuilder *b, VMValue v, int depth) {
     js_append_char(b, '[');
     for (int i = 0; i < a->count; i++) {
       if (i > 0) js_append_char(b, ',');
-      js_append_char(b, '{');
       const char *e = sarr_elem_at(a, i);
+      EnumUye u;
+      if (a->field_names && enum_uye_bul(a->field_names[0], AS_INT(sarr_field_value(a, e, 0)), &u)) {
+        js_enum(b, u, [&](const char *y, size_t yn) { return sarr_ad_deger(a, e, y, yn); }, depth);
+        continue;
+      }
+      js_append_char(b, '{');
       for (int f = 0; f < a->field_count; f++) {
         if (f > 0) js_append_char(b, ',');
         const char *fn = (a->field_names && a->field_names[f]) ? a->field_names[f] : "_";
@@ -14255,14 +14599,14 @@ static void seq_blok_sirala(void *k, size_t n, void *ham, void *env) {
 VMValue aot_sort_struct_ptr(VMValue *dizi, VMValue *fnp, void *ham, const char *tur) {
   const VMValue d = *dizi;
   ObjStructArray *sa = IS_STRUCT_ARRAY(d) ? AS_STRUCT_ARRAY(d) : nullptr;
-  if (!sa || !sa->type_name || strcmp(sa->type_name, tur) != 0 || !IS_OBJ(*fnp) ||
-      AS_OBJ(*fnp)->type != OBJ_CLOSURE)
+  if (!sa || !sa->type_name || strcmp(sa->type_name, tur) != 0 || !seq_fn_mi(*fnp))
     return aot_sort_ptr(dizi, fnp);
   const char *yer = aot_hata_yeri;
   aot_hata_yeri = nullptr;
   const long long n = sa->count;
   if (n < 2) return d;
-  void *env = AS_CLOSURE(*fnp)->env;
+  // Adli islev: ortam yok.
+  void *env = AS_OBJ(*fnp)->type == OBJ_CLOSURE ? AS_CLOSURE(*fnp)->env : nullptr;
   const size_t esz = sarr_esz(sa), bayt = esz * (size_t)n;
   // Kucuk eleman dogrudan tasinir; buyukte adresler siralanir.
   const bool blok = esz == 8 || esz == 16 || esz == 24 || esz == 32;

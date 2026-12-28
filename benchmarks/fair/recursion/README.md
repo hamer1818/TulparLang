@@ -1,5 +1,10 @@
 # Atribüsyon koşusu — özyineleme ailesi, clang tabanı, aynı-itoa kontrolü
 
+> **2026-12-28:** aşağıdaki ölçümler eski klon zincirine ait. Zincirin yerini
+> `src/aot/llvm_ozyineleme.cpp` aldı; güncel sayılar
+> [Performance.md](../../../docs/mindmap/Performance.md) "Klon zinciri KALKTI" bölümünde
+> (ackermann, tak ve treesum(24) artık gcc -O2'den hızlı; treesum(25)'te gcc önde).
+
 Dış bir denetim, `benchmarks/fair/` tablosundaki "C'den hızlı" iddiasının
 **atribüsyonunu** sorguladı ve üç yanlışlanabilir test önerdi. Üçü de koşuldu.
 **İkisi iddiayı çürüttü.** Ham veri: [`results_recursion.csv`](results_recursion.csv).

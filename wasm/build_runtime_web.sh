@@ -53,6 +53,7 @@ RUNTIME_CPP=(
     "$ROOT/src/vm/runtime_net.cpp"   # aot_http_request
     "$ROOT/src/vm/runtime_db.cpp"    # db_* (SQLite) — ayri birim, K214
     "$ROOT/src/vm/runtime_server.cpp" # bcrypt, shared_*, uuid_v4, ... (k_std_builtins)
+    "$ROOT/src/vm/runtime_files.cpp"
     "$ROOT/src/vm/vm.cpp"
     "$ROOT/src/vm/bytecode.cpp"
     "$ROOT/runtime/tulpar_arc.cpp"

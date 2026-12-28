@@ -182,6 +182,43 @@ func run_checkpoint_sonrasi_indeks() {
     assert_eq_str(keys(kare_sozluk)[4999], "c4999");
 }
 
+// 32 bitlik hash'i AYNI olan farkli anahtarlar (FNV-1a; boylar 5..40, fark
+// basta ya da sonda): indeks bunlari yalniz anahtar karsilastirmasiyla ayirir.
+// Karsilastirma bir baytta bile gevserse ikinci anahtar birincinin ustune yazar.
+func run_ayni_hash_farkli_anahtar() {
+    str[] c = [
+        "gtbxq", "yicrg",
+        "gmext", "ybfrb",
+        "qymovz", "wmlszo",
+        "qktfel", "zjnryr",
+        "ozmtkgx", "twfvafx",
+        "xzxqecs", "xohzuac",
+        "usjxdtxx", "fkmfjlxx",
+        "xxgtoqha", "xxvnjnsm",
+        "lkevdtxxx", "vonbkbxxx",
+        "xxxnbmyby", "xxxyeptpk",
+        "mdufyhxxxxxxxxxx", "gwdylbxxxxxxxxxx",
+        "xxxxxxxxxxmdgiqr", "xxxxxxxxxxvombei",
+        "pxsgqaxxxxxxxxxxxxxxxxxx", "aphuggxxxxxxxxxxxxxxxxxx",
+        "xxxxxxxxxxxxxxxxxxcsctjc", "xxxxxxxxxxxxxxxxxxqlyrpp",
+        "herjyjxxxxxxxxxxxxxxxxxxxxxxxxx", "anxzutxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "xxxxxxxxxxxxxxxxxxxxxxxxxphwrbb", "xxxxxxxxxxxxxxxxxxxxxxxxxnumxxs",
+        "oovfrgxxxxxxxxxxxxxxxxxxxxxxxxxx", "lhmbfhxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxwiuaou", "xxxxxxxxxxxxxxxxxxxxxxxxxxhnjbmc",
+        "qmaqeexxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "xsgjtjxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxuusdvd", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxnwvqgv",
+        "liquid", "costarring"
+    ];
+    json m = {};
+    for (int i = 0; i < 20; i = i + 1) { m["dolgu" + toString(i)] = 0 - i; }
+    for (int i = 0; i < len(c); i = i + 1) { m[c[i]] = i + 1; }
+    assert_eq_int(len(m), 20 + len(c));
+    for (int i = 0; i < len(c); i = i + 1) { assert_eq_int(m[c[i]], i + 1); }
+    // var olmayan anahtar: saklilarin on eki ya da uzantisi
+    assert_eq_int(m["costarrin"], 0);
+    assert_eq_int(m["costarringg"], 0);
+}
+
 print("=== json hash indeksi ===");
 test("esik gecisi 15/16/17 anahtar", "run_esik_gecisi");
 test("5000 anahtar + ustune yazma", "run_buyuk_sozluk_ve_ustune_yazma");
@@ -193,4 +230,5 @@ test("600k anahtar: x2 buyume, yuva tasima, ustune yazma", "run_buyuk_x2_buyume"
 test("buyuk tablo: 4 thread eszamanli okuma", "run_buyuk_eszamanli_okuma");
 test("ayristirilan buyuk nesne + arena indeksi buyumesi", "run_ayristirilan_buyuk_nesne");
 test("checkpoint icinde buyuyen indeks geri sarmadan sonra", "run_checkpoint_sonrasi_indeks");
+test("ayni hash, farkli anahtar", "run_ayni_hash_farkli_anahtar");
 test_summary();

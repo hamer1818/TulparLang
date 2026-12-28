@@ -20,10 +20,33 @@ tag still works;
 - io_uring kapalıysa (Docker'ın varsayılan profili, eski çekirdek) ve macOS/Windows'ta davranış eskisi gibi.
   Kapatma: `TULPAR_HTTP_URING=0`. Kapı: `tests/wings_toplu_gonderim_smoke.py`.
 
+### Eklendi — veri taşıyan enum
+
+- `enum Sekil { Daire(float r), Dik(float en, float boy), Nokta }`: `Sekil.Daire(2.0)` ile kurulur, `match` ile açılır.
+  Kendini içeren enum, iç içe desen, modülden kullanım, `print` (`Sekil.Daire(2)`) ve `toJson` dahil.
+- Karşılanmayan üye derleme hatası. Eski (tamsayı) enum'lar aynen çalışıyor.
+- `match` artık struct öznesini belleğe kopyalamıyor (bütün kollar o struct'ın deseniyse).
+
+### Düzeltildi — kutulu struct döndüren çağrı argüman olunca
+
+- `str`/`json` alanlı struct için `f(mk())` parametreyi sessizce 0 okuyordu.
+
+### Hızlandı — büyük sözlükler
+
+- Büyük `json` sözlüğünün tabloları Linux'ta 2 MB'lık sayfalar istiyor, anahtar karşılaştırması satır içi. 1 milyon
+  dizgi anahtarlı ekleme + arama (`benchmarks/fair/hashmap`) aynı makinede 280 → 187 ms, C 237 ms; bellek aynı (66 MB).
+
+### Eklendi — dosya ve klasör işlevleri
+
+- `delete_file`, `delete_dir` (yalnız boş), `delete_tree`, `move_file`, `copy_file`, `list_dir`, `is_dir`, `is_file`,
+  `file_size`, `file_mtime`, `current_dir`, `temp_dir`. Linux, macOS ve Windows'ta aynı sözleşme: hata `false` / `-1` / `null`.
+- Başka dillerin adları (`unlink`, `rename`, `mkdir`, `listdir`, …) derleme hatasında Tulpar karşılığını söylüyor.
+
 ### Hızlandı — karşılaştırıcılı `sort`
 
 - 1 milyon `int`, `(a, b) => a - b`: 243 → 74 ms (C `qsort` 101 ms); adlı tipli işlevle 267 → 66 ms.
 - 1 milyon struct, `P[]` üzerinde `(a, b) => a.x - b.x`: 3000 → 96 ms (C 161 ms).
+- Aynı yol adlı karşılaştırıcıda da: `sort(ps, yasa_gore)`.
 
 ### Eklendi — döngüde kendiliğinden bellek geri alma
 
@@ -33,7 +56,9 @@ tag still works;
   1 milyon satırdan 10 binini saklayan döngü: 525 → 13 MB, 313 → 127 ms (C 155 ms).
 - `push(liste, p)` sonrası `p` üzerindeki değişiklik, `p` `fromJson` / `split` / `keys` sonucuysa listede görünmüyordu;
   artık `{...}` ile kurulan nesne gibi paylaşılıyor.
-- Dışarıdaki dizgiyi büyüten döngü eskisi gibi. Kapatma: `TULPAR_NO_DONGU_GERI=1`.
+- Döngüde `s = s + x` / `s += x` ile büyüyen metin yerinde büyüyor; her eklemede baştan kopyalanmıyor.
+  20 bin satır ekleyen program: 2132 → 1,4 ms (C 1,6 ms), 6,4 GB → 13 MB'ın altı.
+- Kapatma: `TULPAR_NO_DONGU_GERI=1`, metin için `TULPAR_NO_METIN_TAMPON=1`.
 
 ### Düzeltildi — bozuk JSON, uzun girdi satırı
 

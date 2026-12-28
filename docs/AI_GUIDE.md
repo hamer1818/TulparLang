@@ -144,6 +144,26 @@ print(c, match c { Color.RED => "r", Color.GREEN => "g", Color.BLUE => "b" });
 // 6 b
 ```
 
+Enum members can carry data (like Rust). Every field needs a type and a name. Read the data with `match`,
+which must cover every member or have `_`:
+
+```tpr
+enum Expr { Num(int v), Add(Expr a, Expr b), Zero }
+func eval(Expr e): int {
+    return match e {
+        Expr.Num(v) => v,
+        Expr.Add(a, b) => eval(a) + eval(b),
+        Expr.Zero => 0
+    };
+}
+Expr e = Expr.Add(Expr.Num(2), Expr.Num(3));
+print(eval(e), e, Expr.Zero);
+// output:
+// 5 Expr.Add(Expr.Num(2), Expr.Num(3)) Expr.Zero
+```
+
+`Expr[]` works only if all payload fields are `int`/`float`/`bool`; otherwise use `array`.
+
 A field that does not exist is a compile error:
 
 ```tpr
@@ -289,7 +309,11 @@ Shared mutable globals need `mutex_create/lock/unlock` or `atomic_add`.
 ## Files, HTTP, database, tests
 
 `read_file(path)`, `write_file(path, text)`, `append_file`, `file_exists`, `file_glob(pattern)`,
-`make_dirs`, `args()`, `env(name)`, `input(prompt)`, `exit(code)`, `sys_run(command)`.
+`delete_file(path)`, `move_file(from, to)` (also renames, also directories), `copy_file(from, to)`,
+`make_dirs(path)`, `list_dir(path)` (sorted names; `null` if unreadable), `is_dir`, `is_file`,
+`file_size`, `file_mtime` (`-1` if missing), `delete_dir` (empty only), `delete_tree` (recursive),
+`current_dir()`, `temp_dir()`. They return `false` on failure and never throw. Also
+`args()`, `env(name)`, `input(prompt)`, `exit(code)`, `sys_run(command)`.
 
 A JSON API backed by SQLite (compiles as is; serves CRUD, validation and `/docs`):
 
@@ -329,9 +353,9 @@ Import your own file `utils.tpr` with `import "utils";`, or `import "utils" as u
 | `??`, `?.`, `int?` | `json_get(o, "k", fallback)`, `contains(o, "k")` |
 | `Map<K, V>`, `Set` | `json` with string keys |
 | `switch`, `do ... while`, `for (;;)`, labelled `break` | `match`, `while (true) { ... break; }` |
+| Generic enums, `A(x) \| B(x)` in one `match` arm | A `json` payload; one arm per member |
 | `private`, `defer`, macros, `yield` | Not available |
 | `format("%.2f", x)`, `toFixed` | Not available; `round(x * 100.0) / 100.0` rounds |
-| Deleting a file | `sys_run` |
 
 ## Reserved words that surprise
 

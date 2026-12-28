@@ -158,6 +158,47 @@ struct UK { f32 v; i32 sira; bool z; }
 func u2_kars(a, b) { return a.k - b.k; }
 func json_sirala(U2[] d) { sort(d, (a, b) => a.k - b.k); return d; }
 
+struct UA { int k; float f; int sira; }
+int ua_yon = -1;
+func ua_k(a, b) { return a.k - b.k; }
+func ua_tipli(UA a, UA b): int { return a.k - b.k; }
+func ua_kirp(a, b): int { return a.f - b.f; }
+func ua_bool(UA a, UA b): bool { return a.f < b.f; }
+func ua_global(a, b) { return (a.k - b.k) * ua_yon; }
+func ua_blok(a, b) { int fark = a.k - b.k; if (fark == 0) { return b.sira - a.sira; } return fark; }
+func ua_uret(int n): UA[] {
+    UA[] d = [];
+    for (int i = 0; i < n; i++) { UA u = { k: (i * 37) % 11, f: ((i * 53) % 17) / 4.0, sira: i }; push(d, u); }
+    return d;
+}
+// Adli islev (hizli yol) ile `call` uzerinden ayni islev (kutulu yol) ayni sirayi verir.
+func ua_fark(UA[] x, UA[] y): int {
+    int f = 0;
+    for (int i = 0; i < len(x); i++) { if (x[i].sira != y[i].sira) { f++; } }
+    return f;
+}
+
+func t_struct_adli() {
+    int ua_yon = 1;  // ua_global bunu degil global'i gormeli
+    int fark = 5;
+    for (int n = 2; n < 60; n += 19) {
+        UA[] a = ua_uret(n);
+        UA[] b = ua_uret(n);
+        sort(a, ua_k); sort(b, (p, q) => call(ua_k, p, q)); assert_eq_int(ua_fark(a, b), 0);
+        a = ua_uret(n); b = ua_uret(n);
+        sort(a, ua_tipli); sort(b, (p, q) => call(ua_tipli, p, q)); assert_eq_int(ua_fark(a, b), 0);
+        a = ua_uret(n); b = ua_uret(n);
+        sort(a, ua_kirp); sort(b, (p, q) => call(ua_kirp, p, q)); assert_eq_int(ua_fark(a, b), 0);
+        a = ua_uret(n); b = ua_uret(n);
+        sort(a, ua_bool); sort(b, (p, q) => call(ua_bool, p, q)); assert_eq_int(ua_fark(a, b), 0);
+        a = ua_uret(n); b = ua_uret(n);
+        sort(a, ua_global); sort(b, (p, q) => call(ua_global, p, q)); assert_eq_int(ua_fark(a, b), 0);
+        a = ua_uret(n); b = ua_uret(n);
+        sort(a, ua_blok); sort(b, (p, q) => call(ua_blok, p, q)); assert_eq_int(ua_fark(a, b), 0);
+    }
+    assert_eq_int(ua_yon + fark, 6);
+}
+
 func t_struct_boylari() {
     int[] boylar = [2, 3, 4, 5, 9, 33, 500];
     for (int q = 0; q < len(boylar); q++) {
@@ -318,6 +359,7 @@ test("sort buyuk", t_sort_buyuk);
 test("karsilastiricili buyuk diziler", t_karsilastiricili_buyuk);
 test("karsilastirici depoyu degistirirse", t_karsilastirici_depo);
 test("struct dizisi", t_struct);
+test("struct dizisi adli", t_struct_adli);
 test("struct dizisi boylari", t_struct_boylari);
 test("map filter reduce", t_map_filter_reduce);
 test("hatalar", t_hatalar);
