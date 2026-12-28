@@ -2980,7 +2980,10 @@ static void register_module_exports(TypeInferContext *ctx,
       // `import "m" as a` mangles the module's top-level functions to
       // `a__<name>` (src/parser/import_alias.cpp); mirror that here or the
       // aliased call sites would look undefined.
-      std::string name = alias.empty() ? func->name : alias + "__" + func->name;
+      // Noktali ad (`Tip.ad` yontemi, `Enum.Uye` kurucusu) yeniden adlandirilmaz.
+      std::string name = alias.empty() || func->name.find('.') != std::string::npos
+                             ? func->name
+                             : alias + "__" + func->name;
       ctx->user_functions.insert(name);
       ctx->fn_decls.emplace(name, func);   // K041 (yerel tanim once kaydedildi, kazanir)
       // K043: iki FARKLI modul ayni ust duzey adi tanimliyor. AOT de tipler

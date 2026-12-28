@@ -16827,7 +16827,10 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
                   strcmp(inner_ret_struct, expected_struct) == 0) {
                 StructTypeEntry *st =
                     find_struct_type(backend, expected_struct);
-                if (st) {
+                // Kutulu struct (str/json/ic ice alan) VMValue doner: ipucu
+                // yuvasina YAZMAZ. Eskiden sifir gecici gecerdi — `f(mk())`
+                // icinde parametre 0 okunuyordu (2026-12-28).
+                if (st && struct_is_trivially_unboxable(st)) {
                   LLVMValueRef tmp = llvm_build_alloca_at_entry(
                       backend, st->llvm_type, "arg.struct.call");
                   LLVMBuildStore(backend->builder,
