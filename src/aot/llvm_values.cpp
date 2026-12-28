@@ -346,6 +346,7 @@ LLVMTypeRef llvm_make_vmvalue_func_type(LLVMBackend *backend,
 // Sicak yol degil: int ifadeler codegen_typed_expr'den INFERRED_INT olarak
 // donuyor ve buraya hic ugramiyor. Buraya yalniz tipi calisma zamaninda
 // belli olan degerler geliyor.
+LLVMValueRef num_type_error_fn(LLVMBackend *backend);  // llvm_backend.cpp
 LLVMValueRef llvm_vm_val_to_int_payload(LLVMBackend *backend,
                                         LLVMValueRef vm_val) {
   if (!vm_val) return nullptr;
@@ -358,6 +359,23 @@ LLVMValueRef llvm_vm_val_to_int_payload(LLVMBackend *backend,
       LLVMConstInt(backend->int32_type, /*VM_VAL_FLOAT=*/1, 0), "v2i.is_flt");
 
   LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(backend->builder));
+  // OBJ (dizgi/dizi/nesne) sayi degil: yuku ISARETCIDIR. Eskiden oldugu gibi
+  // donuyordu, `int x = j["n"]` (n = "5") 565781168 gibi bir adres veriyordu.
+  // num_unbox_checked ile ayni yakalanabilir hata (2026-12-28).
+  LLVMBasicBlockRef bb_bad =
+      LLVMAppendBasicBlockInContext(backend->context, fn, "v2i.bad");
+  LLVMBasicBlockRef bb_num =
+      LLVMAppendBasicBlockInContext(backend->context, fn, "v2i.num");
+  LLVMBuildCondBr(backend->builder,
+                  LLVMBuildICmp(backend->builder, LLVMIntEQ, tag,
+                                LLVMConstInt(backend->int32_type, /*VM_VAL_OBJ=*/4, 0),
+                                "v2i.is_obj"),
+                  bb_bad, bb_num);
+  LLVMPositionBuilderAtEnd(backend->builder, bb_bad);
+  LLVMValueRef errf = num_type_error_fn(backend);
+  LLVMBuildCall2(backend->builder, LLVMGlobalGetValueType(errf), errf, nullptr, 0, "");
+  LLVMBuildUnreachable(backend->builder);
+  LLVMPositionBuilderAtEnd(backend->builder, bb_num);
   LLVMBasicBlockRef bb_flt =
       LLVMAppendBasicBlockInContext(backend->context, fn, "v2i.flt");
   LLVMBasicBlockRef bb_done =

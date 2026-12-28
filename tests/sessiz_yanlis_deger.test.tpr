@@ -1,0 +1,52 @@
+// Uyarisiz yanlis deger veren yazimlar (2026-12-28). Her biri eskiden 0, bos
+// dongu ya da bellek adresi veriyordu; simdi yakalanabilir hata.
+import "test";
+
+func hata(fn): str {
+    try { call(fn); } catch (e) { return "" + e; }
+    return "HATA YOK";
+}
+func var_mi(fn, str parca) {
+    str m = hata(fn);
+    assert(contains(m, parca), m);
+}
+
+json kayit = { "n": "5", "f": 2.5, "b": true, "l": [1, 2] };
+struct Nokta { int x; float y; }
+int genel = 0;
+
+func json_dizgi_int_yuvaya() {
+    var_mi(() => { int x = kayit["n"]; return x; }, "expected a number");
+    var_mi(() => { genel = kayit["n"]; }, "expected a number");
+    var_mi(() => { int t = 0; for (x in ["1", "2"]) { t += x; } return t; }, "a number");
+    var_mi(() => { Nokta p = { x: kayit["n"] }; return p.x; }, "expected a number");
+    var_mi(() => { Nokta p; p.y = kayit["n"]; return p.y; }, "expected a number");
+}
+func aritmetik_dizgi() {
+    var_mi(() => kayit["n"] * 2, "'*'");
+    var_mi(() => kayit["n"] - 1, "'-'");
+    var_mi(() => kayit["n"] / 2, "'/'");
+    var_mi(() => kayit["n"] % 2, "'%'");
+    var_mi(() => kayit["l"] + 1, "'+'");
+    var_mi(() => kayit["n"] > 3, "'>'");
+    var_mi(() => -kayit["n"], "expected a number");
+    var_mi(() => max(kayit["n"], 1), "math");
+}
+func bool_sayi_sayilir() {
+    assert_eq_int(1 + kayit["b"], 2);
+    int adet = 0;
+    for (x in [1, 5, 9]) { adet += x > 3; }
+    assert_eq_int(adet, 2);
+    assert_eq_str("" + (kayit["f"] * 2), "5");
+}
+func dizi_alani() {
+    var_mi(() => kayit["l"].length, "len(x)");
+    int[] a = [1, 2];
+    var_mi(() => a.length, "len(x)");
+}
+
+test("json dizgisi int/float yuvaya", json_dizgi_int_yuvaya);
+test("dizgi/dizi ile aritmetik", aritmetik_dizgi);
+test("bool sayi sayilir", bool_sayi_sayilir);
+test("dizinin olmayan alani", dizi_alani);
+test_summary();

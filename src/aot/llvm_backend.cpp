@@ -3637,21 +3637,15 @@ static LLVMValueRef struct_field_load_boxed(LLVMBackend *backend,
 // yazma duzeltmesiyle (CHANGELOG) AYNI kural. Eskiden bu noktalar ham slot
 // 2'yi kopyaliyordu: int alana float yazmak double'in bit desenini tam sayi
 // diye sakliyordu.
+static LLVMValueRef num_unbox_checked(LLVMBackend *backend, LLVMValueRef v,
+                                      bool to_float);
 static LLVMValueRef struct_field_payload_from_boxed(LLVMBackend *backend,
                                                     StructTypeEntry *st,
                                                     int idx, LLVMValueRef boxed,
                                                     const char *tag) {
   if (st->field_types[idx] == TYPE_FLOAT) {
-    LLVMValueRef vtag = LLVMBuildExtractValue(backend->builder, boxed, 0, tag);
-    LLVMValueRef pay = LLVMBuildExtractValue(backend->builder, boxed, 2, tag);
-    LLVMValueRef is_flt = LLVMBuildICmp(
-        backend->builder, LLVMIntEQ, vtag,
-        LLVMConstInt(backend->int32_type, /*VM_VAL_FLOAT=*/1, 0), tag);
-    LLVMValueRef as_dbl =
-        LLVMBuildBitCast(backend->builder, pay, backend->float_type, tag);
-    LLVMValueRef from_int =
-        LLVMBuildSIToFP(backend->builder, pay, backend->float_type, tag);
-    return LLVMBuildSelect(backend->builder, is_flt, as_dbl, from_int, tag);
+    // Dizgi/dizi/nesne: hata (eskiden isaretci sitofp ile sayi oluyordu).
+    return num_unbox_checked(backend, boxed, true);
   }
   return llvm_vm_val_to_int_payload(backend, boxed);
 }
@@ -9160,7 +9154,7 @@ static LLVMValueRef emit_boxed_step(LLVMBackend *backend, LLVMValueRef v,
 
 // Sayi bekleyen yuvaya dizgi/dizi/nesne geldi: yakalanabilir istisna. Modul
 // basina TEK soguk fonksiyon — cagri yeri basina dizgi sabiti acilmasin.
-static LLVMValueRef num_type_error_fn(LLVMBackend *backend) {
+LLVMValueRef num_type_error_fn(LLVMBackend *backend) {
   const char *nm = "tulpar.sayi_bekleniyordu";
   if (LLVMValueRef f = LLVMGetNamedFunction(backend->module, nm)) return f;
   LLVMValueRef f = LLVMAddFunction(
@@ -9185,7 +9179,8 @@ static LLVMValueRef num_type_error_fn(LLVMBackend *backend) {
   lit.type = AST_STRING_LITERAL;
   lit.value.string_value = const_cast<char *>(
       "Calisma Zamani Hatasi: sayi bekleniyordu, dizgi/dizi/nesne geldi / "
-      "Runtime Error: expected a number, got a string/array/object");
+      "Runtime Error: expected a number, got a string/array/object "
+      "(toInt/toFloat)");
   LLVMValueRef s = codegen_expression(backend, &lit);
   LLVMValueRef p =
       llvm_build_alloca_at_entry(backend, backend->vm_value_type, "exc");
@@ -14085,7 +14080,10 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       LLVMBasicBlockRef float_end = LLVMGetInsertBlock(backend->builder);
 
       LLVMPositionBuilderAtEnd(backend->builder, fallback_block);
-      LLVMValueRef fallback_vm = llvm_vm_val_int(backend, 0);
+      // bool/null: 1/0 sayilir; dizgi/dizi/nesne: hata (eskiden sessiz 0).
+      LLVMValueRef fallback_vm = llvm_vm_val_int_val(
+          backend, LLVMBuildNeg(backend->builder,
+                                num_unbox_checked(backend, operand, false), "neg_conv"));
       LLVMBuildBr(backend->builder, merge_block);
       LLVMBasicBlockRef fallback_end = LLVMGetInsertBlock(backend->builder);
 
