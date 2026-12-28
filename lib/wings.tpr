@@ -199,6 +199,14 @@ func _wings_method_color(str method) {
 // http_poll, so one tick's lines go out in a single write.
 int _wings_log_defer = 0;
 
+// Request timing exists only for the log line; a quiet server skips it.
+func _wings_log_clock(): float {
+    if (_wings_quiet == 1) {
+        return 0.0;
+    }
+    return clock_ms();
+}
+
 func _wings_log_request(str method, str path, int status, float ms, int bytes) {
     if (_wings_quiet == 1) {
         return 0;
@@ -1767,19 +1775,11 @@ func _wings_print_banner(int port, str suffix) {
 // Case-insensitive header lookup (RFC 7230: field names are
 // case-insensitive). Request headers are stored with the client's exact
 // casing, so `headers["Authorization"]` misses when a client/proxy sends
-// `AUTHORIZATION` or `authorization`. Fast path: try the given casing and
-// its lowercase form directly; only then scan the keys. Returns "" when
-// the header is absent.
+// `AUTHORIZATION` or `authorization`. The runtime resolves it in one pass:
+// the given casing wins, then its lowercase form, then the first key that
+// matches case-insensitively. Returns "" when the header is absent.
 func _hdr_ci(json headers, str name) {
-    str direct = headers[name];
-    if (length(direct) > 0) { return direct; }
-    str want = lower(name);
-    direct = headers[want];
-    if (length(direct) > 0) { return direct; }
-    for (k in keys(headers)) {
-        if (lower(k) == want) { return headers[k]; }
-    }
-    return "";
+    return http_header_ci(headers, name);
 }
 
 // Public accessor: `req_header(req, "content-type")` finds the header no
@@ -2850,7 +2850,7 @@ func _wings_serve_connection(int client) {
         wings_set_current_fd(client);
         str method = req["method"];
         str path = req["path"];
-        float _t0 = clock_ms();
+        float _t0 = _wings_log_clock();
         // CORS preflight short-circuit. Browsers send `OPTIONS` before
         // any "non-simple" request (custom headers like `Authorization`,
         // PUT/DELETE, JSON body) and require a 2xx response WITH the
@@ -2874,7 +2874,7 @@ func _wings_serve_connection(int client) {
             if (_wings_graceful_s > 0) {
                 atomic_sub(_wings_inflight, 1);
             }
-            _wings_log_request(method, path, 204, clock_ms() - _t0, length(preflight));
+            _wings_log_request(method, path, 204, _wings_log_clock() - _t0, length(preflight));
             arena_restore(wm);
             if (keep == 0) {
                 break;
@@ -2914,7 +2914,7 @@ func _wings_serve_connection(int client) {
             response = _wings_build_404(path, keep);
             status = 404;
         }
-        _wings_log_request(method, path, status, clock_ms() - _t0, length(response));
+        _wings_log_request(method, path, status, _wings_log_clock() - _t0, length(response));
         if (is_head) {
             response = _wings_strip_response_body(response);
         }
@@ -2998,7 +2998,7 @@ func _wings_serve_one_request(int client) {
     wings_set_current_fd(client);
     str method = req["method"];
     str path = req["path"];
-    float _t0 = clock_ms();
+    float _t0 = _wings_log_clock();
     bool is_options = (method == "OPTIONS");
     if (is_options) {
         _request["params"] = {};
@@ -3008,7 +3008,7 @@ func _wings_serve_one_request(int client) {
         str preflight = http_create_response(
             204, "text/plain; charset=utf-8", "", _wings_hdrs(), keep);
         int pr = _wings_evented_send(client, preflight, keep);
-        _wings_log_request(method, path, 204, clock_ms() - _t0, length(preflight));
+        _wings_log_request(method, path, 204, _wings_log_clock() - _t0, length(preflight));
         arena_drop(wm);
         return pr;
     }
@@ -3036,7 +3036,7 @@ func _wings_serve_one_request(int client) {
         response = _wings_build_404(path, keep);
         status = 404;
     }
-    _wings_log_request(method, path, status, clock_ms() - _t0, length(response));
+    _wings_log_request(method, path, status, _wings_log_clock() - _t0, length(response));
     if (is_head) {
         response = _wings_strip_response_body(response);
     }
@@ -3710,7 +3710,7 @@ func listen(int port) {
 
             str method = req["method"];
             str path = req["path"];
-            float _t0 = clock_ms();
+            float _t0 = _wings_log_clock();
 
             int keep = http_should_keepalive(req);
 
@@ -3724,7 +3724,7 @@ func listen(int port) {
                 str preflight = http_create_response(
                     204, "text/plain; charset=utf-8", "", _wings_hdrs(), keep);
                 socket_send(client, preflight);
-                _wings_log_request(method, path, 204, clock_ms() - _t0, length(preflight));
+                _wings_log_request(method, path, 204, _wings_log_clock() - _t0, length(preflight));
                 _wings_requests_total = _wings_requests_total + 1;
                 _wings_requests_2xx = _wings_requests_2xx + 1;
                 arena_restore(_wings_arena_wm);
@@ -3760,7 +3760,7 @@ func listen(int port) {
                 response = _wings_build_404(path, keep);
                 status = 404;
             }
-            _wings_log_request(method, path, status, clock_ms() - _t0, length(response));
+            _wings_log_request(method, path, status, _wings_log_clock() - _t0, length(response));
             if (is_head) {
                 response = _wings_strip_response_body(response);
             }

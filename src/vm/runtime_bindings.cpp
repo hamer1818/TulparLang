@@ -4324,8 +4324,13 @@ static int obj_find_h(const ObjObject *o, const char *key, uint32_t *h_out,
     }
     start = ix->covered; // indeksin gormedigi kuyruk
   }
+  // Ilk harf elemesi: kucuk nesnede (Wings istegi, 7-11 anahtar) aramanin
+  // cogu tutmayan anahtarlar icin strcmp cagrisiydi.
+  const char c0 = key[0];
   for (int i = start; i < o->count; i++)
-    if (o->keys[i] && strcmp(o->keys[i]->chars, key) == 0) return i;
+    if (o->keys[i] && o->keys[i]->chars[0] == c0 &&
+        strcmp(o->keys[i]->chars, key) == 0)
+      return i;
   return -1;
 }
 
@@ -9282,12 +9287,21 @@ VMValue aot_socket_peer_ip(VMValue fdVal) {
       return VM_OBJ((Obj *)aot_allocate_string("", 0));
   }
 
+  // Her istekte kosar: inet_ntop sprintf'ten geciyor (kullanici suresinin
+  // ~%6'si idi), dort sekizli elle yazilir.
   char buf[INET_ADDRSTRLEN];
-  const char *ip = inet_ntop(AF_INET, &addr.sin_addr, buf, sizeof(buf));
-  if (!ip)
-    return VM_OBJ((Obj *)aot_allocate_string("", 0));
-
-  return VM_OBJ((Obj *)aot_allocate_string(ip, (int)strlen(ip)));
+  unsigned char oct[4];
+  memcpy(oct, &addr.sin_addr, 4);
+  int n = 0;
+  for (int i = 0; i < 4; i++) {
+    const int o = oct[i];
+    if (i) buf[n++] = '.';
+    if (o >= 100) buf[n++] = (char)('0' + o / 100);
+    if (o >= 10) buf[n++] = (char)('0' + o / 10 % 10);
+    buf[n++] = (char)('0' + o % 10);
+  }
+  buf[n] = '\0';
+  return VM_OBJ((Obj *)aot_allocate_string(buf, n));
 }
 
 VMValue aot_socket_send(VMValue fdVal, VMValue dataVal) {
@@ -10992,6 +11006,41 @@ static VMValue aot_http_obj_get_ci(ObjObject *o, const char *name,
   return VM_INT(0);
 }
 
+// Builtin: http_header_ci(headers, name) -> str
+//
+// Oncelik eski Tulpar uygulamasiyla (lib/wings.tpr _hdr_ci) ayni: verilen
+// yazim, sonra kucuk harfli yazim (ikisi de bos degilse), sonra harf
+// duyarsiz ilk anahtar. Yoksa ya da degeri dizgi degilse "". Eskisi yok olan
+// baslikta (cerezsiz her istek) butun anahtarlari kucuk harfe kopyaliyordu.
+VMValue aot_http_header_ci_ptr(VMValue *headersv, VMValue *namev) {
+  if (headersv && namev && IS_OBJECT(*headersv) && IS_STRING(*namev)) {
+    const ObjObject *o = (const ObjObject *)AS_OBJECT(*headersv);
+    const ObjString *name = AS_STRING(*namev);
+    const int len = name->length;
+    auto kucuk = [](char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; };
+    int lower_at = -1, ci_at = -1;
+    for (int i = 0; i < o->count; i++) {
+      const ObjString *k = o->keys[i];
+      if (!k || k->length != len) continue;
+      bool ci = true, exact = true, lower = true;
+      for (int j = 0; j < len && ci; j++) {
+        const char a = k->chars[j], b = name->chars[j], bl = kucuk(b);
+        exact &= a == b;
+        lower &= a == bl;
+        ci = kucuk(a) == bl;
+      }
+      if (!ci) continue;
+      const bool dolu = IS_STRING(o->values[i]) && AS_STRING(o->values[i])->length > 0;
+      if (exact && dolu) return o->values[i];
+      if (lower && dolu && lower_at < 0) lower_at = i;
+      if (ci_at < 0) ci_at = i;
+    }
+    const int at = lower_at >= 0 ? lower_at : ci_at;
+    if (at >= 0 && IS_STRING(o->values[at])) return o->values[at];
+  }
+  return VM_OBJ((Obj *)aot_allocate_string("", 0));
+}
+
 // Builtin: http_should_keepalive(parsed_request) -> int (0/1)
 //
 // Honors HTTP/1.1 default keep-alive and HTTP/1.0 default close, both
@@ -11866,12 +11915,14 @@ VMValue aot_http_recv_ready_ptr(VMValue *fdv, VMValue *maxv) {
 
   auto &map = http_pending_map();
   auto it = map.find(key);
+  bool ilk = false;
   if (it == map.end()) {
     HttpPending fresh;
     fresh.started = fresh.last = tulpar_clock_ms();
     fresh.header_end = -1;
     fresh.needed = -1;
     it = map.emplace(key, std::move(fresh)).first;
+    ilk = true;
   }
   HttpPending &st = it->second;
   st.leftover = false;  // bu cagri tamponu isliyor; tekrar "hazir" saymaya gerek yok
@@ -11921,7 +11972,9 @@ VMValue aot_http_recv_ready_ptr(VMValue *fdv, VMValue *maxv) {
     }
     if (st.needed > 0 && size >= st.needed) break;
   }
-  if (progressed) st.last = tulpar_clock_ms();
+  // Tek okumada tamamlanan istek (olagan durum) saati bir kez sorar.
+  if (progressed && !(ilk && st.needed > 0 && (int)st.buf.size() >= st.needed))
+    st.last = tulpar_clock_ms();
 
   if (st.needed > 0 && (int)st.buf.size() >= st.needed) {
     g_kabul_ben.unut(key);
