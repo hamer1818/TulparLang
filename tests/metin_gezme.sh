@@ -91,8 +91,9 @@ else
   # kapanis govdesi: adi sirayla uretiliyor, butun modulde ara
   if ! grep -q "^arr.chk" "$TMP/on.pre.ll"; then gecti "kapanisin yakaladigi metin de satir ici"
   else dustu "programda hala dizi yoluna giren t[i] var (kapanis)"; fi
+  # -eq: BSD wc sayiyi bosluk dolgulu yaziyor (macOS)
   r=$(say "$TMP/off.pre.ll" "^arr.chk" $erisim); r2=$(say "$TMP/off.pre.ll" "call .*@\(aot_ord_ptr\|aot_chr_ptr\|vm_binary_op\)(" $cagrisiz)
-  if [ "$(wc -w <<<"$r")" = 6 ] && [ "$(wc -w <<<"$r2")" = 3 ] && ! grep -q "govde-yok" <<<"$r$r2"; then
+  if [ "$(wc -w <<<"$r")" -eq 6 ] && [ "$(wc -w <<<"$r2")" -eq 3 ] && ! grep -q "govde-yok" <<<"$r$r2"; then
     gecti "TULPAR_NO_METIN_GEZ=1: hepsi eski yolda (sayac calisiyor)"
   else dustu "kapali derlemede beklenen eski yol yok:$r /$r2"; fi
 fi
