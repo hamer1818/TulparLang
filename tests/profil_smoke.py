@@ -2,8 +2,8 @@
 """PROFILLEYICI KAPISI (`tulpar --profile`, 2026-11-26).
 
 Profilin SAYILARI dogru mu — sure degil (makineye bagli), sayim ve oranlar:
-  * fib(20) cagri sayisi tam 21891 (= 2*fib(21)-1); ozyineleme klonu `fib.recN`
-    ayri satir degil, kapsayici sure ozyinelemede iki kez sayilmiyor
+  * fib(20) cagri sayisi tam 21891 (= 2*fib(21)-1); ozyineleme satir
+    icine acilsa da sayim ayni, kapsayici sure ozyinelemede iki kez sayilmiyor
     (kapsayici <= ust duzey kapsayicisi);
   * tipsiz fonksiyon int ve str ile: dagitici + uzmanlasma TEK cagri (tam N);
   * yontem `Tip.ad` kendi adiyla;

@@ -1,16 +1,13 @@
 import "test";
 
-// OZYINELEME ZINCIRI (2026-09-07).
+// OZYINELEMEYI ACMA (src/aot/llvm_ozyineleme.cpp).
 //
-// LLVM dogrudan kendini cagiran bir fonksiyonu satir ici ALMAZ. Arka uc bu
-// yuzden her ozyinelemeli native fonksiyonun K kopyasini uretip halka kurar:
-//     f -> f.rec1 -> f.rec2 -> f.rec3 -> f.rec4 -> f
-// Her kenar iki FARKLI fonksiyon arasi cagri oldugundan siradan satir ici
-// alici onlari kendi butcesiyle aciyor. Olculdu: fib(36) 25,2 -> 2,3 ms.
+// LLVM dogrudan kendini cagiran bir fonksiyonu satir ici ALMAZ; arka uc
+// oz-cagrilari kendisi acar: dallananlari O3'ten once iki tur + giris kapisi,
+// tek kalan oz-cagriyi O3'ten sonra uc seviye.
 //
-// Donusum ANLAM KORUYUCU olmak zorunda. Bu paket zincirin dokundugu her
-// davranisi kilitliyor. TULPAR_NO_SELFREC=1 ile derlenince de AYNI sonuclari
-// vermeli — fark testi (tools) tam bunu karsilastiriyor.
+// Donusum ANLAM KORUYUCU olmak zorunda. Bu paket dokundugu her davranisi
+// kilitliyor. TULPAR_NO_SELFREC=1 ile derlenince de AYNI sonuclari vermeli.
 
 // --- temel: klasik ikili ozyineleme ---------------------------------------
 func fib(int n): int {
@@ -159,6 +156,58 @@ func run_sinir() {
     assert_eq_int(geri(4), 4);
 }
 
+// --- DALLANAN: tur sayisinin her kalaninda (n mod 3) dogru -----------------
+func agac(int d, int k): int {
+    if (d == 0) { return k; }
+    return k + agac(d * 2 / 2 - 1, k * 2) + agac(d - 1, k * 2 + 1);
+}
+func run_agac() {
+    // Kok 1: dugumler 1 .. 2^(n+1)-1, toplam (2^(n+1)-1) * 2^n.
+    int n = 0; int us = 1;
+    while (n <= 12) {
+        assert_eq_int(agac(n, 1), (us * 2 - 1) * us);
+        us = us * 2; n = n + 1;
+    }
+}
+
+// --- DALLANAN + YAN ETKI: ziyaret sirasi (sol, dugum, sag) korunmali --------
+int iz = 0;
+int adim = 0;
+func gez(int d, int k): int {
+    if (d == 0) { adim = adim + 1; return 0; }
+    int sol = gez(d - 1, k * 2);
+    adim = adim + 1;
+    iz = (iz * 31 + k * adim) % 1000003;
+    int sag = gez(d - 1, k * 2 + 1);
+    return sol + sag + 1;
+}
+func gez_yinelemeli(int d): int {
+    // Ayni ara sirali gezinti, yigini elle: sirayi ozyinelemeden bagimsiz verir.
+    int h = 0; int a = 0; int i = 1; int son = 1;
+    int k = 0; while (k < d) { son = son * 2; k = k + 1; }
+    while (i < son) {
+        int dusuk = i; int yuk = d;
+        while (dusuk % 2 == 0) { dusuk = dusuk / 2; yuk = yuk - 1; }
+        int kat = 1; int q = 1; while (q < yuk) { kat = kat * 2; q = q + 1; }
+        int dugum = kat + dusuk / 2;
+        a = a + 2;
+        h = (h * 31 + dugum * a) % 1000003;
+        i = i + 1;
+    }
+    return h;
+}
+func run_gez() {
+    int d = 1;
+    while (d <= 8) {
+        iz = 0; adim = 0;
+        gez(d, 1);
+        assert_eq_int(iz, gez_yinelemeli(d));
+        d = d + 1;
+    }
+}
+
+test("dallanan: her derinlik kalaninda dogru", "run_agac");
+test("dallanan: yan etki sirasi korunuyor", "run_gez");
 test("fib: ikili ozyineleme", "run_fib");
 test("fact: tek cagrili ozyineleme", "run_fact");
 test("yan etki sirasi korunuyor", "run_yan_etki");

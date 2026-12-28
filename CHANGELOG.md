@@ -13,6 +13,12 @@ tag still works;
 
 ## [Unreleased]
 
+### Eklendi — dosya ve klasör işlevleri
+
+- `delete_file`, `delete_dir` (yalnız boş), `delete_tree`, `move_file`, `copy_file`, `list_dir`, `is_dir`, `is_file`,
+  `file_size`, `file_mtime`, `current_dir`, `temp_dir`. Linux, macOS ve Windows'ta aynı sözleşme: hata `false` / `-1` / `null`.
+- Başka dillerin adları (`unlink`, `rename`, `mkdir`, `listdir`, …) derleme hatasında Tulpar karşılığını söylüyor.
+
 ### Hızlandı — karşılaştırıcılı `sort`
 
 - 1 milyon `int`, `(a, b) => a - b`: 243 → 74 ms (C `qsort` 101 ms); adlı tipli işlevle 267 → 66 ms.
