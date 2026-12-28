@@ -2786,3 +2786,37 @@ Son satır 26 Aralık'taki 91 → 157 ms olayının kendisi: tek ikiliyle bakıl
   koşucusunda yalnız +%7,8 yavaşlattı. Eşiğe yakın bir gerileme koşucuya göre yakalanır ya da kaçar; öz sınama bu
   yüzden `parse`'a geçti (#530 kapalı, +%73).
 - **Açık kalan:** %8'in altındaki yavaşlamalar birikebilir; onu `run.py` tablosunun elle yenilenmesi gösterir.
+
+## Metin gezme — `t[i]`, `ord(t[i])`, `t[i] == "x"` (2026-12-28)
+
+(Xeon sanal makine 2,3 GHz, LLVM 18, 740 KB metin, ns/harf, en iyi 3.)
+
+| Kalıp (`str t`) | önce | sonra |
+|---|---|---|
+| `ord(t[i])` + aralık sınavı | 9,8 | **0,8** |
+| `ord(t, i)` | 5,3 | **0,6** |
+| `t[i] == " "` | 10,7 | **0,7** |
+| `t[i]` üç sabitle `\|\|` | 31,3 | **1,5** |
+| `str c = t[i]` + `else if` zinciri | 21,6 | **1,4** |
+| `c >= "a" && c <= "z"` | 14,9 | **1,4** |
+| `for (c in t)` | 9,9 | **1,0** |
+| `match t[i]` | 16,3 | **1,2** |
+| global metin + `bak()` fonksiyonu | 12,8 | **2,2** |
+| `o = o + t[i]` | 21,9 | **6,8** |
+| `substring(t, i, i + 1) == "a"` | 25,0 | **7,9** |
+
+- **Neydi:** `t[i]` bir runtime çağrısı, `ord` ikinci, `==` üçüncü (içinde `strcmp`). Hiçbiri pahalı değil; toplamı ve
+  döngüyü opak yapmaları pahalı.
+- **Mekanizma** (`llvm_backend.cpp` "METIN GEZME"): karakterler `ObjString`'in içinde ve `chars[length] == 0`, bu yüzden
+  sınır dışı okuma dalsız (`chars[umin(i, length)]`). Tek harf ile sabitin karşılaştırması `strcmp` sırasını
+  `(bayt, sabit birden uzun mu)` çiftine indirger. Değer olarak gereken harf `aot_tek_harf + 24 * bayt` adresidir, ayırma yok.
+- **Sabitle karşılaştırma** (`c == "while"`): önce ilk harf; ancak o eşitse `strcmp`.
+- **Kapsam:** adın bildirimi `str` olmalı (yerel, parametre, global, yakalanan, `for-in` yineleyicisi). `var t` / `json`
+  içinden `d["m"][i]` eski yolda: dizi okumasının satır içi yolunu büyütmeye değmedi.
+- **Tuzak:** `LocalVar::decl_type_p1` parametrede ve sıradan global'de **boş**. Yalnız ona bakan ilk sürüm fonksiyon içinde
+  hiç devreye girmedi ve çıktı doğru olduğu için hiçbir anlam testi bunu göstermedi; hız ölçümü gösterdi. Bildirim tipi
+  `NumCodegenEnv::declared`'dan sorulmalı. `tests/metin_gezme.sh` bu yüzden beş bağlamı IR'da ayrı ayrı sayıyor.
+
+**Kapılar:** `tests/metin_gezme.test.tpr` (anlam; aynı karşılaştırmanın çağrılı yolunu ölçüt alır), `tests/metin_gezme.sh`
+(yapı, kapatma anahtarı `TULPAR_NO_METIN_GEZ=1`, ayırma, iki sabotaj). Eski/yeni rastgele A/B: 320 program, fark yok
+(sabotajla 25 programın 22'si farklı).

@@ -43,7 +43,7 @@ static NumType builtin_type(ASTNode_C *n, const NumEnv &env) {
       "log2", "sinh",  "cosh", "tanh",  "cbrt",  "toFloat"};
   static const char *const k_float2[] = {"pow", "atan2", "hypot",
                                          "fmod", "min", "max"};
-  static const char *const k_int1[] = {"len", "length", "toInt"};
+  static const char *const k_int1[] = {"len", "length", "toInt", "ord"};
   if (n->argument_count >= 1 && ONE_OF(n->name, k_float1)) return NUM_FLOAT;
   if (n->argument_count >= 2 && ONE_OF(n->name, k_float2)) return NUM_FLOAT;
   if (n->argument_count >= 1 && ONE_OF(n->name, k_int1)) return NUM_INT;
