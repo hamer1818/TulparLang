@@ -4921,15 +4921,13 @@ extern "C" int64_t aot_enum_uye(const Obj *o, const char *betim) {
     return -1;
   return (int64_t)AS_INT(ob->values[0]);
 }
-// Yuva okuma; `tahmin` kurucunun yazdigi konum (tutmazsa ada gore aranir).
-extern "C" const VMValue *aot_enum_yuva(const Obj *o, const char *ad, int32_t tahmin) {
+// Yuva okuma (aot_enum_uye tuttuktan sonra). Ad aranmaz: kutulu enum nesnesini
+// yalniz kurucu (yuvalar parametre sirasiyla) ve skaler enum'un kutulanmasi
+// (butun alanlar bildirim sirasiyla) uretir, kopyalar sirayi korur.
+extern "C" const VMValue *aot_enum_yuva(const Obj *o, int32_t konum) {
   static const VMValue bos = VM_INT(0);
   const ObjObject *ob = (const ObjObject *)o;
-  if (tahmin < ob->count && ob->keys[tahmin] && strcmp(ob->keys[tahmin]->chars, ad) == 0)
-    return &ob->values[tahmin];
-  for (int i = 1; i < ob->count; i++)
-    if (ob->keys[i] && strcmp(ob->keys[i]->chars, ad) == 0) return &ob->values[i];
-  return &bos;
+  return konum < ob->count ? &ob->values[konum] : &bos;
 }
 // Tam (`_`siz) enum match'inde hicbir kol tutmadi: ozne bu enum'un degeri degil.
 extern "C" void aot_enum_match_disi(const char *type_name) {

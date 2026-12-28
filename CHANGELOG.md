@@ -13,6 +13,17 @@ tag still works;
 
 ## [Unreleased]
 
+### Eklendi — veri taşıyan enum
+
+- `enum Sekil { Daire(float r), Dik(float en, float boy), Nokta }`: `Sekil.Daire(2.0)` ile kurulur, `match` ile açılır.
+  Kendini içeren enum, iç içe desen, modülden kullanım, `print` (`Sekil.Daire(2)`) ve `toJson` dahil.
+- Karşılanmayan üye derleme hatası. Eski (tamsayı) enum'lar aynen çalışıyor.
+- `match` artık struct öznesini belleğe kopyalamıyor (bütün kollar o struct'ın deseniyse).
+
+### Düzeltildi — kutulu struct döndüren çağrı argüman olunca
+
+- `str`/`json` alanlı struct için `f(mk())` parametreyi sessizce 0 okuyordu.
+
 ### Eklendi — döngüde kendiliğinden bellek geri alma
 
 - Turda kurulan geçici dizgi, dizi ve nesneler her turda bırakılıyor; `@frame` yazmak gerekmiyor.

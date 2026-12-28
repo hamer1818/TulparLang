@@ -17546,7 +17546,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
                     fail_bb, "destr_enum");
               LLVMValueRef fn = runtime_fn(
                   "aot_enum_yuva", backend->ptr_type,
-                  {backend->ptr_type, backend->ptr_type, backend->int32_type});
+                  {backend->ptr_type, backend->int32_type});
               const bool flat = struct_is_trivially_unboxable(est);
               for (int f = 1; f < pat->object_count; f++) {
                 if (pat->object_values[f]->type == AST_IDENTIFIER &&
@@ -17554,13 +17554,12 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
                   continue;
                 // Kurucu yuvalari desen sirasiyla yazar; kutulanan skaler
                 // enum'da butun alanlar bildirim sirasinda durur.
-                const int hint =
+                const int pos =
                     flat ? struct_type_field_index(est, pat->object_keys[f]) : f;
-                LLVMValueRef a[] = {
-                    obj_ptr_or_null(val), struct_name_const(backend, pat->object_keys[f]),
-                    LLVMConstInt(backend->int32_type, (unsigned)hint, 0)};
+                LLVMValueRef a[] = {obj_ptr_or_null(val),
+                                    LLVMConstInt(backend->int32_type, (unsigned)pos, 0)};
                 LLVMValueRef fp = LLVMBuildCall2(
-                    backend->builder, LLVMGlobalGetValueType(fn), fn, a, 3, "enum.fp");
+                    backend->builder, LLVMGlobalGetValueType(fn), fn, a, 2, "enum.fp");
                 match_pattern(LLVMBuildLoad2(backend->builder, backend->vm_value_type, fp,
                                              "enum.fv"),
                               pat->object_values[f], fail_bb, nullptr);
@@ -17671,7 +17670,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
         LLVMValueRef bodyval = codegen_expression(backend, node->else_branch);
         LLVMBuildStore(backend->builder, bodyval, res_slot);
       }
-    } else if (node->element_count > 0) {
+    } else if (node->element_count > 0 && !subj_ptr) {
       // `_`siz enum match'i ayristiricida TAM oldugu denetlendi: buraya yalniz
       // baska tipten bir ozne (json) duser — sessizce 0 donme.
       if (StructTypeEntry *est = enum_type_of(node->elements[0])) {
