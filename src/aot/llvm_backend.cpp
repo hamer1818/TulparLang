@@ -2412,6 +2412,7 @@ void declare_runtime_functions(LLVMBackend *backend) {
       llvm_make_vmvalue_func_type(backend, str_concat_params, 2, 0);
   backend->func_aot_string_concat_fast = LLVMAddFunction(
       backend->module, "aot_string_concat_fast_ptr", str_concat_type);
+  LLVMAddFunction(backend->module, "aot_nesne_arti_ptr", str_concat_type);
 
   // ====== StringBuilder Functions ======
   // aot_stringbuilder_new(int capacity) -> ptr
@@ -8436,7 +8437,8 @@ static LLVMValueRef emit_boxed_binary_op(LLVMBackend *backend, ASTNode_C *node,
                                               backend->ptr_type, "R_void_sc");
     LLVMValueRef str_args[] = {L_void_sc, R_void_sc};
     LLVMValueRef str_result = llvm_call_vmvalue_func(
-        backend, backend->func_aot_string_concat_fast, str_args, 2, "str_concat_res");
+        backend, LLVMGetNamedFunction(backend->module, "aot_nesne_arti_ptr"), str_args, 2,
+        "str_concat_res");
     LLVMBuildBr(backend->builder, fallback_merge);
     LLVMBasicBlockRef str_block_end = LLVMGetInsertBlock(backend->builder);
 

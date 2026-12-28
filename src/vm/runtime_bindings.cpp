@@ -3388,6 +3388,17 @@ VMValue aot_string_concat_fast_ptr(VMValue *a_ptr, VMValue *b_ptr) {
   return aot_string_concat_fast(*a_ptr, *b_ptr);
 }
 
+// `a + b`, iki yan da nesne etiketli (codegen'in hizli yolu). Iki yan da
+// dizgi degilse birlestirme yok: `[1] + [2]` "[1][2]" DIZGISI veriyordu
+// (2026-12-28). toString'li birlestirme buraya ugramaz (yukaridaki giris).
+extern "C" VMValue aot_nesne_arti_ptr(VMValue *a, VMValue *b) {
+  if (IS_STRING(*a) || IS_STRING(*b) || IS_DILIM(*a) || IS_DILIM(*b))
+    return aot_string_concat_fast(*a, *b);
+  VMValue r = VM_INT(0);
+  ikili_islem_yedek(nullptr, *a, *b, TOKEN_PLUS, &r);
+  return r;
+}
+
 // Create string from C string literal (fast path)
 VMValue aot_string_from_cstr(const char *cstr) {
   int len = strlen(cstr);
@@ -5163,13 +5174,6 @@ static VMValue __attribute__((noinline, cold)) aot_obj_to_string(VMValue value) 
 // Birlestirmenin nesne kolu (soguk): nesne operandi once toString'e
 // cevrilir, sonra dizgi + dizgi olarak hizli yola geri doner.
 static VMValue __attribute__((noinline, cold)) aot_concat_obj(VMValue a, VMValue b) {
-  // Iki yan da dizgi degilse birlestirme yok: `[1] + [2]` "[1][2]" DIZGISI
-  // veriyordu (2026-12-28).
-  if (!IS_STRING(a) && !IS_DILIM(a) && !IS_STRING(b) && !IS_DILIM(b)) {
-    VMValue r = VM_INT(0);
-    ikili_islem_yedek(nullptr, a, b, TOKEN_PLUS, &r);
-    return r;
-  }
   if (IS_OBJ(a) && !IS_STRING(a)) a = aot_obj_to_string(a);
   if (IS_OBJ(b) && !IS_STRING(b)) b = aot_obj_to_string(b);
   return aot_string_concat_fast(a, b);
