@@ -134,6 +134,18 @@ const BuiltinEntry kBuiltins[] = {
     {"write_file",   "write_file(path: str, data: str): bool",      "Dosyayı yeniden yazar; ikili güvenli (NUL dahil tüm baytlar). Her bayt yazılınca true."},
     {"append_file",  "append_file(path: str, data: str): bool",     "Dosyaya ekler."},
     {"file_exists",  "file_exists(path: str): bool",                "Dosya/dizin var mı?"},
+    {"delete_file", "delete_file(path: str): bool", "Dosyayı siler; sembolik bağda bağın kendisini. Dizinse, yoksa ya da silinemezse false."},
+    {"delete_dir", "delete_dir(path: str): bool", "BOŞ dizini siler; doluysa false (dolu ağaç: delete_tree)."},
+    {"delete_tree", "delete_tree(path: str): bool", "Dizini içindekilerle birlikte siler; sembolik bağları izlemez. Kök, `.` ve `..` reddedilir."},
+    {"move_file", "move_file(from: str, to: str): bool", "Dosyayı ya da dizini taşır / yeniden adlandırır. Var olan hedef dosyanın yerine geçer; hedef dizinse false."},
+    {"copy_file", "copy_file(from: str, to: str): bool", "Dosyayı kopyalar, var olan hedefin üzerine yazar. Kaynak dizinse false."},
+    {"list_dir", "list_dir(path: str): array", "Dizindeki adlar (yol değil), sıralı; `.` ve `..` hariç. Dizin okunamazsa null."},
+    {"is_dir", "is_dir(path: str): bool", "Yol var olan bir dizin mi?"},
+    {"is_file", "is_file(path: str): bool", "Yol var olan düzenli bir dosya mı?"},
+    {"file_size", "file_size(path: str): int", "Dosyanın bayt boyutu; dosya yoksa ya da dizinse -1."},
+    {"file_mtime", "file_mtime(path: str): int", "Son değişiklik zamanı, Unix saniyesi; yoksa -1."},
+    {"current_dir", "current_dir(): str", "Çalışma dizini; Windows'ta da `/` ile."},
+    {"temp_dir", "temp_dir(): str", "Sistemin geçici dizini, sonda `/` olmadan; Windows'ta da `/` ile."},
 
     // ---- System ----
     {"sys_run",      "sys_run(cmd: str): int",                      "Kabuk komutunu çalıştırır; çıktı canlı akar, exit code döner (0=başarı)."},

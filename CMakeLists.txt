@@ -272,14 +272,18 @@ set(AOT_SOURCES
     src/aot/aot_cache_env.inc
     src/aot/llvm_bolum.cpp
     src/aot/llvm_bolum.hpp
+    src/aot/llvm_ozyineleme.cpp
+    src/aot/llvm_ozyineleme.hpp
 )
-# llvm_bolum.cpp LLVM'in C++ API'sini kullaniyor (tembel bitcode okuma, alias).
+# llvm_bolum.cpp ve llvm_ozyineleme.cpp LLVM'in C++ API'sini kullaniyor
+# (tembel bitcode okuma, alias; satir ici acma, gecis hatti).
 # LLVM RTTI'siz derlendiyse (kaynaktan derlemenin varsayilani
 # LLVM_ENABLE_RTTI=OFF; Arch/Homebrew paketleri ON) bu dosya da RTTI'siz
 # derlenmeli; yoksa LLVM sinif sablonlarinin vtable'lari olmayan typeinfo
 # sembollerine baglanir ve link duser.
 if(NOT LLVM_ENABLE_RTTI AND NOT MSVC)
-    set_source_files_properties(src/aot/llvm_bolum.cpp PROPERTIES COMPILE_OPTIONS "-fno-rtti")
+    set_source_files_properties(src/aot/llvm_bolum.cpp
+        src/aot/llvm_ozyineleme.cpp PROPERTIES COMPILE_OPTIONS "-fno-rtti")
 endif()
 
 # Type Inference
@@ -300,6 +304,7 @@ set(RUNTIME_SOURCES
     src/vm/runtime_net.cpp
     src/vm/runtime_db.cpp
     src/vm/runtime_server.cpp
+    src/vm/runtime_files.cpp
     src/vm/vm.cpp
     src/vm/vm.hpp
     src/vm/bytecode.cpp
@@ -567,6 +572,7 @@ add_library(tulpar_runtime STATIC
     src/vm/runtime_net.cpp
     src/vm/runtime_db.cpp
     src/vm/runtime_server.cpp
+    src/vm/runtime_files.cpp
     src/vm/vm.cpp
     src/vm/bytecode.cpp
     runtime/cJSON.c

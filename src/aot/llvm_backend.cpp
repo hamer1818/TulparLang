@@ -21,6 +21,7 @@
 #include "../vm/obj_layout.h"     // ObjString karakter ofseti (eklenti dizgi argumani)
 #include "../ext/extensions.hpp"  // yerel eklentiler (K303)
 #include "aot_cache.hpp"          // onbellek oz denetimi (import okumalari)
+#include "llvm_ozyineleme.hpp"    // kalan oz-cagriyi acma (O3 sonrasi)
 #include "llvm_bolum.hpp"         // bolumlu (paralel) nesne uretimi
 #include <llvm-c/Analysis.h>
 #include <llvm-c/IRReader.h>
@@ -764,7 +765,6 @@ static bool boxed_value_abi_eligible(LLVMBackend *backend, ASTNode_C *node);
 static void boxed_fast_name(const char *name, char *out, size_t n);
 static LLVMValueRef emit_typed_entry_call(LLVMBackend *backend, ASTNode_C *node,
                                           LLVMValueRef ff);
-static int  selfrec_begin(LLVMBackend *backend, ASTNode_C *fn);
 // call(f, ...) yerel int yolu acik mi (TULPAR_NO_CALL_NATIVE=1 kapatir;
 // web'de satir ici call() yolu zaten yok).
 static bool call_native_enabled(LLVMBackend *backend) {
@@ -772,8 +772,6 @@ static bool call_native_enabled(LLVMBackend *backend) {
   const char *off = getenv("TULPAR_NO_CALL_NATIVE");
   return !(off && *off && *off != '0');
 }
-static void selfrec_finish(LLVMBackend *backend, ASTNode_C *fn, int depth);
-static void selfrec_predeclare(LLVMBackend *backend, ASTNode_C *fn);
 static void report_codegen_error(LLVMBackend *backend, int line,
                                  const char *kind, const char *message,
                                  const char *caret_token, const char *hint);
@@ -1292,6 +1290,13 @@ static const struct {
     {"starts_with", "startsWith"}, {"startswith", "startsWith"},
     {"ends_with", "endsWith"},  {"endswith", "endsWith"},    {"readFile", "read_file"},
     {"writeFile", "write_file"}, {"sorted", "sort"},
+    {"unlink", "delete_file"},  {"remove_file", "delete_file"}, {"deleteFile", "delete_file"},
+    {"rmdir", "delete_dir"},    {"remove_dir", "delete_dir"},   {"rmtree", "delete_tree"},
+    {"remove_dir_all", "delete_tree"}, {"rename", "move_file"}, {"rename_file", "move_file"},
+    {"copyFile", "copy_file"},  {"listdir", "list_dir"},     {"read_dir", "list_dir"},
+    {"readdir", "list_dir"},    {"mkdir", "make_dirs"},      {"makedirs", "make_dirs"},
+    {"create_dir", "make_dirs"}, {"isdir", "is_dir"},        {"isfile", "is_file"},
+    {"getcwd", "current_dir"},  {"cwd", "current_dir"},
     {"slice", nullptr},
 };
 
@@ -1480,6 +1485,18 @@ static const TabloBuiltin k_std_builtins[] = {
     {"http_accept_shared", "aot_http_accept_shared_ptr", 1},
     {"http_loop_register", "aot_http_loop_register_ptr", 1},
     {"make_dirs", "aot_make_dirs_ptr", 1},
+    {"delete_file", "aot_delete_file_ptr", 1},
+    {"delete_dir", "aot_delete_dir_ptr", 1},
+    {"delete_tree", "aot_delete_tree_ptr", 1},
+    {"move_file", "aot_move_file_ptr", 2},
+    {"copy_file", "aot_copy_file_ptr", 2},
+    {"list_dir", "aot_list_dir_ptr", 1},
+    {"is_dir", "aot_is_dir_ptr", 1},
+    {"is_file", "aot_is_file_ptr", 1},
+    {"file_size", "aot_file_size_ptr", 1},
+    {"file_mtime", "aot_file_mtime_ptr", 1},
+    {"current_dir", "aot_current_dir_ptr", 0},
+    {"temp_dir", "aot_temp_dir_ptr", 0},
     {"mem_stats", "aot_mem_stats_ptr", 0},
 };
 
@@ -3317,6 +3334,8 @@ struct AcikDongu {
   const char *forin;   // tur degiskeni: her turda taze, bariyersiz
 };
 static std::vector<AcikDongu> g_acik_dongu;
+
+static LLVMValueRef metin_atamasi(LLVMBackend *backend, ASTNode_C *node);  // asagida
 
 static void yerel_derin_kaydet(LLVMBackend *backend, LocalVar *v) {
   v->derin_yuva = nullptr;
@@ -13770,6 +13789,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       llvm_emit_array_set(backend, env, idx, res);
       return res;
     }
+    if (LLVMValueRef mv = metin_atamasi(backend, node)) return mv;
     // Typed-int fast path: do unboxed +=/-=/*=//= directly on the native i64.
     InferredType vt_ca = get_local_type(backend, node->name);
     LLVMValueRef nat_ca = get_local_native(backend, node->name);
@@ -18021,6 +18041,119 @@ static void dongu_geri_tur(LLVMBackend *backend, ASTNode_C *node) {
     emit_dongu_cagri(backend, "aot_dongu_geri", g_acik_dongu.back().no);
 }
 
+// METIN TAMPONU (2026-12-28): dongude `s = s + x` ile buyuyen dizgi yereli,
+// `s`e baska basvuru yokken yerinde buyur (runtime aot_metin_ekle). Sahiplik
+// `durum.sahip`te; `s`i paylasabilecek her deyimden ONCE sifirlanir, sonraki
+// ekleme taze tampona kopyalar. Tampon `s`i disaridan alan EN DIS dongude acilir.
+struct AcikMetin {
+  ASTNode_C *dongu;
+  ASTNode_C *fn;
+  std::string ad;
+  LLVMValueRef yuva;   // yerelin alloca'si: ayni adli ic bildirimi ayirir
+  LLVMValueRef durum;  // runtime MetinDurum
+};
+static std::vector<AcikMetin> g_acik_metin;
+
+static bool metin_golgeli(LLVMBackend *backend, const char *ad) {
+  for (int i = 0; i < backend->function_count; i++)
+    if (backend->functions[i].name && strcmp(backend->functions[i].name, ad) == 0) return true;
+  return get_local_var(backend, ad) != nullptr;
+}
+
+static const AcikMetin *metin_bul(LLVMBackend *backend, const LocalVar *v) {
+  if (!v || v->is_captured || !v->value) return nullptr;
+  for (const AcikMetin &m : g_acik_metin)
+    if (m.yuva == v->value && m.fn == backend->current_function_node) return &m;
+  return nullptr;
+}
+
+static LLVMTypeRef metin_durum_tipi(LLVMBackend *backend) {
+  LLVMTypeRef a[] = {backend->ptr_type, backend->int_type, backend->int32_type, backend->int32_type};
+  return LLVMStructTypeInContext(backend->context, a, 4, 0);
+}
+
+static void metin_cagri(LLVMBackend *backend, const char *ad, LLVMValueRef *args,
+                        LLVMTypeRef *tipler, unsigned n) {
+  LLVMTypeRef ft = LLVMFunctionType(backend->void_type, tipler, n, 0);
+  LLVMValueRef f = LLVMGetNamedFunction(backend->module, ad);
+  if (!f) f = LLVMAddFunction(backend->module, ad, ft);
+  hata_yeri_etiketle(LLVMBuildCall2(backend->builder, ft, f, args, n, ""));
+}
+
+// Deyimden once: `s`e ikinci basvuru dogabilecekse tamponu birak.
+static void metin_devret(LLVMBackend *backend, ASTNode_C *node) {
+  if (g_acik_metin.empty() || !node) return;
+  const ASTNode_C *n = node;
+  switch (node->type) {
+  case AST_BLOCK: case AST_WHILE: case AST_FOR: case AST_FOR_IN: case AST_TRY_CATCH:
+  case AST_FUNCTION_DECL:
+    return;  // ic deyimler kendileri gelir, kosullar dongu_metinleri'nde elendi
+  case AST_IF: n = node->condition; break;
+  default: break;
+  }
+  // Pozitif kontrol (tests/metin_tampon_rastgele.py): paylasimda birakma.
+  static const bool bozuk = getenv("TULPAR_METIN_SINAMA") != nullptr;
+  if (bozuk) return;
+  auto golgeli = [backend](const char *ad) { return metin_golgeli(backend, ad); };
+  for (const AcikMetin &m : g_acik_metin)
+    if (m.fn == backend->current_function_node && metin_paylasilir(n, m.ad.c_str(), golgeli))
+      LLVMBuildStore(backend->builder, LLVMConstNull(backend->ptr_type), m.durum);
+}
+
+// `s = s + a + b` / `s += a` / `s = "sabit"`: tamponla uretildiyse yeni deger.
+static LLVMValueRef metin_atamasi(LLVMBackend *backend, ASTNode_C *node) {
+  if (g_acik_metin.empty() || !node->name || node->left || !node->right) return nullptr;
+  const AcikMetin *bulunan = metin_bul(backend, get_local_var(backend, node->name));
+  if (!bulunan) return nullptr;
+  const AcikMetin m = *bulunan;
+  std::vector<ASTNode_C *> parca;
+  if (node->type == AST_ASSIGNMENT && node->right->type == AST_STRING_LITERAL) {
+    LLVMValueRef yer = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "metin.yaz");
+    LLVMBuildStore(backend->builder, codegen_expression(backend, node->right), yer);
+    LLVMValueRef args[] = {yer, m.durum};
+    LLVMTypeRef t[] = {backend->ptr_type, backend->ptr_type};
+    metin_cagri(backend, "aot_metin_yaz", args, t, 2);
+    LLVMValueRef v = LLVMBuildLoad2(backend->builder, backend->vm_value_type, yer, "metin.v");
+    LLVMBuildStore(backend->builder, v, m.yuva);
+    return v;
+  }
+  if (!metin_eklemesi(node, &parca)) return nullptr;
+  for (ASTNode_C *p : parca)
+    if (struct_expr_type(backend, p)) return nullptr;  // struct metni: genel yol
+  const unsigned n = (unsigned)parca.size();
+  LLVMTypeRef dt = LLVMArrayType(backend->vm_value_type, n + 1);
+  LLVMValueRef dizi = llvm_build_alloca_at_entry(backend, dt, "metin.parca");
+  auto goz = [&](unsigned i) {
+    LLVMValueRef ix[] = {LLVMConstInt(backend->int32_type, 0, 0),
+                         LLVMConstInt(backend->int32_type, i, 0)};
+    return LLVMBuildInBoundsGEP2(backend->builder, dt, dizi, ix, 2, "metin.goz");
+  };
+  unsigned soyulan = 0;
+  for (unsigned i = 0; i < n; i++) {
+    ASTNode_C *ic = tostring_concat_arg(backend, parca[i]);
+    if (ic) soyulan |= 1u << i;
+    LLVMValueRef v = codegen_expression(backend, ic ? ic : parca[i]);
+    LLVMBuildStore(backend->builder, v, goz(i + 1));
+    // Sonraki parca bu kabi degistirebilir: metni simdi al.
+    if (i + 1 < n && (ic ? !plus_operand_is_static_number(backend, ic)
+                         : !expr_is_static_string(backend, parca[i]))) {
+      LLVMValueRef a[] = {goz(i + 1)};
+      LLVMTypeRef t[] = {backend->ptr_type};
+      metin_cagri(backend, "aot_metin_sabitle", a, t, 1);
+    }
+  }
+  LLVMBuildStore(backend->builder,
+                 LLVMBuildLoad2(backend->builder, backend->vm_value_type, m.yuva, "metin.s"),
+                 goz(0));
+  LLVMValueRef args[] = {goz(0), LLVMConstInt(backend->int32_type, n, 0),
+                         LLVMConstInt(backend->int32_type, soyulan, 0), m.durum};
+  LLVMTypeRef t[] = {backend->ptr_type, backend->int32_type, backend->int32_type, backend->ptr_type};
+  metin_cagri(backend, "aot_metin_ekle", args, t, 4);
+  LLVMValueRef v = LLVMBuildLoad2(backend->builder, backend->vm_value_type, goz(0), "metin.v");
+  LLVMBuildStore(backend->builder, v, m.yuva);
+  return v;
+}
+
 static DonguTip dongu_yerel_tipi(LLVMBackend *backend, const LocalVar *v) {
   DonguTip t;
   if (!v) return t;
@@ -18034,6 +18167,7 @@ static DonguTip dongu_yerel_tipi(LLVMBackend *backend, const LocalVar *v) {
     StructTypeEntry *st = find_struct_type(backend, v->struct_type_name);
     t.skaler_struct = st && struct_is_trivially_unboxable(st);
   }
+  t.metin = metin_bul(backend, v) != nullptr;
   return t;
 }
 
@@ -18095,10 +18229,14 @@ static bool dongu_geri_ile_uret(LLVMBackend *backend, ASTNode_C *node) {
   LLVMTypeRef ft = LLVMFunctionType(backend->int32_type, p, 2, 0);
   LLVMValueRef f = LLVMGetNamedFunction(backend->module, "aot_dongu_basla");
   if (!f) f = LLVMAddFunction(backend->module, "aot_dongu_basla", ft);
-  // Dongunun olcumu (runtime DonguYeri, 24 bayt sifir).
-  LLVMTypeRef yt = LLVMArrayType(LLVMInt64TypeInContext(backend->context), 3);
+  // Dongunun olcumu (runtime DonguYeri, 32 bayt; son alan `metin`).
+  LLVMTypeRef yt = LLVMArrayType(backend->int32_type, 8);
   LLVMValueRef yer = LLVMAddGlobal(backend->module, yt, "dongu.yer");
-  LLVMSetInitializer(yer, LLVMConstNull(yt));
+  LLVMValueRef ilk[8];
+  for (LLVMValueRef &x : ilk) x = LLVMConstInt(backend->int32_type, 0, 0);
+  if (!g_acik_metin.empty() && g_acik_metin.back().fn == backend->current_function_node)
+    ilk[7] = LLVMConstInt(backend->int32_type, 1, 0);
+  LLVMSetInitializer(yer, LLVMConstArray(backend->int32_type, ilk, 8));
   LLVMSetLinkage(yer, LLVMInternalLinkage);
   LLVMSetAlignment(yer, 8);
   LLVMValueRef yuva = llvm_build_alloca_at_entry(backend, backend->int32_type, "dongu.derin");
@@ -18108,6 +18246,41 @@ static bool dongu_geri_ile_uret(LLVMBackend *backend, ASTNode_C *node) {
   codegen_statement(backend, node);
   g_acik_dongu.pop_back();
   emit_dongu_cagri(backend, "aot_dongu_kapat", no);
+  return true;
+}
+
+// Dongude buyuyen dizgi yerelleri varsa tamponlarini ac ve donguyu yeniden dagit.
+static bool metin_dongusu_uret(LLVMBackend *backend, ASTNode_C *node) {
+  static const bool kapali = getenv("TULPAR_NO_METIN_TAMPON") != nullptr;
+  ASTNode_C *fn = backend->current_function_node;
+  if (kapali || (fn && (fn->is_async || fonk_nokta_aciyor(backend)))) return false;
+  for (const AcikMetin &m : g_acik_metin)
+    if (m.dongu == node) return false;
+  const std::vector<std::string> adlar = dongu_metinleri(
+      node, [backend](const char *ad) { return metin_golgeli(backend, ad); });
+  const size_t once = g_acik_metin.size();
+  for (const std::string &ad : adlar) {
+    const LocalVar *v = get_local_var(backend, ad.c_str());
+    if (!v || v->is_captured || !v->value || !LLVMIsAAllocaInst(v->value) ||
+        LLVMGetAllocatedType(v->value) != backend->vm_value_type || v->struct_type_name ||
+        v->struct_array_elem || metin_bul(backend, v) || dongu_yerel_tipi(backend, v).tip != TYPE_STRING)
+      continue;
+    LLVMTypeRef dt = metin_durum_tipi(backend);
+    LLVMValueRef durum = llvm_build_alloca_at_entry(backend, dt, "metin.durum");
+    LLVMBuildStore(backend->builder, LLVMConstNull(dt), durum);
+    // Ust duzey degisken surec omurlu (derinlik 0); yerel, dongunun disinin derinliginde.
+    if (!is_main_local_slot(v->value)) {
+      LLVMValueRef d = LLVMBuildCall2(
+          backend->builder, LLVMGlobalGetValueType(backend->func_aot_arena_derinlik),
+          backend->func_aot_arena_derinlik, nullptr, 0, "metin.derin");
+      LLVMBuildStore(backend->builder, d,
+                     LLVMBuildStructGEP2(backend->builder, dt, durum, 2, "metin.derin.p"));
+    }
+    g_acik_metin.push_back({node, fn, ad, v->value, durum});
+  }
+  if (g_acik_metin.size() == once) return false;
+  codegen_statement(backend, node);
+  g_acik_metin.resize(once);
   return true;
 }
 
@@ -18122,6 +18295,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
   // still benefit — their nested codegen_statement calls will
   // overwrite the location before they emit anything visible.
   set_debug_loc_for_node(backend, node);
+  metin_devret(backend, node);
   switch (node->type) {
   case AST_VARIABLE_DECL: {
     DeclPendScope decl_pend(node);
@@ -18555,6 +18729,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     return alloca;
   }
   case AST_ASSIGNMENT: {
+    if (LLVMValueRef mv = metin_atamasi(backend, node)) return mv;
     // Native typed-int target fast path: avoid boxing the rhs.
     if (node->name) {
       InferredType vt_t = get_local_type(backend, node->name);
@@ -19343,7 +19518,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     return nullptr;
   }
   case AST_WHILE: {
-    if (dongu_geri_ile_uret(backend, node)) return nullptr;
+    if (metin_dongusu_uret(backend, node) || dongu_geri_ile_uret(backend, node)) return nullptr;
     // DONGU BASINA ORTAM (RFC C1): govdenin yakalanan bildirimleri her
     // iterasyonda taze ortamda (codegen_while_body govde basinda yeniler).
     if (loop_env_table_size(backend, node) > 0) {
@@ -19530,7 +19705,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     return codegen_statement(backend, node);
   }
   case AST_FOR: {
-    if (dongu_geri_ile_uret(backend, node)) return nullptr;
+    if (metin_dongusu_uret(backend, node) || dongu_geri_ile_uret(backend, node)) return nullptr;
     // DONGU BASINA ORTAM (RFC C1): dongunun yakalanan bildirimleri varsa
     // surumlemesiz duz yol — her iterasyon kendi ortaminda, artimdan once
     // degerler yeni ortama kopyalanir (codegen_for_body). Surumleme yollari
@@ -20333,11 +20508,9 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
               // ise yerel imzayi denetliyordu (iki katman ayrisiyordu).
               if (ASTNode_C *mainfn = main_fn_decl(backend, module_ast->statements[i]->name)) {
                 predeclare_func_signature(backend, mainfn);
-                selfrec_predeclare(backend, mainfn);
                 continue;
               }
               predeclare_func_signature(backend, module_ast->statements[i]);
-              selfrec_predeclare(backend, module_ast->statements[i]);
             }
           }
           if (saved_block) LLVMPositionBuilderAtEnd(backend->builder, saved_block);
@@ -20379,9 +20552,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
           if (module_ast->statements[i]->type == AST_FUNCTION_DECL) {
             ASTNode_C *fn = module_ast->statements[i];
             if (main_fn_decl(backend, fn->name)) continue;  // yerel tanim kazanir (K043)
-            int rec = selfrec_begin(backend, fn);
             codegen_func_def(backend, fn);
-            selfrec_finish(backend, fn, rec);
           }
         }
 
@@ -20781,73 +20952,12 @@ static bool native_abi_eligible(LLVMBackend *backend, ASTNode_C *node) {
   return native_codegen_supports_body(node->body) != 0 && native_stores_ok(backend, node);
 }
 
-// ===========================================================================
-// Ozyineleme zinciri (self-recursion clone chain)
-// ===========================================================================
-// LLVM dogrudan kendini cagiran bir fonksiyonu SATIR ICINE ALMAZ — satir ici
-// alici, bir SCC kenarini kendi icine acmayi reddeder. Boylece `fib(n-1) +
-// fib(n-2)` her dugumde bir gercek cagri odemeye devam eder. GCC bunu aciyor
-// ve fib kiyaslamasinda butun LLVM dillerini 2,4 kat gecmesinin TEK sebebi bu
-// (2026-09-07 olcumu, N=32: gcc -O2 1,6 ms / clang -O3 4,4 / rustc -O3 3,7 /
-// Tulpar 3,9 — gcc'nin `fib`i 266 komut, clang'inki 22).
-//
-// Satir ici aliciya dokunmadan ayni etkiyi aliyoruz: fonksiyonun K kopyasini
-// uretip HALKA seklinde bagliyoruz —
-//     f -> f.rec1 -> f.rec2 -> ... -> f.recK -> f
-// Artik her kenar IKI FARKLI fonksiyon arasinda bir cagri, dolayisiyla siradan
-// satir ici alici onlari kendi maliyet butcesiyle aciyor ve butce bitince
-// duruyor. Yani derinligi biz degil LLVM sinirliyor; kod patlamasi yok
-// (C prototipinde .text 2 KB'de kaldi, derleme suresi degismedi).
-//
-// K nasil secildi. fib TEK BASINA yaniltiyor: gercek derleyicide fib N=44
-// icin K=6 (3,7 ms) K=4'ten (67 ms) cok daha iyi gorunuyor. Ama K'yi BES
-// AYRI ozyineleme sekliyle olcunce tablo degisiyor (zincirsize gore kat):
-//
-//   sekil   zincirsiz    K=4      K=6
-//   fib       25,22    2,25 (11x)  0,40 (63x)
-//   fact      13,40    0,26 (52x)  0,23 (58x)
-//   ack        0,84    0,90 (0,9x) 1,02 (0,8x)
-//   tak        0,45    0,35 (1,3x) 0,36 (1,3x)
-//   deep       1,23    0,75 (1,7x) 73,68 (0,02x)  <-- 60 KAT GERILEME
-//
-// `deep` 200 000 seviye derinlikte tek cagrili ozyineleme; K=6'da kare
-// buyumesi yigin trafigini patlatiyor. K=4 bes seklin HICBIRINDE gerileme
-// yapmiyor. Tek kiyasa bakip K=6 secilseydi derin ozyineleme kullanan her
-// program 60 kat yavaslardi ve fib parlak gorundugu icin fark edilmezdi.
-//
-// Ayrica K'ya bagimlilik MONOTON DEGIL (fib N=44: K=6 3,7 · K=7 82,5 ·
-// K=8 75,7 · K=10 10,7 · K=12 81,7) — satir ici alicinin butcesi belirli
-// K'larda zincirin ortasinda bitiyor. Yani "daha derin daha iyi" yanlis.
-//
-// Kapsam: yalnizca native (i64) ABI'li fonksiyonlar. Kutulu ABI DENENDI ve
-// OLCUMLE ELENDI: tipsiz `func fib(n)` icin N=32'de 12,03 -> 17,09 ms, yani
-// 1,4 kat GERILEME. Kutulu cagrinin maliyeti VMValue'lerin bellekten gecmesi;
-// satir ici alma bunu kaldirmiyor, yalnizca kodu buyutuyor. (Tipsiz surum
-// tipliden 21 kat yavas — 11,88 vs 0,56 — ama o acigi kapatacak sey zincir
-// degil, kutulamanin kendisi.)
-//
-// IC ICE oz-cagri sekli (ack(m-1, ack(m, n-1))) ZINCIRLENMEZ — olculdu
-// (2026-09-11..13, CI kosumlari): K=1 zincirin bu sekle etkisi CEKIRDEGE
-// BAGLI ve isareti degisiyor. Zincirli/zincirsiz oran (N=11, tur-esli medyan):
-//   Apple arm64 0,62 · EPYC 9V45 (Zen 5) 0,66 · Ryzen 9800X3D (Zen 5) 0,91
-//   EPYC 7763 (Zen 3) 1,07-1,10 · EPYC 9V74 (Zen 4) 1,25 / 1,26 / 1,34 / 1,49
-// Ayni ikili (ccache %100 isabet), ayni LLVM 18.1.3, ayni imaj — tek degisen
-// kosucunun CPU'su; 8/8 kosumda CPU modeli sonucu belirledi. Zen 4'te %49
-// gerileme, yukaridaki ilkeye gore HATA. Sekil kurali bunu tanim geregi
-// cozer (zincirsiz = zincirli, oran 1,0 her cekirdekte); bedeli Zen 5 /
-// arm64'teki %9-38 kazanc ve ilke o bedeli odemeyi soyluyor. Mekanizma
-// BILINMIYOR — kod 76 -> 139 B, cagri yeri 1 -> 3, cerceve ayni; Zen 4 elde
-// yok, sekil kurali olcumun soyledigini kodlar, sebebini degil.
-// TULPAR_SELFREC_DEPTH acik verilirse kural atlanir (K taramasi / teshis).
-// Nobetci: build.sh ackermann kapisi — artik IR duzeyinde (klon yok) +
-// pozitif kontrol (zorla K=1'de klon var), duvar saati degil.
-#define SELFREC_DEPTH 1
-// Govde dugum siniri: buyuk ozyinelemeli fonksiyonlarin K kopyasi derleme
-// suresini ve .text'i buyutur. Kucuk govdeler zaten kazancin tamamini veriyor.
-#define SELFREC_MAX_NODES 160
+// Ozyinelemenin satir icine acilmasi burada DEGIL, IR duzeyinde:
+// llvm_ozyineleme.cpp. (2026-12-28'e kadar AST'den `f.recN` klon zinciri
+// uretiliyordu; olcumler docs/mindmap/Performance.md "Ozyineleme".)
 
 // ASTNode_C'nin butun cocuk baglantilari. Dugum turune gore cogu null olur.
-#define SELFREC_EACH_CHILD(n, FN)                                              \
+#define AST_HER_COCUK(n, FN)                                              \
   do {                                                                         \
     FN((n)->left); FN((n)->right); FN((n)->body); FN((n)->condition);           \
     FN((n)->then_branch); FN((n)->else_branch); FN((n)->init);                  \
@@ -20861,149 +20971,18 @@ static bool native_abi_eligible(LLVMBackend *backend, ASTNode_C *node) {
     for (int _i = 0; _i < (n)->object_count;   _i++) FN((n)->object_values[_i]);\
   } while (0)
 
-// Tek gezinti: hem `name`e dogrudan cagri var mi, hem govde kac dugum, hem
-// de IC ICE oz-cagri var mi (`nested`: bir oz-cagrinin ARGUMANLARI icinde
-// baska bir oz-cagri — ack(m-1, ack(m, n-1)); fib(n-1)+fib(n-2) ic ice DEGIL).
-// Ic fonksiyon/lambda govdelerine GIRMEZ — oradaki `f(...)` cagrilari ayri
-// bir fonksiyonun govdesine ait ve orijinal `f`i cagirmaya devam etmeli.
-static void selfrec_scan(ASTNode_C *n, const char *name, int *found,
-                         int *count, int *nested, int in_self_arg) {
-  if (!n) return;
-  (*count)++;
-  int is_self =
-      (n->type == AST_FUNCTION_CALL && n->name && strcmp(n->name, name) == 0);
-  if (is_self) {
-    *found = 1;
-    if (in_self_arg) *nested = 1;
-  }
-  if (n->type == AST_FUNCTION_DECL || n->type == AST_LAMBDA) return;
-  int child_in = in_self_arg || is_self;
-#define SELFREC_SCAN_CHILD(c) \
-  selfrec_scan((c), name, found, count, nested, child_in)
-  SELFREC_EACH_CHILD(n, SELFREC_SCAN_CHILD);
-#undef SELFREC_SCAN_CHILD
-}
-
 // `from` adina yapilan dogrudan cagrilari `to`ya cevirir (import_alias.cpp'
 // deki rename_field ile ayni sahiplik kurali: eski ad free, yenisi strdup).
-static void selfrec_rewire(ASTNode_C *n, const char *from, const char *to) {
+static void oz_cagri_bagla(ASTNode_C *n, const char *from, const char *to) {
   if (!n) return;
   if (n->type == AST_FUNCTION_CALL && n->name && strcmp(n->name, from) == 0) {
     free(n->name);
     n->name = my_strdup(to);
   }
   if (n->type == AST_FUNCTION_DECL || n->type == AST_LAMBDA) return;
-#define SELFREC_REWIRE_CHILD(c) selfrec_rewire((c), from, to)
-  SELFREC_EACH_CHILD(n, SELFREC_REWIRE_CHILD);
-#undef SELFREC_REWIRE_CHILD
-}
-
-// Bu fonksiyon icin zincir derinligi (0 = zincirlenmiyor). predeclare ve
-// emit gecisleri AYNI cevabi almak zorunda, o yuzden karar burada.
-static int selfrec_depth(LLVMBackend *backend, ASTNode_C *fn) {
-  // Kapatma anahtari: TULPAR_NO_SELFREC=1 zinciri tamamen devre disi birakir.
-  // Hem hata ayiklama kacisi hem de olcumun A/B'si icin gerekli — zincirin
-  // gercekten bir sey degistirdigini kanitlayan tek yol ayni derleyiciyle iki
-  // ikili uretebilmek.
-  static int disabled = -1;
-  if (disabled < 0) {
-    const char *e = getenv("TULPAR_NO_SELFREC");
-    disabled = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
-  }
-  if (disabled) return 0;
-  // TULPAR_SELFREC_DEPTH=K zincir derinligini gecici olarak degistirir (1..8).
-  // NEDEN VAR: derinlik = uretilen kod miktari. Bir gerilemenin KOD SISMESI
-  // (icache) mi yoksa yapisal bir sebep mi oldugunu ayirt etmenin en ucuz yolu
-  // K'yi taratip gerilemenin K ile olceklenip olceklenmedigine bakmak.
-  // `ackermann` gerilemesi bu anahtarla teshis edildi.
-  static int depth_override = -2;
-  if (depth_override == -2) {
-    const char *d = getenv("TULPAR_SELFREC_DEPTH");
-    long v = (d && *d) ? strtol(d, nullptr, 10) : -1;
-    depth_override = (v >= 0 && v <= 8) ? (int)v : -1;
-  }
-  if (!fn || fn->type != AST_FUNCTION_DECL || !fn->name || !fn->body) return 0;
-  if (!native_abi_eligible(backend, fn)) return 0;
-  int found = 0, count = 0, nested = 0;
-  selfrec_scan(fn->body, fn->name, &found, &count, &nested, 0);
-  if (!found) return 0;
-  if (count > SELFREC_MAX_NODES) return 0;
-  // Acik derinlik istegi SEKIL KURALINI ATLAR: K taramasi ve teshis icin
-  // ic ice sekli de zorla zincirleyebilmek gerekiyor (build.sh'in ackermann
-  // kapisi bunu pozitif kontrol olarak kullanir: kural yuzunden mi, kaza
-  // eseri mi zincirlenmedi).
-  if (depth_override >= 0) return depth_override;
-  if (nested) return 0;
-  return SELFREC_DEPTH;
-}
-
-// Klon adi. Kaynak dilinde `.` tanimlayici karakteri degil, dolayisiyla bu ad
-// hicbir kullanici fonksiyonuyla carpisamaz. Donen isaretci derleme boyunca
-// yasar (fn->name'e gecici olarak baglaniyor ve DI metaverisine kopyalaniyor).
-static char *selfrec_clone_name(const char *base, int i) {
-  char buf[300];
-  snprintf(buf, sizeof(buf), "%s.rec%d", base, i);
-  return my_strdup(buf);
-}
-
-// Gecis 1a: klon IMZALARINI yarat. Sart — cagri uretimi hedefi
-// LLVMGetNamedFunction ile bulur, yani `f`in govdesi uretilirken `f.rec1`
-// modulde ZATEN tanimli olmali.
-static void selfrec_predeclare(LLVMBackend *backend, ASTNode_C *fn) {
-  int k = selfrec_depth(backend, fn);
-  if (!k) return;
-  char *orig = fn->name;
-  for (int i = 1; i <= k; i++) {
-    char *cname = selfrec_clone_name(orig, i);
-    if (LLVMGetNamedFunction(backend->module, cname)) { free(cname); continue; }
-    fn->name = cname;
-    predeclare_func_signature(backend, fn);
-    fn->name = orig;
-    LLVMValueRef f = LLVMGetNamedFunction(backend->module, cname);
-    // Klonlar uygulama ayrintisi: internal baglanti hem TU'lar arasi ad
-    // carpismasini engelliyor hem de tamami satir ici alindiginda LLVM'nin
-    // olu kopyalari silmesine izin veriyor (boyut maliyeti sifir).
-    if (f) LLVMSetLinkage(f, LLVMInternalLinkage);
-    // NEDEN `alwaysinline` DEGIL: denendi ve OLCUMLE ELENDI. Ara klonlari
-    // alwaysinline yapmak derinligi TAM K yapiyor (belirlenimli, LLVM
-    // surumunden bagimsiz) — kulaga daha ilkeli geliyor ama fib N=44'te
-    // 82-260 ms veriyor; butceye birakilan surum 3,7 ms. Tam acilim kodu
-    // sisiriyor ve ortak alt ifade eleme agaci toplayamiyor. Karari
-    // satir ici alicinin maliyet butcesi versin.
-    // register_function ve LLVMAddFunction adi KOPYALIYOR, gecici ad burada
-    // birakilabilir.
-    free(cname);
-  }
-}
-
-// Gecis 1b, ORIJINAL govde uretilmeden ONCE: `f`in kendi cagrilarini ilk
-// klona yonlendir. Donen deger selfrec_finish'e verilecek derinlik.
-static int selfrec_begin(LLVMBackend *backend, ASTNode_C *fn) {
-  int k = selfrec_depth(backend, fn);
-  if (!k) return 0;
-  char *first = selfrec_clone_name(fn->name, 1);
-  selfrec_rewire(fn->body, fn->name, first);
-  free(first);
-  return k;
-}
-
-// Gecis 1b, orijinal govde uretildikten SONRA: klonlari sirayla uret ve
-// halkayi kapat. Cikista AST kaynaktaki haline geri donmus olur (govdedeki
-// cagrilar yeniden `f` adini tasir), cunku ayni AST'yi baska gecisler
-// (ornegin ayni modulun ikinci kez import edilmesi) yeniden gezebiliyor.
-static void selfrec_finish(LLVMBackend *backend, ASTNode_C *fn, int depth) {
-  if (depth <= 0) return;
-  char *orig = fn->name;
-  for (int i = 1; i <= depth; i++) {
-    char *cur = selfrec_clone_name(orig, i);
-    char *nxt = (i < depth) ? selfrec_clone_name(orig, i + 1) : my_strdup(orig);
-    selfrec_rewire(fn->body, cur, nxt);
-    fn->name = cur;
-    codegen_func_def(backend, fn);
-    fn->name = orig;
-    free(cur);
-    free(nxt);
-  }
+#define OZ_CAGRI_COCUK(c) oz_cagri_bagla((c), from, to)
+  AST_HER_COCUK(n, OZ_CAGRI_COCUK);
+#undef OZ_CAGRI_COCUK
 }
 
 // Generate a pure native function with i64 parameters and return
@@ -21639,8 +21618,8 @@ static bool int_spec_eligible(LLVMBackend *backend, ASTNode_C *fn) {
 }
 
 // Klon: AST gecici olarak `int`-tipli ve `<ad>$i` adli hale getirilir, govdedeki
-// kendine cagrilar klona yeniden baglanir (selfrec_rewire) ve native yoldan
-// — tipli fonksiyonlarla AYNI kod, oz-ozyineleme zinciri dahil — uretilir.
+// kendine cagrilar klona yeniden baglanir (oz_cagri_bagla) ve native yoldan
+// — tipli fonksiyonlarla AYNI kod — uretilir.
 // Cikista AST kaynaktaki haline doner. `$` kaynak dilinde tanimlayici
 // karakteri degil: klon adi kullanici fonksiyonlariyla carpisamaz.
 static void emit_int_spec_clone(LLVMBackend *backend, ASTNode_C *fn) {
@@ -21653,17 +21632,14 @@ static void emit_int_spec_clone(LLVMBackend *backend, ASTNode_C *fn) {
   }
   const DataType saved_rt = fn->return_type;
   fn->return_type = TYPE_INT;
-  selfrec_rewire(fn->body, saved_name, cname.c_str());
+  oz_cagri_bagla(fn->body, saved_name, cname.c_str());
   fn->name = const_cast<char *>(cname.c_str());
   if (native_abi_eligible(backend, fn)) {
     predeclare_func_signature(backend, fn);
-    selfrec_predeclare(backend, fn);
-    int rec = selfrec_begin(backend, fn);
     codegen_func_def(backend, fn);
-    selfrec_finish(backend, fn, rec);
   }
   fn->name = saved_name;
-  selfrec_rewire(fn->body, cname.c_str(), saved_name);
+  oz_cagri_bagla(fn->body, cname.c_str(), saved_name);
   fn->return_type = saved_rt;
   for (int i = 0; i < fn->param_count; i++) fn->parameters[i]->data_type = saved_pt[i];
   int_spec_clones()[saved_name] = LLVMGetNamedFunction(backend->module, cname.c_str());
@@ -23345,7 +23321,6 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
             modul_tanimladigi.count(fn->name))
           continue;
         predeclare_func_signature(backend, fn);
-        selfrec_predeclare(backend, fn);
       }
       if (sb) LLVMPositionBuilderAtEnd(backend->builder, sb);
       backend->current_function = sf;
@@ -23366,7 +23341,6 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
     for (int i = 0; i < node->statement_count; i++) {
       if (node->statements[i]->type == AST_FUNCTION_DECL) {
         predeclare_func_signature(backend, node->statements[i]);
-        selfrec_predeclare(backend, node->statements[i]);
       }
     }
     if (saved_block) LLVMPositionBuilderAtEnd(backend->builder, saved_block);
@@ -23465,11 +23439,7 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
     for (int i = 0; i < node->statement_count; i++) {
       if (node->statements[i]->type == AST_FUNCTION_DECL) {
         ASTNode_C *fn = node->statements[i];
-        // Ozyineleme zinciri: `f`in kendi cagrilarini `f.rec1`e yonlendirir,
-        // govdeyi urettikten sonra klonlari uretip halkayi kapatir.
-        int rec = selfrec_begin(backend, fn);
         codegen_func_def(backend, fn);
-        selfrec_finish(backend, fn, rec);
       }
     }
   }
@@ -24017,18 +23987,9 @@ static void instrument_profile(LLVMBackend *backend) {
       continue;
     // Once TAM ad (yontem adlari `Tip.ad` nokta tasir), sonra sondan `.`/`$`
     // ekleri soyularak: `.f` dagitici (tur 1), digerleri (`.n` native donus,
-    // `.recN` ozyineleme klonu, `$i` uzmanlasma) tur 2.
+    // `$i` uzmanlasma) tur 2.
     const bool tpre = n.compare(0, 2, "t_") == 0;
     std::string core = tpre ? n.substr(2) : n;
-    // Ozyineleme klonu `f.recN` fonksiyon tablosuna KENDI adiyla da kayitli;
-    // tam ad eslesmesinden once tani ki profil `f` diye birlestirsin.
-    {
-      size_t r = core.rfind(".rec");
-      if (r != std::string::npos && r + 4 < core.size() &&
-          core.find_first_not_of("0123456789", r + 4) == std::string::npos &&
-          tulpar_fn.count(core.substr(0, r)))
-        core = core.substr(0, r), kind = 2;
-    }
     if (tulpar_fn.count(core)) {
       base = core;
       if (tpre && LLVMGetNamedFunction(m, (n + ".f").c_str())) continue;  // ince sarmalayici
@@ -24203,6 +24164,7 @@ static void optimize_modul(LLVMBackend *backend) {
   // O3 → O2 → O1 on a fresh clone of the codegen IR and keep the first level
   // that verifies clean; only use the unoptimized module if every level fails.
   strip_unused_embedded(backend);
+  if (opt_seviye == 3) backend->module = tulpar_ozyineleme_dallan(backend->module);
   LLVMModuleRef codegen_ir = backend->module;
 
   // A "safe" options set with the forced vectorizers / mergefunc / unroll left
@@ -24319,7 +24281,10 @@ static void optimize_modul(LLVMBackend *backend) {
         printf("[AOT] Optimizations (O3) applied successfully.\n");
     }
     LLVMDisposeModule(codegen_ir);
-    backend->module = chosen;
+    // Yalniz O3: dusuk basamaklar ya istendi (TULPAR_AOT_OPT) ya da bu LLVM'de
+    // O3 gecersiz IR uretti; ikisinde de ek donusum yapilmaz.
+    backend->module =
+        chosen_idx == 0 ? tulpar_ozyineleme_ac(chosen, opt_tm) : chosen;
   } else {
     fprintf(stderr, "%s",
             tulpar::i18n::tr_for_en(

@@ -985,6 +985,7 @@ if [ "$ACTION" = "suites" ]; then
     # Dongu turunda kurulan gecicilerin geri alinmasi (sarkan deger + pozitif kontrol).
     kapi_kuyruk "Dongu geri almasi basarisiz!" bash tests/dongu_geri.sh ./tulpar
     kapi_kuyruk "Dongu geri almasi anlami degistirdi!" python3 tests/dongu_geri_rastgele.py ./tulpar
+    kapi_kuyruk "Metin tamponu anlami degistirdi!" python3 tests/metin_tampon_rastgele.py ./tulpar
 
     # Yapay zeka yazim olcumunun gorevleri ve denetleyicisi (ucretsiz ayak, API yok).
     kapi_kuyruk "Yapay zeka olcum gorevleri basarisiz!" python3 benchmarks/ai/olc.py --dogrula
@@ -1285,7 +1286,7 @@ TPREOF
     #
     # LLVM doğrudan kendini çağıran bir fonksiyonu satır içine ALMAZ (satır
     # içi alıcı bir SCC kenarını kendi içine açmayı reddediyor). Arka uç bu
-    # yüzden K=4 klon üretip halka kuruyor — llvm_backend.cpp `selfrec_*`.
+    # yüzden öz-çağrıları kendisi açıyor — src/aot/llvm_ozyineleme.cpp.
     # Ölçüldü 2026-09-07: fib(32) 4,90 -> 0,71 ms; gcc -O2 1,70, Rust 3,70.
     #
     # Denetim İKİ ayaklı, çünkü her ayak tek başına sessizce boşa çıkabilir:
@@ -1439,54 +1440,19 @@ TPREOF
         exit 1
     fi
 
-    # GERILEME KAPISI: zincir BASKA sekillerde ZARAR VERMEMELI.
+    # GERILEME KAPISI: ackermann'da oz-cagri yeri sayisi 1 KALMALI.
     #
-    # Bu denetim uzun sure YALNIZ fib'i sinadi ve tam bu yuzden gercek bir
-    # gerilemeyi kacirdi: K=4'te `ackermann` zincirli surumde zincirsizden
-    # %29 YAVASTI (13,74 vs 10,66 ms) ve butun testler yesil kaliyordu.
-    # Olculdu 2026-09-09: derinlik K taranınca hicbir K her cekirdekte en iyi
-    # degil, ama K=1'in EN KOTU durumu 1,03x (notr) iken K=4'unki 0,78x
-    # (zarar). Bir optimizasyonun bazi programlari yavaslatmasi HATADIR;
-    # bazilarina daha az kazandirmasi degil. Bu yuzden K=1 ve bu kapi.
+    # O3'ten ONCE acmak @ack'teki cagri yerini 1'den 3'e cikariyor; ayni
+    # ikilinin zincirsize orani kosucunun CPU'suna gore degisiyordu (2026-09-13):
+    # Zen 4 %125-149, Zen 3 %107-110, Zen 5 %66-93, Apple arm64 %62. Duvar
+    # saati kapisi bu yuzden "bazen" dusuyordu; kapi o gunden beri IR
+    # duzeyinde (Tuzaklar 1p). Bugun tek kuyruk disi oz-cagrisi olan
+    # fonksiyon O3'ten SONRA aciliyor (llvm_ozyineleme.cpp).
     #
-    # ackermann secildi cunku sekli fib'den farkli: ozyinelemeli cagri baska
-    # bir cagrinin argumaninda (ack(m-1, ack(m, n-1))). fib'de yan yana.
-    #
-    # ⚠ 2026-09-13: KAPI DUVAR SAATINDEN IR DUZEYINE INDI. Hikaye:
-    # Kapi K=1 zincirli ackermann'in zincirsizden <= %125 olmasini duvar
-    # saatiyle olcuyordu ve CI Linux'ta "bazen" dusuyordu. Iki kez gurultu
-    # sanildi ve iki kez olcum duzeltildi (tur eslemesi, N=9 -> 11); ikisi de
-    # gerekliydi ama kirmizi bitmedi. Ucuncu bakista sonuc [makine] satiriyla
-    # eslestirilince gurultu OLMADIGI cikti — KOSUCUNUN CPU'SU sonucu
-    # belirliyordu (ayni ikili: ccache %100 isabet, ayni LLVM 18.1.3, ayni
-    # imaj; 8/8 kosumda CPU modeli sonucu belirledi):
-    #
-    #     EPYC 9V74 (Zen 4)   %125 / %126 / %134 / %149  <- 4/4 kirmizi/sinirda
-    #     EPYC 7763 (Zen 3)   %107 / %108 / %110
-    #     EPYC 9V45 (Zen 5)   %66
-    #     9800X3D  (Zen 5)    %87-93 (yerel)
-    #     Apple arm64         %62
-    #
-    # Yani kapi HAKLIYDI: K=1 zincir, ic ice oz-cagri seklini Zen 4'te %49
-    # yavaslatiyor. Ilkeye gore bu HATA ve cozumu kapinin esigi degil,
-    # derleyicinin karlilik modeli: ic ice oz-cagri sekli artik
-    # ZINCIRLENMIYOR (llvm_backend.cpp, selfrec_scan `nested`). Kuralin
-    # bedeli Zen 5 / arm64'teki %9-38 kazanc — olculdu, kabul edildi
-    # (bkz. Tuzaklar 1p).
-    #
-    # Kapi artik uc ayakli ve ilk ikisi BELIRLENIMLI (makineden bagimsiz):
-    #   1) varsayilan derlemede @ack'in oz-cagri sayisi zincirsizle AYNI
-    #      -> sekil kurali yerinde (kalkarsa 3 > 1, kirmizi)
-    #   2) POZITIF KONTROL: TULPAR_SELFREC_DEPTH=1 ile zorlaninca oz-cagri
-    #      sayisi ARTIYOR -> "zincirlenmedi" KURAL yuzunden, kaza eseri degil.
-    #      (ack native yoldan dusse ya da dugum butcesini assa 1. ayak yine
-    #      gecerdi ama hicbir sey sinanmamis olurdu — bu ayak onu yakalar.)
-    #   3) cikti dogrulugu: varsayilan ve zorlanmis ikili ayni sonucu verir.
-    # Duvar saati OLCUMU KALDI ama KARAR VERMIYOR: zorla-K=1 / zincirsiz
-    # orani `[bilgi]` satiri olarak makine adiyla basilir. Sekil kurali bes
-    # CPU'luk veriyle kondu; bu satir her CI kosumunda veri setini buyutur —
-    # kural gozden gecirilecekse kanit orada birikir. Karar vermedigi icin
-    # kosucu piyangosu CI'i kirmaz.
+    # Uc ayak, hepsi belirlenimli:
+    #   1) @ack'in oz-cagri sayisi varsayilanda ve kapaliyken AYNI
+    #   2) POZITIF KONTROL: govde buyumus -> acma gercekten oldu
+    #   3) cikti dogru
     AR_TMP=$(mktemp -d)
     cat > "$AR_TMP/ack.tpr" <<'TPREOF'
 func ack(int m, int n): int {
@@ -1510,8 +1476,7 @@ TPREOF
     }
     ar_emit ack_on
     ar_emit ack_off TULPAR_NO_SELFREC=1
-    ar_emit ack_force TULPAR_SELFREC_DEPTH=1
-    for v in ack_on ack_off ack_force; do
+    for v in ack_on ack_off; do
         if [ ! -x "$AR_TMP/$v" ] || [ ! -f "$AR_TMP/$v.ll" ]; then
             echo -e "${RED}Gerileme kapisi icin ackermann ikilisi/IR uretilemedi: $v${NC}"
             rm -rf "$AR_TMP"; exit 1
@@ -1520,39 +1485,33 @@ TPREOF
     ar_selfcalls() { awk '/^define .*@ack\(/,/^}/' "$1" | grep -c 'call .*@ack'; }
     AR_C_ON=$(ar_selfcalls "$AR_TMP/ack_on.ll")
     AR_C_OFF=$(ar_selfcalls "$AR_TMP/ack_off.ll")
-    AR_C_FORCE=$(ar_selfcalls "$AR_TMP/ack_force.ll")
     if [ "$AR_C_OFF" -lt 1 ]; then
         echo -e "${RED}Ackermann kapisi IR'de @ack'i bulamadi — kapi hicbir sey sinamiyor!${NC}"
         echo "  zincirsiz .ll'de @ack icindeki oz-cagri: $AR_C_OFF (en az 1 bekleniyor)"
         rm -rf "$AR_TMP"; exit 1
     fi
     if [ "$AR_C_ON" -ne "$AR_C_OFF" ]; then
-        echo -e "${RED}IC ICE oz-cagri sekli ZINCIRLENDI — sekil kurali kalkmis (Zen 4'te %49 gerileme)!${NC}"
+        echo -e "${RED}@ack'te oz-cagri yeri COGALDI (Zen 4'te %49 gerileme)!${NC}"
         echo "  @ack icindeki oz-cagri: varsayilan=$AR_C_ON zincirsiz=$AR_C_OFF (AYNI olmali)"
         rm -rf "$AR_TMP"; exit 1
     fi
-    if [ "$AR_C_FORCE" -le "$AR_C_OFF" ]; then
-        echo -e "${RED}Ackermann kapisinin POZITIF KONTROLU dustu — zorla K=1 bile zincirlemiyor!${NC}"
-        echo "  @ack icindeki oz-cagri: zorla=$AR_C_FORCE zincirsiz=$AR_C_OFF (zorla DAHA COK olmali)"
-        echo "  ack zincir adayi bile degil (native yoldan dusmus ya da dugum butcesi asilmis);"
-        echo "  1. ayak bosa gecti, sekil kurali SINANMADI."
-        rm -rf "$AR_TMP"; exit 1
-    fi
-    AR_O1=$(SR_N=11 "$AR_TMP/ack_on"); AR_O2=$(SR_N=11 "$AR_TMP/ack_force")
+    AR_O1=$(SR_N=11 "$AR_TMP/ack_on"); AR_O2=$(SR_N=11 "$AR_TMP/ack_off")
     if [ "$AR_O1" != "$AR_O2" ] || [ "$AR_O1" != "16381" ]; then
-        echo -e "${RED}Zincir ackermann SONUCUNU DEGISTIRDI! varsayilan=$AR_O1 zorla=$AR_O2 beklenen=16381${NC}"
+        echo -e "${RED}Acma ackermann SONUCUNU DEGISTIRDI! varsayilan=$AR_O1 kapali=$AR_O2 beklenen=16381${NC}"
         rm -rf "$AR_TMP"; exit 1
     fi
-    echo -e "${GREEN}ic ice oz-cagri sekli zincirlenmiyor${NC} (@ack oz-cagri: varsayilan=$AR_C_ON zincirsiz=$AR_C_OFF zorla-K=1=$AR_C_FORCE; cikti 16381)"
-    # [bilgi] — KARAR YOK. Zorla-K=1 / zincirsiz orani, makine adiyla (bkz. yukari).
-    # Bu satir KARAR VERMIYOR, yalnizca bilgi — python3 yoksa sessizce dusuyor.
-    if command -v python3 >/dev/null 2>&1; then
-        AR_RES=$(python3 tests/perf_pair.py "$AR_TMP/ack_force" "$AR_TMP/ack_off" 11 1 5)
-        AR_CPU=$(awk -F': ' '/^model name/{print $2; exit}' /proc/cpuinfo 2>/dev/null)
-        [ -z "$AR_CPU" ] && AR_CPU=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)
-        [ -z "$AR_CPU" ] && AR_CPU=$(uname -m)
-        echo "  [bilgi] zorla zincirli ackermann bu makinede: oran %$(echo "$AR_RES" | cut -d' ' -f1) (zorla=$(echo "$AR_RES" | cut -d' ' -f2)us zincirsiz=$(echo "$AR_RES" | cut -d' ' -f3)us) — $AR_CPU"
+    # O3 SONRASI ACMA (src/aot/llvm_ozyineleme.cpp, 2026-12-28): @ack'te kalan
+    # TEK oz-cagri uc seviye satir icine alinir. Etkisi yukaridaki sayimda
+    # GORUNMEZ (cagri yeri tasarim geregi 1 kalir), o yuzden govde boyuyla
+    # sinaniyor. Kapatilinca (TULPAR_NO_SELFREC) govde kucuk kalmali.
+    ar_govde() { awk '/^define .*@ack\(/,/^}/' "$1" | grep -c '^  '; }
+    AR_G_ON=$(ar_govde "$AR_TMP/ack_on.ll"); AR_G_OFF=$(ar_govde "$AR_TMP/ack_off.ll")
+    if [ "$AR_G_ON" -lt $((AR_G_OFF * 2)) ]; then
+        echo -e "${RED}Kalan oz-cagri ACILMIYOR — ackermann yeniden ~2 kat yavas!${NC}"
+        echo "  @ack govdesi (IR komutu): varsayilan=$AR_G_ON kapali=$AR_G_OFF (en az 2 kati olmali)"
+        rm -rf "$AR_TMP"; exit 1
     fi
+    echo -e "${GREEN}ackermann O3 sonrasi aciliyor${NC} (@ack oz-cagri: $AR_C_ON, kapali $AR_C_OFF; IR komutu: $AR_G_ON, kapali $AR_G_OFF; cikti 16381)"
     rm -rf "$AR_TMP"
 
     # TANI TEK KAPIDAN CIKAR — mekanik garanti (#19).

@@ -6,7 +6,9 @@
 // yollari (tipli struct alani, dis dizgi yereli, kapanis, await, taninmayan
 // yerlesik) ayiklar. Beyaz liste: taninmayan her yapi "uygun degil" demek.
 #include "llvm_dongu_geri.hpp"
+#include "llvm_array_shape.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace {
@@ -22,7 +24,9 @@ const std::unordered_map<std::string, YerlesikTur> &yerlesikler() {
           "round", "trunc", "fmod", "hypot", "min", "max", "mod", "random", "randint", "time_ms",
           "clock_ms", "timestamp", "toInt", "toFloat", "toBool", "ord", "isInt", "isFloat",
           "isBool", "isString", "isArray", "isObject", "isEmpty", "isAlpha", "isDigit", "contains",
-          "startsWith", "endsWith", "indexOf", "count", "file_exists", "write_file", "append_file"})
+          "startsWith", "endsWith", "indexOf", "count", "file_exists", "write_file", "append_file",
+          "make_dirs", "delete_file", "delete_dir", "delete_tree", "move_file", "copy_file", "is_dir",
+          "is_file", "file_size", "file_mtime"})
       m[n] = Y_SAYI;
     for (const char *n : {"print", "pop", "remove_at", "typeof"}) m[n] = Y_AYIRMAZ;
     for (const char *n :
@@ -32,7 +36,7 @@ const std::unordered_map<std::string, YerlesikTur> &yerlesikler() {
           "date_add_seconds", "now_iso8601", "base64_encode", "base64_decode", "hex_decode",
           "sha256", "sha1", "sha1_hex", "hmac_sha256", "html_escape", "regex_match",
           "regex_search", "regex_capture", "regex_replace", "read_file", "input", "uuid_v4",
-          "secure_token", "db_query", "db_execute"})
+          "secure_token", "db_query", "db_execute", "list_dir", "current_dir", "temp_dir"})
       m[n] = Y_AYIRIR;
     return m;
   }();
@@ -168,8 +172,21 @@ struct Gezgin {
     DonguTip t = tip(ad);
     if (t.bilinen && sayi_tipi(t.tip)) return true;
     if (birlesik) return red();
-    // Dizgi yereli bilerek disarida: `s = s + x` her turda kopyalanirdi.
+    // Dizgi yerelinin oteki atamalari disarida: her turda kopyalanirdi
+    // (`s = s + x` metin_ekle'de).
     return kacmaz(deger) || kap_tipi(t) ? true : red();
+  }
+
+  // Tamponlu ekleme parcalari dogrudan tampona yazilir: gecici yalniz parcanin
+  // kendi icinde ayrilir.
+  bool metin_ekle(const std::vector<ASTNode_C *> &parca) {
+    for (const ASTNode_C *p : parca) {
+      if (p->type == AST_FUNCTION_CALL && p->name && !p->receiver && !p->callee &&
+          p->argument_count == 1 && strcmp(p->name, "toString") == 0 && !ort.fonksiyon("toString"))
+        p = p->arguments[0];
+      if (!gez(p)) return false;
+    }
+    return true;
   }
 
   bool cagri(const ASTNode_C *n) {
@@ -265,7 +282,10 @@ struct Gezgin {
       return true;
     }
     case AST_ASSIGNMENT:
-    case AST_COMPOUND_ASSIGN:
+    case AST_COMPOUND_ASSIGN: {
+      std::vector<ASTNode_C *> parca;
+      const char *hedef = metin_eklemesi(n, &parca);
+      if (hedef && !ic(hedef) && !fonksiyonda && ort.dis_ad(hedef).metin) return metin_ekle(parca);
       if (!gez(n->right)) return false;
       if (n->left) {
         if (n->left->type == AST_IDENTIFIER)
@@ -275,6 +295,7 @@ struct Gezgin {
       if (!n->name || !n->name[0]) return red();
       if (n->type == AST_COMPOUND_ASSIGN && dizgi_olasi(n->right)) s.ayirir = true;
       return ada_yaz(n->name, n->right, n->type == AST_COMPOUND_ASSIGN);
+    }
     case AST_INCREMENT: case AST_DECREMENT: return gez(n->left);
     case AST_RETURN:
       if (!donus_olabilir) return red();
@@ -339,6 +360,172 @@ DonguOzet fonksiyonu_gez(const ASTNode_C *f, const DonguOrtam &ort,
 }
 
 }  // namespace
+
+// ---- METIN TAMPONU ---------------------------------------------------------
+namespace {
+
+// Dogrudan cocuklar (alan listesi walk_all'da, tek yerde).
+template <class F>
+void cocuklar(const ASTNode_C *n, F f) {
+  tulpar_ast_cocuklar(const_cast<ASTNode_C *>(n), [](ASTNode_C *c, void *p) -> int {
+    (*static_cast<F *>(p))(c);
+    return 1;
+  }, &f);
+}
+
+bool duz_ad(const ASTNode_C *n, const char *ad) {
+  return n && n->type == AST_IDENTIFIER && !n->is_moved && n->name && strcmp(n->name, ad) == 0;
+}
+
+struct MetinTarama {
+  std::unordered_set<std::string> aday, kotu;
+  std::vector<const ASTNode_C *> kosul;  // her turda degerlendirilen, deyim olmayan ifadeler
+
+  // Ifadenin icindeki atamalar tamponu gormez; kapanistaki ad yakalanir.
+  void ifade(const ASTNode_C *n) {
+    if (!n) return;
+    if (n->type == AST_LAMBDA || n->type == AST_FUNCTION_DECL) return hepsi(n);
+    switch (n->type) {
+    case AST_ASSIGNMENT: case AST_COMPOUND_ASSIGN: case AST_INCREMENT: case AST_DECREMENT:
+    case AST_VARIABLE_DECL: case AST_FOR_IN:
+      if (n->name) kotu.insert(n->name);
+      if (n->left && n->left->name) kotu.insert(n->left->name);
+      break;
+    default: break;
+    }
+    cocuklar(n, [this](const ASTNode_C *c) { ifade(c); });
+  }
+  void hepsi(const ASTNode_C *n) {
+    if (n->name) kotu.insert(n->name);
+    cocuklar(n, [this](const ASTNode_C *c) { hepsi(c); });
+  }
+  void kosulda(const ASTNode_C *n) {
+    if (!n) return;
+    ifade(n);
+    kosul.push_back(n);
+  }
+  void deyim(const ASTNode_C *n) {
+    if (!n) return;
+    switch (n->type) {
+    case AST_BLOCK:
+      for (int i = 0; i < n->statement_count; i++) deyim(n->statements[i]);
+      return;
+    case AST_IF:
+      ifade(n->condition);
+      deyim(n->then_branch);
+      deyim(n->else_branch);
+      return;
+    case AST_WHILE:
+      kosulda(n->condition);
+      deyim(n->body);
+      return;
+    case AST_FOR:
+      kosulda(n->init);
+      kosulda(n->condition);
+      kosulda(n->increment);
+      deyim(n->body);
+      return;
+    case AST_FOR_IN:
+      if (n->name) kotu.insert(n->name);
+      ifade(n->iterable);
+      deyim(n->body);
+      return;
+    case AST_TRY_CATCH:
+      if (n->catch_var) kotu.insert(n->catch_var);
+      deyim(n->try_block);
+      deyim(n->catch_block);
+      deyim(n->finally_block);
+      return;
+    case AST_ASSIGNMENT: case AST_COMPOUND_ASSIGN: {
+      std::vector<ASTNode_C *> p;
+      if (const char *ad = metin_eklemesi(n, &p)) aday.insert(ad);
+      ifade(n->left);
+      ifade(n->right);
+      return;
+    }
+    default: ifade(n);
+    }
+  }
+};
+
+}  // namespace
+
+const char *metin_eklemesi(const ASTNode_C *n, std::vector<ASTNode_C *> *parca) {
+  parca->clear();
+  if (!n || !n->name || !n->name[0] || n->left || !n->right) return nullptr;
+  if (n->type == AST_COMPOUND_ASSIGN) {
+    if (n->op != TOKEN_PLUS_EQUAL) return nullptr;
+    parca->push_back(n->right);
+    return n->name;
+  }
+  if (n->type != AST_ASSIGNMENT) return nullptr;
+  ASTNode_C *e = n->right;
+  for (; e && e->type == AST_BINARY_OP && e->op == TOKEN_PLUS && e->right; e = e->left)
+    parca->push_back(e->right);
+  // 16: calisma zamaninin parca siniri (aot_metin_ekle).
+  if (parca->empty() || parca->size() > 16 || !duz_ad(e, n->name)) return nullptr;
+  *parca = std::vector<ASTNode_C *>(parca->rbegin(), parca->rend());
+  return n->name;
+}
+
+bool metin_paylasilir(const ASTNode_C *n, const char *ad, const MetinGolge &golgeli) {
+  if (!n) return false;
+  // Yalniz okuyan yerler `s`in kendisini alabilir; taninmayan her kullanim
+  // paylasim sayilir.
+  auto okur = [&](const ASTNode_C *c) { return !duz_ad(c, ad) && metin_paylasilir(c, ad, golgeli); };
+  switch (n->type) {
+  case AST_ASSIGNMENT: case AST_COMPOUND_ASSIGN: {
+    std::vector<ASTNode_C *> parca;
+    const char *h = metin_eklemesi(n, &parca);
+    if (h && strcmp(h, ad) == 0) {
+      for (const ASTNode_C *p : parca)
+        if (okur(p)) return true;
+      return false;
+    }
+    return metin_paylasilir(n->left, ad, golgeli) || metin_paylasilir(n->right, ad, golgeli);
+  }
+  case AST_BINARY_OP:
+    switch (n->op) {
+    case TOKEN_PLUS: case TOKEN_EQUAL: case TOKEN_NOT_EQUAL: case TOKEN_LESS:
+    case TOKEN_GREATER: case TOKEN_LESS_EQUAL: case TOKEN_GREATER_EQUAL:
+      return okur(n->left) || okur(n->right);
+    default: break;
+    }
+    break;
+  case AST_ARRAY_ACCESS:
+    // Indeksteki `s` sozlukte anahtar olarak kalabilir; tabandaki yalniz okunur.
+    if (!n->left && n->name && strcmp(n->name, ad) == 0)
+      return metin_paylasilir(n->index, ad, golgeli);
+    return okur(n->left) || metin_paylasilir(n->index, ad, golgeli);
+  case AST_FUNCTION_CALL: {
+    static const std::unordered_set<std::string> okuyan = {
+        "len", "length", "print", "toInt", "toFloat", "ord", "contains", "startsWith", "endsWith",
+        "indexOf", "count", "isEmpty", "write_file", "append_file"};
+    if (n->receiver || n->callee || !n->name || !okuyan.count(n->name) || golgeli(n->name)) break;
+    for (int i = 0; i < n->argument_count; i++)
+      if (okur(n->arguments[i])) return true;
+    return false;
+  }
+  default: break;
+  }
+  if (n->name && strcmp(n->name, ad) == 0) return true;
+  bool r = false;
+  cocuklar(n, [&](const ASTNode_C *c) { r = r || metin_paylasilir(c, ad, golgeli); });
+  return r;
+}
+
+std::vector<std::string> dongu_metinleri(const ASTNode_C *d, const MetinGolge &golgeli) {
+  MetinTarama t;
+  t.deyim(d);
+  std::vector<std::string> r;
+  for (const std::string &ad : t.aday) {
+    bool uygun = !t.kotu.count(ad);
+    for (const ASTNode_C *k : t.kosul) uygun = uygun && !metin_paylasilir(k, ad.c_str(), golgeli);
+    if (uygun) r.push_back(ad);
+  }
+  std::sort(r.begin(), r.end());  // belirlenimli IR
+  return r;
+}
 
 const char *dongu_forin_adi(const ASTNode_C *d) {
   if (!d || d->type != AST_FOR || !d->init || !d->init->name ||
