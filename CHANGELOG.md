@@ -13,6 +13,10 @@ tag still works;
 
 ## [Unreleased]
 
+### Hızlandı — karşılaştırıcılı `sort`
+
+- 1 milyon `int`, `(a, b) => a - b`: 243 → 74 ms (C `qsort` 101 ms); adlı tipli işlevle 267 → 66 ms.
+
 ### Eklendi — döngüde kendiliğinden bellek geri alma
 
 - Turda kurulan geçici dizgi, dizi ve nesneler her turda bırakılıyor; `@frame` yazmak gerekmiyor.

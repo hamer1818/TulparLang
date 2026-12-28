@@ -81,6 +81,73 @@ func t_sort_buyuk() {
     assert_eq_int(t2, toplam);
 }
 
+func once_mi(int a, int b): bool { return a < b; }
+func onluk(int a, int b): int { return a / 10 - b / 10; }
+func ters_f(float a, float b): float { return b - a; }
+
+func t_karsilastiricili_buyuk() {
+    // Kutusuz her depo turu, kosu (4) ve birlestirme sinirlarinin iki yani.
+    int[] boylar = [2, 3, 4, 5, 7, 8, 9, 31, 33, 1000];
+    for (int q = 0; q < len(boylar); q++) {
+        int n = boylar[q];
+        int[] a = [];
+        int[] b = [];
+        int[] g = [];
+        float[] f = [];
+        str[] s = [];
+        int x = 7;
+        for (int i = 0; i < n; i++) {
+            x = (x * 7919 + 13) % 1009;
+            push(a, x);
+            push(b, x);
+            push(g, x * 10000000000);
+            push(f, x / 4.0);
+            push(s, "k" + toString(1000 + x));
+        }
+        sort(a, once_mi);
+        sort(b, (p, q) => q - p);
+        sort(g, (p, q) => p < q);
+        sort(f, ters_f);
+        sort(s, (p, q) => p < q);
+        int hata = 0;
+        for (int i = 1; i < n; i++) {
+            if (a[i - 1] > a[i]) { hata++; }
+            if (b[i - 1] < b[i]) { hata++; }
+            if (g[i - 1] > g[i]) { hata++; }
+            if (f[i - 1] < f[i]) { hata++; }
+            if (s[i - 1] > s[i]) { hata++; }
+        }
+        for (int i = 0; i < n; i++) { if (a[i] != b[n - 1 - i]) { hata++; } }
+        assert_eq_int(hata, 0);
+    }
+    // Kararli: esit onluklar gelis sirasini korur (adli int hedef).
+    int[] k = [];
+    for (int i = 0; i < 100; i++) { push(k, (i * 37) % 50 * 10 + i % 10); }
+    int[] eski = [];
+    for (int i = 0; i < 100; i++) { push(eski, k[i]); }
+    sort(k, onluk);
+    int j = 0;
+    int hata = 0;
+    for (int o = 0; o < 50; o++) {
+        for (int i = 0; i < 100; i++) {
+            if (eski[i] / 10 == o) { if (k[j] != eski[i]) { hata++; } j++; }
+        }
+    }
+    assert_eq_int(j, 100);
+    assert_eq_int(hata, 0);
+}
+
+func depo_boz(d) { push(d, "x"); pop(d); return 0; }
+
+func t_karsilastirici_depo() {
+    // Uzunluk ayni kalir ama kutusuz depo kutuluya doner.
+    var a = [3, 1, 2];
+    str m = "";
+    try { sort(a, (x, y) => depo_boz(a) + x - y); } catch (e) { m = toString(e); }
+    assert_eq_int(len(a), 3);
+    assert_eq_int(a[0] + a[1] + a[2], 6);
+}
+
 func t_struct() {
     V[] vs = [];
     for (int i = 0; i < 5; i++) { V v = { x: (i * 3) % 5, y: 0.5 }; push(vs, v); }
@@ -174,6 +241,8 @@ test("sort dogal", t_sort_dogal);
 test("sort karsilastirici", t_sort_karsilastirici);
 test("sort kararli", t_sort_kararli);
 test("sort buyuk", t_sort_buyuk);
+test("karsilastiricili buyuk diziler", t_karsilastiricili_buyuk);
+test("karsilastirici depoyu degistirirse", t_karsilastirici_depo);
 test("struct dizisi", t_struct);
 test("map filter reduce", t_map_filter_reduce);
 test("hatalar", t_hatalar);

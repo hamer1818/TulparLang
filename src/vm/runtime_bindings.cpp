@@ -13771,10 +13771,14 @@ static inline VMValue seq_al(VMValue v, long long i) {
 // Kararli birlestirme siralamasi. `once(a, b)`: a kesin olarak b'den once mi.
 // Tutarsiz karsilastirici yanlis sira verir ama bellek disina cikmaz
 // (std::sort'ta bu tanimsiz davranis).
+//
+// Birlestirme adimi DALLANMASIZ: karsilastirma sonucu rastgele veride tahmin
+// edilemez, sonuca gore dallanmak adim basina ~yarim yanlis tahmin demekti.
+// Zaten sirali iki komsu parca tek karsilastirmayla gecilir.
 extern "C++" {  // sablon C baglantisinda olamaz
 template <class T, class Once>
 static void seq_birlestir(T *v, T *t, size_t n, Once once) {
-  const size_t kKosu = 8;
+  const size_t kKosu = 4;
   for (size_t b = 0; b < n; b += kKosu) {
     const size_t son = b + kKosu < n ? b + kKosu : n;
     for (size_t i = b + 1; i < son; i++) {
@@ -13788,10 +13792,20 @@ static void seq_birlestir(T *v, T *t, size_t n, Once once) {
   for (size_t g = kKosu; g < n; g *= 2) {
     for (size_t b = 0; b < n; b += 2 * g) {
       const size_t m = b + g < n ? b + g : n, son = b + 2 * g < n ? b + 2 * g : n;
-      size_t i = b, j = m, k = b;
-      while (i < m && j < son) hed[k++] = once(kay[j], kay[i]) ? kay[j++] : kay[i++];
-      while (i < m) hed[k++] = kay[i++];
-      while (j < son) hed[k++] = kay[j++];
+      T *sol = kay + b, *sag = kay + m, *h = hed + b;
+      T *const sol_son = kay + m, *const sag_son = kay + son;
+      if (sag < sag_son && once(*sag, sag[-1])) {
+        while (sol < sol_son && sag < sag_son) {
+          const size_t c = once(*sag, *sol) ? 1 : 0;
+          T *const adres[2] = {sol, sag};
+          *h++ = *adres[c];
+          sag += c;
+          sol += 1 - c;
+        }
+      }
+      const size_t kalan = (size_t)(sol_son - sol);
+      memcpy((void *)h, (const void *)sol, kalan * sizeof(T));
+      memcpy((void *)(h + kalan), (const void *)sag, (size_t)(sag_son - sag) * sizeof(T));
     }
     T *g2 = kay; kay = hed; hed = g2;
   }
@@ -13817,17 +13831,79 @@ struct SeqKutu {
   int sira;  // eski yer (struct dizisi satirlari icin)
 };
 
-static bool seq_karsilastirici_once(VMValue fn, VMValue a, VMValue b) {
-  VMValue ar[2] = {a, b};
-  const VMValue r = aot_call_dynamic_n(fn, ar, 2);
+static bool seq_sonuc_once(const VMValue &r) {
+  if (LIKELY(IS_INT(r))) return AS_INT(r) < 0;
   if (IS_BOOL(r)) return AS_BOOL(r) != 0;
-  if (IS_INT(r)) return AS_INT(r) < 0;
   if (IS_FLOAT(r)) return AS_FLOAT(r) < 0;
   aot_runtime_error(tulpar::i18n::tr_en(
       "Calisma Zamani Hatasi: sort karsilastiricisi sayi ya da bool dondurmeli",
       "Runtime Error: sort comparator must return a number or a bool"));
   return false;
 }
+
+extern "C++" {
+// Hedef BIR KEZ cozulur; aot_call_dynamic_n her karsilastirmada havuz/kapanis
+// ayrimini ve arite dagitimini yeniden yapardi. `kutula(oge)`: ogenin VMValue'su.
+template <class T, class Kutula>
+static void seq_karsilastir_sirala(VMValue fn, T *v, T *t, size_t n, Kutula kutula) {
+  if (IS_OBJ(fn)) {
+    void *fp = nullptr;
+    if (AOTFnRef *e = fnref_of(AS_OBJ(fn))) {
+      if (e->arity == 2) fp = (void *)e->fp;
+    } else if (AS_OBJ(fn)->type == OBJ_CLOSURE && AS_CLOSURE(fn)->arity == 2) {
+      ObjClosure *cls = AS_CLOSURE(fn);
+      auto *cfp = (void (*)(VMValue *, void *, VMValue *, VMValue *))cls->func_ptr;
+      void *env = cls->env;
+      seq_birlestir(v, t, n, [=](const T &x, const T &y) {
+        VMValue r = VM_VOID(), a = kutula(x), b = kutula(y);
+        cfp(&r, env, &a, &b);
+        return seq_sonuc_once(r);
+      });
+      return;
+    }
+    if (fp) {
+      auto *bfp = (void (*)(VMValue *, VMValue *, VMValue *))fp;
+      seq_birlestir(v, t, n, [=](const T &x, const T &y) {
+        VMValue r = VM_VOID(), a = kutula(x), b = kutula(y);
+        bfp(&r, &a, &b);
+        return seq_sonuc_once(r);
+      });
+      return;
+    }
+  }
+  seq_birlestir(v, t, n, [=](const T &x, const T &y) {
+    VMValue ar[2] = {kutula(x), kutula(y)};
+    return seq_sonuc_once(aot_call_dynamic_n(fn, ar, 2));
+  });
+}
+
+// Kutusuz depo: 4/8 baytlik ogelerin kopyasi siralanir. Donen false: karsilastirici
+// diziyi degistirdi (uzunluk ya da depo turu), hicbir sey yazilmadi.
+template <class T, class Kutula>
+static bool seq_kutusuz_sirala(ObjArray *a, VMValue fn, long long n, Kutula kutula) {
+  const int tur = a->elem_bits;
+  T *k = (T *)malloc(sizeof(T) * (size_t)n * 2);
+  if (!k) { dizi_bellek_hatasi(); return true; }
+  memcpy((void *)k, (const void *)a->idata, sizeof(T) * (size_t)n);
+  void *nfp = nullptr;
+  if (std::is_integral<T>::value && IS_OBJ(fn))
+    if (AOTFnRef *e = fnref_of(AS_OBJ(fn)))
+      if (e->arity == 2) nfp = e->nfp;
+  if (nfp) {
+    // Tumu-int hedef: ciplak `i64 f(i64, i64)`, kutulama yok.
+    auto *f = (int64_t (*)(int64_t, int64_t))nfp;
+    seq_birlestir(k, k + n, (size_t)n, [f](const T &x, const T &y) {
+      return f((int64_t)x, (int64_t)y) < 0;
+    });
+  } else {
+    seq_karsilastir_sirala(fn, k, k + n, (size_t)n, kutula);
+  }
+  const bool ayni = a->count == n && a->idata && a->elem_bits == tur;
+  if (ayni) memcpy((void *)a->idata, (const void *)k, sizeof(T) * (size_t)n);
+  free(k);
+  return ayni;
+}
+}  // extern "C++"
 
 VMValue aot_sort_ptr(VMValue *dizi, VMValue *fnp) {
   const char *yer = aot_hata_yeri;
@@ -13881,6 +13957,21 @@ VMValue aot_sort_ptr(VMValue *dizi, VMValue *fnp) {
                       "Runtime Error: sort() needs elements of one kind (numbers, strings or bools), or a comparator");
   }
 
+  if (!varsayilan && a && a->idata) {
+    bool ayni;
+    if (a->elem_bits == 32)
+      ayni = seq_kutusuz_sirala<int32_t>(a, fn, n, [](int32_t x) { return VM_INT(x); });
+    else if (a->elem_bits == ARR_ELEM_F64)
+      ayni = seq_kutusuz_sirala<double>(a, fn, n, [](double x) { return VM_FLOAT(x); });
+    else if (a->elem_bits == ARR_ELEM_STR)
+      ayni = seq_kutusuz_sirala<ObjString *>(a, fn, n, [](ObjString *x) { return VM_OBJ((Obj *)x); });
+    else
+      ayni = seq_kutusuz_sirala<int64_t>(a, fn, n, [](int64_t x) { return VM_INT(x); });
+    if (ayni) return d;
+    return seq_hata(yer, "Calisma Zamani Hatasi: sort karsilastiricisi diziyi degistirdi",
+                    "Runtime Error: the sort comparator modified the array");
+  }
+
   SeqKutu *k = (SeqKutu *)malloc(sizeof(SeqKutu) * (size_t)n * 2);
   if (!k) { dizi_bellek_hatasi(); return d; }
   for (long long i = 0; i < n; i++) k[i] = {seq_al(d, i), (int)i};
@@ -13893,9 +13984,7 @@ VMValue aot_sort_ptr(VMValue *dizi, VMValue *fnp) {
                              IS_INT(y.v) ? (double)AS_INT(y.v) : AS_FLOAT(y.v));
     });
   } else {
-    seq_birlestir(k, k + n, (size_t)n, [fn](const SeqKutu &x, const SeqKutu &y) {
-      return seq_karsilastirici_once(fn, x.v, y.v);
-    });
+    seq_karsilastir_sirala(fn, k, k + n, (size_t)n, [](const SeqKutu &x) { return x.v; });
   }
   // Karsilastirici diziyi degistirdiyse (push/pop) yazma: hangi eleman nerede
   // artik belirsiz.
