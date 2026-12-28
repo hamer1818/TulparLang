@@ -5254,7 +5254,7 @@ static void dilim_topla(LLVMBackend *backend, ASTNode_C *program) {
 //
 // Bir taraf statik kutusuz struct, oteki ayni tip ya da o tipe uyan nesne
 // literali degilse nullptr (IR uretilmez): karisik ve kutulu bicimler
-// calisma zamaninda ad etiketiyle karsilastirilir (struct_values_equal).
+// calisma zamaninda ad etiketiyle karsilastirilir (obj_values_equal).
 static LLVMValueRef emit_struct_equality(LLVMBackend *backend, ASTNode_C *node) {
   StructTypeEntry *l = struct_expr_type(backend, node->left);
   StructTypeEntry *r = struct_expr_type(backend, node->right);

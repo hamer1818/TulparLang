@@ -2832,6 +2832,9 @@ dala düşüyordu. `a == a` `false`, uyarı yok, çıkış 0. Aynı kural üç y
 işaretçisi beklediğinden 3. alandan sonrası yığın çöpüydü; `thread_create` işçiyi tek argümanla çağırdığından ikinci parametre
 çöp işaretçiydi (SIGSEGV). **Kural:** "eksik argümanı doldur" kodu parametrenin ABI'sine bakmalı, tek sabit yetmez.
 Kapı: `tests/struct_esitlik.test.tpr`. [[AOT Backend]]
+**Yarım kalmış hâli (2026-12-28):** düzeltme yalnız struct'ı açtı, düz dizi ve `json` "SPEC'te tanımsız" diye `false`
+bırakıldı; `int[] a; a == a` iki gün daha sessizce yanlıştı. "Tanımsız" sessiz yanlış cevaba gerekçe değildir: ya tanımla ya
+hata ver. Kapı: `tests/dizi_esitlik.test.tpr`.
 
 ## 7ap. Kutulu değerin yükünü etikete bakmadan aritmetiğe sokma — `float` dizide `a[i]++` çöp (2026-12-26)
 `codegen_elem_step` okunan elemanın yükünü tamsayı sayıp bir artırıyordu: `float[] a = [1.5]; a[0]++` → `4609434218613702657`

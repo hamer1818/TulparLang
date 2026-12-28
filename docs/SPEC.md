@@ -600,7 +600,24 @@ türünde de (değer/referans) kural aynıdır, kimlik değil içerik karşıla�
   struct dahil); struct, dizi ve `json` alan içeriğiyle, özyinelemeli.
 - Farklı struct tipleri alanları aynı olsa da eşit değildir. `json` nesnesiyle karşılaştırmada
   anahtarlar alan adlarıyla eşleşir (sıra önemsiz), eksik olan 0 okunur.
-- `contains` ve `indexOf` aynı kuralı kullanır. Struct olmayan iki `json`/dizi arasında `==` tanımsızdır (Ek A).
+- `contains` ve `indexOf` aynı kuralı kullanır.
+
+**Dizi ve `json` eşitliği (2026-12-28).** İki dizi, uzunlukları ve sırayla bütün elemanları `==` ise eşittir;
+iki `json` nesnesi, anahtar kümeleri aynı (sıra önemsiz) ve değerleri `==` ise. Karşılaştırma içerikledir,
+özyinelemelidir ve dizinin nasıl kurulduğuna bakmaz (`int[]` ile aynı sayıları tutan `json` dizisi eşittir).
+`null` elemanı 0'a, `true` 1'e, `"1"` 1'e eşit değildir; NaN içeren dizi kendisine de eşit değildir. Dizi, nesne,
+dizgi ve skaler birbirine asla eşit olmaz. Fonksiyon değerleri kimlikle karşılaştırılır. 256 kattan derin iç içe
+değerlerin karşılaştırılması yakalanabilir bir çalışma zamanı hatasıdır.
+
+```tpr
+int[] a = [1, 2, 3]; int[] b = [1, 2, 3];
+print(a == b, a != b, a == [1, 2]);
+json p = {"x": 1, "y": [2]}; json q = {"y": [2], "x": 1};
+print(p == q, [1] == ["1"], [0] == [null]);
+// cikti:
+// true false false
+// true false false
+```
 
 ```tpr
 struct N { int x; int y; }
@@ -825,7 +842,7 @@ print(delete_tree(d), file_exists(d));
 ## Ek A — Bu sürümde tanımlanmamış
 
 Dizgi indekslemenin bayt/karakter anlamı, `float` biçimlendirme kuralları, sayısal taşma
-(64 bit sarma mı), `json` eşitliği, modül döngüleri, `finally` içinde `return`, global bir
+(64 bit sarma mı), modül döngüleri, `finally` içinde `return`, global bir
 kabın elemanına yazılan değerin kopya mı paylaşım mı olduğu (8.1). Struct'ın değer/referans
 davranışı bugün alan tiplerine bağlı (8.1); tek bir anlama indirilmesi sonraki sürümün kararı. Bunlara dayanan
 kod bugünkü uygulamaya dayanır; sonraki sürümler tanımlayacak.

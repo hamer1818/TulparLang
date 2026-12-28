@@ -3891,8 +3891,8 @@ void aot_stringbuilder_free(StringBuilder *sb) {
   free(sb);
 }
 
-// Struct `==` (asagida, vm_values_equal'in yaninda).
-static bool struct_values_equal(VMValue a, VMValue b);
+// Dizi / nesne / struct `==` (asagida, vm_values_equal'in yaninda).
+static bool obj_values_equal(VMValue a, VMValue b);
 
 // SAYI OLMAYAN ISLENEN (2026-12-28). Aritmetik eskiden `"5" * 2`, `[1] - [1]`,
 // `1 + true` icin SESSIZCE 0, siralama (`"5" > 3`) sessizce false veriyordu:
@@ -4227,7 +4227,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
       // null equals only null (not 0, "" or false). Until 2026-11-25 this fell
       // through to false, so `x == null` was false even for `json x = null`
       // and a NULL column could not be tested at all.
-      *result = VM_BOOL((IS_VOID(a) && IS_VOID(b)) || struct_values_equal(a, b));
+      *result = VM_BOOL((IS_VOID(a) && IS_VOID(b)) || obj_values_equal(a, b));
       return;
     }
     }
@@ -4257,7 +4257,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
         ObjString *s2 = AS_STRING(b);
         eq = strcmp(s1->chars, s2->chars) == 0;
       } else {
-        eq = (IS_VOID(a) && IS_VOID(b)) || struct_values_equal(a, b); // same rule as == above
+        eq = (IS_VOID(a) && IS_VOID(b)) || obj_values_equal(a, b); // same rule as == above
       }
       break;
     }
@@ -13574,11 +13574,14 @@ static bool vm_values_equal(VMValue a, VMValue b) {
   default:
     if (IS_STRING(a) && IS_STRING(b))
       return strcmp(AS_STRING(a)->chars, AS_STRING(b)->chars) == 0;
-    return (IS_VOID(a) && IS_VOID(b)) || struct_values_equal(a, b);
+    return (IS_VOID(a) && IS_VOID(b)) || obj_values_equal(a, b);
   }
 }
 
-// ---- Struct esitligi (2026-12-26, SPEC 8.1) ---------------------------------
+// ---- Dizi, json ve struct esitligi (SPEC 8.1) -------------------------------
+// Struct 2026-12-26, dizi ve json nesnesi 2026-12-28: o gune kadar en az bir
+// taraf struct degilse cevap hep false'tu (`a == a` dahil), uyarisiz.
+//
 // Iki struct degeri: AYNI tip ve butun alanlari esit. 2026-12-26'ya kadar
 // `a == a` bile false'tu (vm_binary_op nesneyi hic karsilastirmiyordu, uyari da
 // yoktu). Iki taraf da kutusuzsa codegen alanlari yerinde karsilastirir
@@ -13587,8 +13590,7 @@ static bool vm_values_equal(VMValue a, VMValue b) {
 //
 // Struct'in ICINDEKI dizi/nesne alani icerigiyle karsilastirilir: global'e
 // atama, thread ve async sinirlari derin KOPYA cikarir, kimlik karsilastirmasi
-// ayni degerin kopyasina "farkli" derdi. Duz json/dizinin kendi `==`i SPEC'te
-// tanimsiz (Ek A) ve burada degismedi: en az bir taraf ad etiketli olmali.
+// ayni degerin kopyasina "farkli" derdi. Duz dizi ve json nesnesi de ayni kural.
 struct EqYolu { const Obj *a, *b; const EqYolu *ust; int derinlik; };
 static bool eq_icerik(VMValue a, VMValue b, const EqYolu *ust);
 
@@ -13649,14 +13651,25 @@ static bool eq_icerik(VMValue a, VMValue b, const EqYolu *ust) {
   EqYolu yol = {oa, ob, ust, ust ? ust->derinlik + 1 : 0};
   if (yol.derinlik > 256) {  // coroutine yigini 128-256 KB
     aot_runtime_error(tulpar::i18n::tr_en(
-        "Calisma Zamani Hatasi: struct karsilastirmasi cok derin (256 kat)",
-        "Runtime Error: struct comparison is nested too deeply (256 levels)"));
+        "Calisma Zamani Hatasi: == karsilastirmasi cok derin (256 kat)",
+        "Runtime Error: == comparison is nested too deeply (256 levels)"));
     return false;
   }
   if (IS_OBJECT(a) && IS_OBJECT(b)) return eq_nesne(AS_OBJECT(a), AS_OBJECT(b), &yol);
   if (IS_ARRAY(a) && IS_ARRAY(b)) {
     ObjArray *x = AS_ARRAY(a), *y = AS_ARRAY(b);
     if (x->count != y->count) return false;
+    // Ayni kutusuz depo: tamsayi ve bool bayt bayt; float `==` ile (NaN, -0.0).
+    if (x->idata && y->idata && x->elem_bits == y->elem_bits) {
+      if (x->elem_bits > 0 || x->elem_bits == ARR_ELEM_BOOL)
+        return memcmp(x->idata, y->idata, (size_t)x->count * arr_unboxed_esz(x)) == 0;
+      if (x->elem_bits == ARR_ELEM_F64) {
+        const double *p = (const double *)x->idata, *q = (const double *)y->idata;
+        for (int i = 0; i < x->count; i++)
+          if (!(p[i] == q[i])) return false;
+        return true;
+      }
+    }
     for (int i = 0; i < x->count; i++)
       if (!eq_icerik(arr_get(x, i), arr_get(y, i), &yol)) return false;
     return true;
@@ -13687,9 +13700,10 @@ static bool eq_icerik(VMValue a, VMValue b, const EqYolu *ust) {
   return oa == ob;  // kapanis, promise, fonksiyon: kimlik
 }
 
-static bool __attribute__((noinline)) struct_values_equal(VMValue a, VMValue b) {
-  if (!IS_OBJECT(a) || !IS_OBJECT(b)) return false;
-  if (!AS_OBJ(a)->struct_tag && !AS_OBJ(b)->struct_tag) return false;
+// Iki dizgi buraya gelmez (cagiran karsilastirdi); dizgi ile dizi/nesne esit degil.
+static bool __attribute__((noinline)) obj_values_equal(VMValue a, VMValue b) {
+  if (!IS_OBJ(a) || !IS_OBJ(b) || !AS_OBJ(a) || !AS_OBJ(b) || IS_STRING(a) || IS_STRING(b))
+    return false;
   return eq_icerik(a, b, nullptr);
 }
 
