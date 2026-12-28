@@ -1292,6 +1292,13 @@ static const struct {
     {"starts_with", "startsWith"}, {"startswith", "startsWith"},
     {"ends_with", "endsWith"},  {"endswith", "endsWith"},    {"readFile", "read_file"},
     {"writeFile", "write_file"}, {"sorted", "sort"},
+    {"unlink", "delete_file"},  {"remove_file", "delete_file"}, {"deleteFile", "delete_file"},
+    {"rmdir", "delete_dir"},    {"remove_dir", "delete_dir"},   {"rmtree", "delete_tree"},
+    {"remove_dir_all", "delete_tree"}, {"rename", "move_file"}, {"rename_file", "move_file"},
+    {"copyFile", "copy_file"},  {"listdir", "list_dir"},     {"read_dir", "list_dir"},
+    {"readdir", "list_dir"},    {"mkdir", "make_dirs"},      {"makedirs", "make_dirs"},
+    {"create_dir", "make_dirs"}, {"isdir", "is_dir"},        {"isfile", "is_file"},
+    {"getcwd", "current_dir"},  {"cwd", "current_dir"},
     {"slice", nullptr},
 };
 
@@ -1480,6 +1487,18 @@ static const TabloBuiltin k_std_builtins[] = {
     {"http_accept_shared", "aot_http_accept_shared_ptr", 1},
     {"http_loop_register", "aot_http_loop_register_ptr", 1},
     {"make_dirs", "aot_make_dirs_ptr", 1},
+    {"delete_file", "aot_delete_file_ptr", 1},
+    {"delete_dir", "aot_delete_dir_ptr", 1},
+    {"delete_tree", "aot_delete_tree_ptr", 1},
+    {"move_file", "aot_move_file_ptr", 2},
+    {"copy_file", "aot_copy_file_ptr", 2},
+    {"list_dir", "aot_list_dir_ptr", 1},
+    {"is_dir", "aot_is_dir_ptr", 1},
+    {"is_file", "aot_is_file_ptr", 1},
+    {"file_size", "aot_file_size_ptr", 1},
+    {"file_mtime", "aot_file_mtime_ptr", 1},
+    {"current_dir", "aot_current_dir_ptr", 0},
+    {"temp_dir", "aot_temp_dir_ptr", 0},
     {"mem_stats", "aot_mem_stats_ptr", 0},
 };
 
