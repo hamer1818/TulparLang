@@ -1,0 +1,13 @@
+// Veri tasiyan enum: dogru kullanim --strict altinda tani vermez.
+enum S { D(float r), K(int a, str b), Ic(S i), N }
+struct P { S s; int k; }
+func f(S s): float { return match s { S.D(r) => r, S.Ic(i) => f(i), S.K(a, _) => toFloat(a), S.N => 0.0 }; }
+func g(): S { return S.Ic(S.K(1, "a")); }
+S s = g();
+s = S.D(2.0);
+json j = s;
+P p = { s: S.N, k: 1 };
+p.s = s;
+print(f(s), f(g()), f(p.s), f(j));
+match j { S.D(r) => { print(r); } _ => { print("?"); } }
+match p.s { S.N => { print("bos"); } _ => { print("dolu"); } }

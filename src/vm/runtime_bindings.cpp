@@ -5020,6 +5020,107 @@ static void repr_struct_close(ReprOut &out, const char *type_name) {
   out.put(repr_is_tuple(type_name) ? ")" : " }");
 }
 
+// ---- VERI TASIYAN ENUM (2026-12-28) ----------------------------------------
+// `enum Sekil { Daire(float r), Nokta }` bir struct'tir; ilk alaninin ADI
+// betimlemenin kendisidir: `$Sekil;Daire r $float0;Nokta` (uye, sonra alan adi
+// + yuva ciftleri), degeri uyenin sirasi. `$` ve `;` bir tanimlayicida
+// olamadigi icin kullanici struct'iyla karismaz. Ureten: Parser::enum_tag_field.
+struct EnumUye {
+  const char *ad = nullptr;
+  size_t ad_n = 0;
+  const char *p = nullptr;    // kalan `alan yuva` ciftleri
+  const char *son = nullptr;  // uyenin sonu
+  // Siradaki alan; yoksa false.
+  bool alan(const char **a, size_t *an, const char **y, size_t *yn) {
+    if (p >= son) return false;
+    const char *b1 = (const char *)memchr(p, ' ', (size_t)(son - p));
+    if (!b1) return false;
+    const char *b2 = (const char *)memchr(b1 + 1, ' ', (size_t)(son - b1 - 1));
+    if (!b2) b2 = son;
+    *a = p; *an = (size_t)(b1 - p);
+    *y = b1 + 1; *yn = (size_t)(b2 - b1 - 1);
+    p = b2 < son ? b2 + 1 : son;
+    return true;
+  }
+};
+static bool enum_uye_bul(const char *betim, long long sira, EnumUye *u) {
+  if (!betim || betim[0] != '$' || sira < 0) return false;
+  const char *q = strchr(betim, ';');
+  for (; q && sira > 0; sira--) q = strchr(q + 1, ';');
+  if (!q) return false;
+  q++;
+  const char *son = strchr(q, ';');
+  u->son = son ? son : q + strlen(q);
+  const char *b = (const char *)memchr(q, ' ', (size_t)(u->son - q));
+  u->ad = q;
+  u->ad_n = (size_t)((b ? b : u->son) - q);
+  u->p = b ? b + 1 : u->son;
+  return true;
+}
+// Kutulu enum nesnesi mi (struct etiketli, ilk alani betimleme)?
+static bool enum_nesne_uye(const ObjObject *o, EnumUye *u) {
+  return o->obj.struct_tag && o->count > 0 && o->keys[0] && IS_INT(o->values[0]) &&
+         enum_uye_bul(o->keys[0]->chars, AS_INT(o->values[0]), u);
+}
+static VMValue enum_nesne_yuva(const ObjObject *o, const char *y, size_t yn) {
+  for (int i = 1; i < o->count; i++)
+    if (o->keys[i] && (size_t)o->keys[i]->length == yn && memcmp(o->keys[i]->chars, y, yn) == 0)
+      return o->values[i];
+  return VM_INT(0);
+}
+static VMValue sarr_ad_deger(const ObjStructArray *a, const char *e, const char *y, size_t yn) {
+  for (int f = 1; f < a->field_count; f++)
+    if (strlen(a->field_names[f]) == yn && memcmp(a->field_names[f], y, yn) == 0)
+      return sarr_field_value(a, e, f);
+  return VM_INT(0);
+}
+// `Sekil.Daire(2)` — kaynaktaki yazim.
+extern "C++" {
+template <typename Yuva, typename Yaz>
+static void repr_enum(ReprOut &out, const char *type_name, EnumUye u, Yuva yuva, Yaz yaz) {
+  out.put(type_name ? type_name : "enum");
+  out.put('.');
+  out.put(u.ad, u.ad_n);
+  const char *a, *y;
+  size_t an, yn;
+  bool ilk = true;
+  while (u.alan(&a, &an, &y, &yn)) {
+    out.put(ilk ? "(" : ", ");
+    ilk = false;
+    yaz(yuva(y, yn));
+  }
+  if (!ilk) out.put(')');
+}
+}
+
+// Kodgen (match): kutulu deger bu enum'un degeriyse uyenin sirasi, degilse -1.
+// Salt okunur: ardisik kollarin sinavi tek cagriya iner.
+extern "C" int64_t aot_enum_uye(const Obj *o, const char *betim) {
+  if (!o || o->type != OBJ_OBJECT) return -1;
+  const ObjObject *ob = (const ObjObject *)o;
+  if (ob->count < 1 || !ob->keys[0] || !IS_INT(ob->values[0]) ||
+      strcmp(ob->keys[0]->chars, betim) != 0)
+    return -1;
+  return (int64_t)AS_INT(ob->values[0]);
+}
+// Yuva okuma (aot_enum_uye tuttuktan sonra). Ad aranmaz: kutulu enum nesnesini
+// yalniz kurucu (yuvalar parametre sirasiyla) ve skaler enum'un kutulanmasi
+// (butun alanlar bildirim sirasiyla) uretir, kopyalar sirayi korur.
+extern "C" const VMValue *aot_enum_yuva(const Obj *o, int32_t konum) {
+  static const VMValue bos = VM_INT(0);
+  const ObjObject *ob = (const ObjObject *)o;
+  return konum < ob->count ? &ob->values[konum] : &bos;
+}
+// Tam (`_`siz) enum match'inde hicbir kol tutmadi: ozne bu enum'un degeri degil.
+extern "C" void aot_enum_match_disi(const char *type_name) {
+  char b[256];
+  snprintf(b, sizeof b,
+           tulpar::i18n::tr_en("Calisma Zamani Hatasi: match oznesi bir '%s' degeri degil",
+                               "Runtime Error: match subject is not a '%s' value"),
+           type_name);
+  aot_runtime_error(b);
+}
+
 static void repr_value(ReprOut &out, VMValue v, ReprCtx &cx, bool nested) {
   char num[64];
   switch (v.type) {
@@ -5081,6 +5182,12 @@ static void repr_value(ReprOut &out, VMValue v, ReprCtx &cx, bool nested) {
         out.put(" {}");
         break;
       }
+      EnumUye u;
+      if (enum_nesne_uye(ob, &u)) {
+        repr_enum(out, tn, u, [&](const char *y, size_t yn) { return enum_nesne_yuva(ob, y, yn); },
+                  [&](VMValue fv) { repr_value(out, fv, cx, true); });
+        break;
+      }
       repr_struct_open(out, tn);
       int f = 0;
       for (int i = 0; i < ob->count; i++) {
@@ -5111,8 +5218,15 @@ static void repr_value(ReprOut &out, VMValue v, ReprCtx &cx, bool nested) {
     out.put('[');
     for (int i = 0; i < a->count; i++) {
       if (i > 0) out.put(", ");
-      repr_struct_open(out, a->type_name);
       const char *e = sarr_elem_at(a, i);
+      EnumUye u;
+      if (a->field_names && enum_uye_bul(a->field_names[0], AS_INT(sarr_field_value(a, e, 0)), &u)) {
+        repr_enum(out, a->type_name, u,
+                  [&](const char *y, size_t yn) { return sarr_ad_deger(a, e, y, yn); },
+                  [&](VMValue fv) { repr_struct_field(out, fv); });
+        continue;
+      }
+      repr_struct_open(out, a->type_name);
       for (int f = 0; f < a->field_count; f++) {
         repr_struct_field_head(out, a->type_name, f,
                                a->field_names ? a->field_names[f] : nullptr);
@@ -5768,21 +5882,31 @@ extern "C" VMValue aot_array_remove_at(VMValue arr, VMValue index) {
 static void repr_struct_slots(ReprOut &o, const char *type_name, int field_count,
                               const char *const *names, const int *types,
                               const int64_t *data) {
-  repr_struct_open(o, type_name);
-  for (int f = 0; f < field_count; f++) {
-    repr_struct_field_head(o, type_name, f, names ? names[f] : nullptr);
+  auto deger = [&](int f) -> VMValue {
     const int t = types ? types[f] : 0;
-    VMValue fv;
     if (t == 1) {
       double d;
       memcpy(&d, &data[f], sizeof d);
-      fv = VM_FLOAT(d);
-    } else if (t == 2) {
-      fv = VM_BOOL(data[f] != 0);
-    } else {
-      fv = VM_INT((long long)data[f]);
+      return VM_FLOAT(d);
     }
-    repr_struct_field(o, fv);
+    if (t == 2) return VM_BOOL(data[f] != 0);
+    return VM_INT((long long)data[f]);
+  };
+  EnumUye u;
+  if (names && field_count > 0 && enum_uye_bul(names[0], (long long)data[0], &u)) {
+    repr_enum(o, type_name, u,
+              [&](const char *y, size_t yn) {
+                for (int f = 1; f < field_count; f++)
+                  if (strlen(names[f]) == yn && memcmp(names[f], y, yn) == 0) return deger(f);
+                return VM_INT(0);
+              },
+              [&](VMValue fv) { repr_struct_field(o, fv); });
+    return;
+  }
+  repr_struct_open(o, type_name);
+  for (int f = 0; f < field_count; f++) {
+    repr_struct_field_head(o, type_name, f, names ? names[f] : nullptr);
+    repr_struct_field(o, deger(f));
   }
   repr_struct_close(o, type_name);
 }
@@ -6207,6 +6331,34 @@ static inline int js_int_to_str(char *buf, long long val) {
   return len;
 }
 
+static void js_serialize(JSBuilder *b, VMValue v, int depth);
+// Enum degeri: `{"Daire":{"r":2}}`, yuksuz uye `"Nokta"` (serde'nin varsayilani).
+extern "C++" {
+template <typename Yuva>
+static void js_enum(JSBuilder *b, EnumUye u, Yuva yuva, int depth) {
+  const char *a, *y;
+  size_t an, yn;
+  bool ilk = true;
+  const char *ad = u.ad;
+  const size_t ad_n = u.ad_n;
+  while (u.alan(&a, &an, &y, &yn)) {
+    if (ilk) {
+      js_append_char(b, '{');
+      js_escape_string(b, ad, (int)ad_n);
+      js_append_n(b, ":{", 2);
+    } else {
+      js_append_char(b, ',');
+    }
+    ilk = false;
+    js_escape_string(b, a, (int)an);
+    js_append_char(b, ':');
+    js_serialize(b, yuva(y, yn), depth + 1);
+  }
+  if (ilk) js_escape_string(b, ad, (int)ad_n);
+  else js_append_n(b, "}}", 2);
+}
+}
+
 static void js_serialize(JSBuilder *b, VMValue v, int depth) {
   if (depth > 20) {
     js_append_n(b, "\"<max_depth>\"", 13);
@@ -6250,6 +6402,11 @@ static void js_serialize(JSBuilder *b, VMValue v, int depth) {
     js_append_char(b, ']');
   } else if (IS_OBJECT(v)) {
     ObjObject *obj = AS_OBJECT(v);
+    EnumUye u;
+    if (enum_nesne_uye(obj, &u)) {
+      js_enum(b, u, [&](const char *y, size_t yn) { return enum_nesne_yuva(obj, y, yn); }, depth);
+      return;
+    }
     js_append_char(b, '{');
     for (int i = 0; i < obj->count; i++) {
       if (i > 0)
@@ -6265,8 +6422,13 @@ static void js_serialize(JSBuilder *b, VMValue v, int depth) {
     js_append_char(b, '[');
     for (int i = 0; i < a->count; i++) {
       if (i > 0) js_append_char(b, ',');
-      js_append_char(b, '{');
       const char *e = sarr_elem_at(a, i);
+      EnumUye u;
+      if (a->field_names && enum_uye_bul(a->field_names[0], AS_INT(sarr_field_value(a, e, 0)), &u)) {
+        js_enum(b, u, [&](const char *y, size_t yn) { return sarr_ad_deger(a, e, y, yn); }, depth);
+        continue;
+      }
+      js_append_char(b, '{');
       for (int f = 0; f < a->field_count; f++) {
         if (f > 0) js_append_char(b, ',');
         const char *fn = (a->field_names && a->field_names[f]) ? a->field_names[f] : "_";

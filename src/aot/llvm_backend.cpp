@@ -16961,7 +16961,10 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
                   strcmp(inner_ret_struct, expected_struct) == 0) {
                 StructTypeEntry *st =
                     find_struct_type(backend, expected_struct);
-                if (st) {
+                // Kutulu struct (str/json/ic ice alan) VMValue doner: ipucu
+                // yuvasina YAZMAZ. Eskiden sifir gecici gecerdi — `f(mk())`
+                // icinde parametre 0 okunuyordu (2026-12-28).
+                if (st && struct_is_trivially_unboxable(st)) {
                   LLVMValueRef tmp = llvm_build_alloca_at_entry(
                       backend, st->llvm_type, "arg.struct.call");
                   LLVMBuildStore(backend->builder,
@@ -17378,11 +17381,25 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     // `match qs[0] { Q{x} => .. }` HIC eslesmiyordu (olculdu: -1). subj_st:
     // oznenin STATIK struct tipi — desenler alanlari ada gore derleme
     // zamaninda cozer (anonim `{x}` deseni de; asagida).
+    // KUTULAMADAN (2026-12-28): butun kollar oznenin kendi tipinin (ya da
+    // adsiz) nesne deseniyse alanlar dogrudan struct'tan okunur — subj_ptr.
+    // Heap kopyasi yalniz deger butun olarak gerekince (sabit / dizi deseni).
     LLVMValueRef subj = nullptr;
+    LLVMValueRef subj_ptr = nullptr;
     StructTypeEntry *subj_st = nullptr;
     if (StructTypeEntry *sst = struct_expr_type(backend, node->condition)) {
       LLVMValueRef sp = codegen_struct_expr_ptr(backend, node->condition, sst);
-      if (sp) {
+      bool alanlar_yeter = sp != nullptr;
+      for (int i = 0; i < node->element_count && alanlar_yeter; i++) {
+        const ASTNode_C *p = node->elements[i];
+        alanlar_yeter = p && p->type == AST_OBJECT_LITERAL &&
+                        (!p->name || !*p->name || strcmp(p->name, sst->name) == 0);
+      }
+      if (alanlar_yeter) {
+        subj = llvm_vm_val_int(backend, 0);
+        subj_ptr = sp;
+        subj_st = sst;
+      } else if (sp) {
         LLVMValueRef name_str = LLVMBuildGlobalStringPtr(
             backend->builder, sst->name, "match.struct.type");
         LLVMValueRef field_count =
@@ -17545,6 +17562,46 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       LLVMPositionBuilderAtEnd(backend->builder, cont);
     };
     int destr_temp = 0;
+    // VERI TASIYAN ENUM: ilk alanin adi betimleme (`$Sekil;...`), degeri uye
+    // sirasi (Parser::enum_tag_field, runtime_bindings.cpp).
+    auto enum_type_of = [&](const ASTNode_C *pat) -> StructTypeEntry * {
+      if (!pat || pat->type != AST_OBJECT_LITERAL || !pat->name) return nullptr;
+      StructTypeEntry *st = find_struct_type(backend, pat->name);
+      return st && st->field_count > 0 && st->field_names[0][0] == '$' ? st : nullptr;
+    };
+    auto runtime_fn = [&](const char *name, LLVMTypeRef ret,
+                          std::vector<LLVMTypeRef> params) -> LLVMValueRef {
+      if (LLVMValueRef fn = LLVMGetNamedFunction(backend->module, name)) return fn;
+      return LLVMAddFunction(
+          backend->module, name,
+          LLVMFunctionType(ret, params.data(), (unsigned)params.size(), 0));
+    };
+    auto obj_ptr_or_null = [&](LLVMValueRef val) -> LLVMValueRef {
+      LLVMValueRef is_obj = LLVMBuildICmp(
+          backend->builder, LLVMIntEQ,
+          LLVMBuildExtractValue(backend->builder, val, 0, "enum.vt"),
+          LLVMConstInt(backend->int32_type, 4, 0), "enum.isobj");
+      LLVMValueRef p = LLVMBuildIntToPtr(
+          backend->builder, LLVMBuildExtractValue(backend->builder, val, 2, "enum.pl"),
+          backend->ptr_type, "enum.obj");
+      return LLVMBuildSelect(backend->builder, is_obj, p,
+                             LLVMConstPointerNull(backend->ptr_type), "enum.objn");
+    };
+    // Kutulu degerin uye sirasi, baska tipte deger icin -1.
+    auto enum_member_of = [&](LLVMValueRef val, StructTypeEntry *est) -> LLVMValueRef {
+      LLVMValueRef fn = runtime_fn("aot_enum_uye", backend->int_type,
+                                   {backend->ptr_type, backend->ptr_type});
+      LLVMValueRef a[] = {obj_ptr_or_null(val),
+                          struct_name_const(backend, est->field_names[0])};
+      return LLVMBuildCall2(backend->builder, LLVMGlobalGetValueType(fn), fn, a, 2,
+                            "enum.uye");
+    };
+    // Kutulu enum oznesinin uyesi BIR KEZ okunur; kollar tamsayi karsilastirir.
+    StructTypeEntry *subj_enum = nullptr;
+    LLVMValueRef subj_member = nullptr;
+    if (!subj_ptr && node->element_count > 0 &&
+        (subj_enum = enum_type_of(node->elements[0])))
+      subj_member = enum_member_of(subj, subj_enum);
     // Recursively match `val` against `pat`, branching to `fail_bb` on any
     // mismatch and adding bindings on success. Leaves the builder at the
     // success continuation.
@@ -17616,6 +17673,49 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
           }
           // Object / typed-struct pattern.
           if (pat && pat->type == AST_OBJECT_LITERAL) {
+            // Kutusuz ozne: tip statik, alanlar yerinde.
+            if (vst && subj_ptr) {
+              for (int f = 0; f < pat->object_count; f++) {
+                const int idx = struct_type_field_index(vst, pat->object_keys[f]);
+                match_pattern(idx < 0 ? llvm_vm_val_int(backend, 0)
+                                      : struct_field_load_boxed(backend, vst, subj_ptr, idx,
+                                                                "mfield"),
+                              pat->object_values[f], fail_bb, nullptr);
+              }
+              return;
+            }
+            if (StructTypeEntry *est = enum_type_of(pat)) {
+              LLVMValueRef member = val == subj && est == subj_enum
+                                        ? subj_member
+                                        : enum_member_of(val, est);
+              guard(LLVMBuildICmp(
+                        backend->builder, LLVMIntEQ, member,
+                        LLVMConstInt(backend->int_type,
+                                     (unsigned long long)pat->object_values[0]->value.int_value, 1),
+                        "enum.is"),
+                    fail_bb, "destr_enum");
+              LLVMValueRef fn = runtime_fn(
+                  "aot_enum_yuva", backend->ptr_type,
+                  {backend->ptr_type, backend->int32_type});
+              const bool flat = struct_is_trivially_unboxable(est);
+              for (int f = 1; f < pat->object_count; f++) {
+                if (pat->object_values[f]->type == AST_IDENTIFIER &&
+                    strcmp(pat->object_values[f]->name, "_") == 0)
+                  continue;
+                // Kurucu yuvalari desen sirasiyla yazar; kutulanan skaler
+                // enum'da butun alanlar bildirim sirasinda durur.
+                const int pos =
+                    flat ? struct_type_field_index(est, pat->object_keys[f]) : f;
+                LLVMValueRef a[] = {obj_ptr_or_null(val),
+                                    LLVMConstInt(backend->int32_type, (unsigned)pos, 0)};
+                LLVMValueRef fp = LLVMBuildCall2(
+                    backend->builder, LLVMGlobalGetValueType(fn), fn, a, 2, "enum.fp");
+                match_pattern(LLVMBuildLoad2(backend->builder, backend->vm_value_type, fp,
+                                             "enum.fv"),
+                              pat->object_values[f], fail_bb, nullptr);
+              }
+              return;
+            }
             LLVMValueRef vslot = as_vmval_ptr(val, "pv_obj");
             // `TypeName{...}` whose name is a registered trivially-unboxable
             // struct reads fields by index off a boxed ObjStruct and guards on
@@ -17719,6 +17819,15 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       } else {
         LLVMValueRef bodyval = codegen_expression(backend, node->else_branch);
         LLVMBuildStore(backend->builder, bodyval, res_slot);
+      }
+    } else if (node->element_count > 0 && !subj_ptr) {
+      // `_`siz enum match'i ayristiricida TAM oldugu denetlendi: buraya yalniz
+      // baska tipten bir ozne (json) duser — sessizce 0 donme.
+      if (StructTypeEntry *est = enum_type_of(node->elements[0])) {
+        LLVMValueRef fn = runtime_fn("aot_enum_match_disi", backend->void_type,
+                                     {backend->ptr_type});
+        LLVMValueRef a[] = {struct_name_const(backend, est->name)};
+        LLVMBuildCall2(backend->builder, LLVMGlobalGetValueType(fn), fn, a, 1, "");
       }
     }
     if (!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(backend->builder)))
