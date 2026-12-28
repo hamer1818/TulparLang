@@ -3316,6 +3316,8 @@ struct AcikDongu {
 };
 static std::vector<AcikDongu> g_acik_dongu;
 
+static LLVMValueRef metin_atamasi(LLVMBackend *backend, ASTNode_C *node);  // asagida
+
 static void yerel_derin_kaydet(LLVMBackend *backend, LocalVar *v) {
   v->derin_yuva = nullptr;
   v->dongu_derin = (int)g_acik_dongu.size();
@@ -13653,6 +13655,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       llvm_emit_array_set(backend, env, idx, res);
       return res;
     }
+    if (LLVMValueRef mv = metin_atamasi(backend, node)) return mv;
     // Typed-int fast path: do unboxed +=/-=/*=//= directly on the native i64.
     InferredType vt_ca = get_local_type(backend, node->name);
     LLVMValueRef nat_ca = get_local_native(backend, node->name);
@@ -17857,6 +17860,116 @@ static void dongu_geri_tur(LLVMBackend *backend, ASTNode_C *node) {
     emit_dongu_cagri(backend, "aot_dongu_geri", g_acik_dongu.back().no);
 }
 
+// METIN TAMPONU (2026-12-28): dongude `s = s + x` ile buyuyen dizgi yereli,
+// `s`e baska basvuru yokken yerinde buyur (runtime aot_metin_ekle). Sahiplik
+// `durum.sahip`te; `s`i paylasabilecek her deyimden ONCE sifirlanir, sonraki
+// ekleme taze tampona kopyalar. Tampon `s`i disaridan alan EN DIS dongude acilir.
+struct AcikMetin {
+  ASTNode_C *dongu;
+  ASTNode_C *fn;
+  std::string ad;
+  LLVMValueRef yuva;   // yerelin alloca'si: ayni adli ic bildirimi ayirir
+  LLVMValueRef durum;  // runtime MetinDurum
+};
+static std::vector<AcikMetin> g_acik_metin;
+
+static bool metin_golgeli(LLVMBackend *backend, const char *ad) {
+  for (int i = 0; i < backend->function_count; i++)
+    if (backend->functions[i].name && strcmp(backend->functions[i].name, ad) == 0) return true;
+  return get_local_var(backend, ad) != nullptr;
+}
+
+static const AcikMetin *metin_bul(LLVMBackend *backend, const LocalVar *v) {
+  if (!v || v->is_captured || !v->value) return nullptr;
+  for (const AcikMetin &m : g_acik_metin)
+    if (m.yuva == v->value && m.fn == backend->current_function_node) return &m;
+  return nullptr;
+}
+
+static LLVMTypeRef metin_durum_tipi(LLVMBackend *backend) {
+  LLVMTypeRef a[] = {backend->ptr_type, backend->int_type, backend->int32_type, backend->int32_type};
+  return LLVMStructTypeInContext(backend->context, a, 4, 0);
+}
+
+static void metin_cagri(LLVMBackend *backend, const char *ad, LLVMValueRef *args,
+                        LLVMTypeRef *tipler, unsigned n) {
+  LLVMTypeRef ft = LLVMFunctionType(backend->void_type, tipler, n, 0);
+  LLVMValueRef f = LLVMGetNamedFunction(backend->module, ad);
+  if (!f) f = LLVMAddFunction(backend->module, ad, ft);
+  hata_yeri_etiketle(LLVMBuildCall2(backend->builder, ft, f, args, n, ""));
+}
+
+// Deyimden once: `s`e ikinci basvuru dogabilecekse tamponu birak.
+static void metin_devret(LLVMBackend *backend, ASTNode_C *node) {
+  if (g_acik_metin.empty() || !node) return;
+  const ASTNode_C *n = node;
+  switch (node->type) {
+  case AST_BLOCK: case AST_WHILE: case AST_FOR: case AST_FOR_IN: case AST_TRY_CATCH:
+  case AST_FUNCTION_DECL:
+    return;  // ic deyimler kendileri gelir, kosullar dongu_metinleri'nde elendi
+  case AST_IF: n = node->condition; break;
+  default: break;
+  }
+  auto golgeli = [backend](const char *ad) { return metin_golgeli(backend, ad); };
+  for (const AcikMetin &m : g_acik_metin)
+    if (m.fn == backend->current_function_node && metin_paylasilir(n, m.ad.c_str(), golgeli))
+      LLVMBuildStore(backend->builder, LLVMConstNull(backend->ptr_type), m.durum);
+}
+
+// `s = s + a + b` / `s += a` / `s = "sabit"`: tamponla uretildiyse yeni deger.
+static LLVMValueRef metin_atamasi(LLVMBackend *backend, ASTNode_C *node) {
+  if (g_acik_metin.empty() || !node->name || node->left || !node->right) return nullptr;
+  const AcikMetin *bulunan = metin_bul(backend, get_local_var(backend, node->name));
+  if (!bulunan) return nullptr;
+  const AcikMetin m = *bulunan;
+  std::vector<ASTNode_C *> parca;
+  if (node->type == AST_ASSIGNMENT && node->right->type == AST_STRING_LITERAL) {
+    LLVMValueRef yer = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "metin.yaz");
+    LLVMBuildStore(backend->builder, codegen_expression(backend, node->right), yer);
+    LLVMValueRef args[] = {yer, m.durum};
+    LLVMTypeRef t[] = {backend->ptr_type, backend->ptr_type};
+    metin_cagri(backend, "aot_metin_yaz", args, t, 2);
+    LLVMValueRef v = LLVMBuildLoad2(backend->builder, backend->vm_value_type, yer, "metin.v");
+    LLVMBuildStore(backend->builder, v, m.yuva);
+    return v;
+  }
+  if (!metin_eklemesi(node, &parca)) return nullptr;
+  for (ASTNode_C *p : parca)
+    if (struct_expr_type(backend, p)) return nullptr;  // struct metni: genel yol
+  const unsigned n = (unsigned)parca.size();
+  LLVMTypeRef dt = LLVMArrayType(backend->vm_value_type, n + 1);
+  LLVMValueRef dizi = llvm_build_alloca_at_entry(backend, dt, "metin.parca");
+  auto goz = [&](unsigned i) {
+    LLVMValueRef ix[] = {LLVMConstInt(backend->int32_type, 0, 0),
+                         LLVMConstInt(backend->int32_type, i, 0)};
+    return LLVMBuildInBoundsGEP2(backend->builder, dt, dizi, ix, 2, "metin.goz");
+  };
+  unsigned soyulan = 0;
+  for (unsigned i = 0; i < n; i++) {
+    ASTNode_C *ic = tostring_concat_arg(backend, parca[i]);
+    if (ic) soyulan |= 1u << i;
+    LLVMValueRef v = codegen_expression(backend, ic ? ic : parca[i]);
+    LLVMBuildStore(backend->builder, v, goz(i + 1));
+    // Sonraki parca bu kabi degistirebilir: metni simdi al.
+    if (i + 1 < n && (ic ? ic->type != AST_INT_LITERAL && ic->type != AST_IDENTIFIER
+                         : !expr_is_static_string(backend, parca[i]))) {
+      LLVMValueRef a[] = {goz(i + 1)};
+      LLVMTypeRef t[] = {backend->ptr_type};
+      metin_cagri(backend, "aot_metin_sabitle", a, t, 1);
+    }
+  }
+  LLVMBuildStore(backend->builder,
+                 LLVMBuildLoad2(backend->builder, backend->vm_value_type, m.yuva, "metin.s"),
+                 goz(0));
+  LLVMValueRef args[] = {goz(0), LLVMConstInt(backend->int32_type, n, 0),
+                         LLVMConstInt(backend->int32_type, soyulan, 0), m.durum};
+  LLVMTypeRef t[] = {backend->ptr_type, backend->int32_type, backend->int32_type, backend->ptr_type};
+  metin_cagri(backend, "aot_metin_ekle", args, t, 4);
+  LLVMValueRef v = LLVMBuildLoad2(backend->builder, backend->vm_value_type, goz(0), "metin.v");
+  LLVMBuildStore(backend->builder, v, m.yuva);
+  return v;
+}
+
 static DonguTip dongu_yerel_tipi(LLVMBackend *backend, const LocalVar *v) {
   DonguTip t;
   if (!v) return t;
@@ -17870,6 +17983,7 @@ static DonguTip dongu_yerel_tipi(LLVMBackend *backend, const LocalVar *v) {
     StructTypeEntry *st = find_struct_type(backend, v->struct_type_name);
     t.skaler_struct = st && struct_is_trivially_unboxable(st);
   }
+  t.metin = metin_bul(backend, v) != nullptr;
   return t;
 }
 
@@ -17931,10 +18045,14 @@ static bool dongu_geri_ile_uret(LLVMBackend *backend, ASTNode_C *node) {
   LLVMTypeRef ft = LLVMFunctionType(backend->int32_type, p, 2, 0);
   LLVMValueRef f = LLVMGetNamedFunction(backend->module, "aot_dongu_basla");
   if (!f) f = LLVMAddFunction(backend->module, "aot_dongu_basla", ft);
-  // Dongunun olcumu (runtime DonguYeri, 24 bayt sifir).
-  LLVMTypeRef yt = LLVMArrayType(LLVMInt64TypeInContext(backend->context), 3);
+  // Dongunun olcumu (runtime DonguYeri, 32 bayt; son alan `metin`).
+  LLVMTypeRef yt = LLVMArrayType(backend->int32_type, 8);
   LLVMValueRef yer = LLVMAddGlobal(backend->module, yt, "dongu.yer");
-  LLVMSetInitializer(yer, LLVMConstNull(yt));
+  LLVMValueRef ilk[8];
+  for (LLVMValueRef &x : ilk) x = LLVMConstInt(backend->int32_type, 0, 0);
+  if (!g_acik_metin.empty() && g_acik_metin.back().fn == backend->current_function_node)
+    ilk[7] = LLVMConstInt(backend->int32_type, 1, 0);
+  LLVMSetInitializer(yer, LLVMConstArray(backend->int32_type, ilk, 8));
   LLVMSetLinkage(yer, LLVMInternalLinkage);
   LLVMSetAlignment(yer, 8);
   LLVMValueRef yuva = llvm_build_alloca_at_entry(backend, backend->int32_type, "dongu.derin");
@@ -17944,6 +18062,41 @@ static bool dongu_geri_ile_uret(LLVMBackend *backend, ASTNode_C *node) {
   codegen_statement(backend, node);
   g_acik_dongu.pop_back();
   emit_dongu_cagri(backend, "aot_dongu_kapat", no);
+  return true;
+}
+
+// Dongude buyuyen dizgi yerelleri varsa tamponlarini ac ve donguyu yeniden dagit.
+static bool metin_dongusu_uret(LLVMBackend *backend, ASTNode_C *node) {
+  static const bool kapali = getenv("TULPAR_NO_METIN_TAMPON") != nullptr;
+  ASTNode_C *fn = backend->current_function_node;
+  if (kapali || (fn && (fn->is_async || fonk_nokta_aciyor(backend)))) return false;
+  for (const AcikMetin &m : g_acik_metin)
+    if (m.dongu == node) return false;
+  const std::vector<std::string> adlar = dongu_metinleri(
+      node, [backend](const char *ad) { return metin_golgeli(backend, ad); });
+  const size_t once = g_acik_metin.size();
+  for (const std::string &ad : adlar) {
+    const LocalVar *v = get_local_var(backend, ad.c_str());
+    if (!v || v->is_captured || !v->value || !LLVMIsAAllocaInst(v->value) ||
+        LLVMGetAllocatedType(v->value) != backend->vm_value_type || v->struct_type_name ||
+        v->struct_array_elem || metin_bul(backend, v) || dongu_yerel_tipi(backend, v).tip != TYPE_STRING)
+      continue;
+    LLVMTypeRef dt = metin_durum_tipi(backend);
+    LLVMValueRef durum = llvm_build_alloca_at_entry(backend, dt, "metin.durum");
+    LLVMBuildStore(backend->builder, LLVMConstNull(dt), durum);
+    // Ust duzey degisken surec omurlu (derinlik 0); yerel, dongunun disinin derinliginde.
+    if (!is_main_local_slot(v->value)) {
+      LLVMValueRef d = LLVMBuildCall2(
+          backend->builder, LLVMGlobalGetValueType(backend->func_aot_arena_derinlik),
+          backend->func_aot_arena_derinlik, nullptr, 0, "metin.derin");
+      LLVMBuildStore(backend->builder, d,
+                     LLVMBuildStructGEP2(backend->builder, dt, durum, 2, "metin.derin.p"));
+    }
+    g_acik_metin.push_back({node, fn, ad, v->value, durum});
+  }
+  if (g_acik_metin.size() == once) return false;
+  codegen_statement(backend, node);
+  g_acik_metin.resize(once);
   return true;
 }
 
@@ -17958,6 +18111,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
   // still benefit — their nested codegen_statement calls will
   // overwrite the location before they emit anything visible.
   set_debug_loc_for_node(backend, node);
+  metin_devret(backend, node);
   switch (node->type) {
   case AST_VARIABLE_DECL: {
     DeclPendScope decl_pend(node);
@@ -18391,6 +18545,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     return alloca;
   }
   case AST_ASSIGNMENT: {
+    if (LLVMValueRef mv = metin_atamasi(backend, node)) return mv;
     // Native typed-int target fast path: avoid boxing the rhs.
     if (node->name) {
       InferredType vt_t = get_local_type(backend, node->name);
@@ -19179,7 +19334,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     return nullptr;
   }
   case AST_WHILE: {
-    if (dongu_geri_ile_uret(backend, node)) return nullptr;
+    if (metin_dongusu_uret(backend, node) || dongu_geri_ile_uret(backend, node)) return nullptr;
     // DONGU BASINA ORTAM (RFC C1): govdenin yakalanan bildirimleri her
     // iterasyonda taze ortamda (codegen_while_body govde basinda yeniler).
     if (loop_env_table_size(backend, node) > 0) {
@@ -19366,7 +19521,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     return codegen_statement(backend, node);
   }
   case AST_FOR: {
-    if (dongu_geri_ile_uret(backend, node)) return nullptr;
+    if (metin_dongusu_uret(backend, node) || dongu_geri_ile_uret(backend, node)) return nullptr;
     // DONGU BASINA ORTAM (RFC C1): dongunun yakalanan bildirimleri varsa
     // surumlemesiz duz yol — her iterasyon kendi ortaminda, artimdan once
     // degerler yeni ortama kopyalanir (codegen_for_body). Surumleme yollari

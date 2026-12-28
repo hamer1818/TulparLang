@@ -244,5 +244,8 @@ extern "C" int tulpar_sarr_while_plan(ASTNode_C *cond, ASTNode_C *body, TulparPu
 // 0 dondururse gezinti durur ve 0 doner.
 extern "C" int tulpar_ast_walk(ASTNode_C *n, int (*visit)(ASTNode_C *, void *),
                                void *ctx);
+// Yalniz dogrudan cocuklar (derine inmez); visit 0 donerse durur.
+extern "C" int tulpar_ast_cocuklar(ASTNode_C *n, int (*visit)(ASTNode_C *, void *),
+                                   void *ctx);
 
 #endif
