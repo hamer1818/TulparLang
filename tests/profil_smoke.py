@@ -46,6 +46,11 @@ func sarici() {
 }
 func dizgici() {
     str s = "";
+    for (int i = 0; i < 3000; i++) { s = toString(i) + s; }
+    return len(s);
+}
+func tamponcu() {
+    str s = "";
     for (int i = 0; i < 3000; i++) { s = s + toString(i); }
     return len(s);
 }
@@ -63,6 +68,7 @@ Kare q; q.k = 7;
 print(q.alan());
 print(sarici());
 print(dizgici());
+print(tamponcu());
 print(az() + cok());
 int t = thread_create(isci, 1);
 print(thread_join(t));
@@ -105,6 +111,8 @@ def main():
               g("sarici", "kap_ms") is not None and g("sarici", "kap_ms") + 1e-3 >= g("atar", "kap_ms"))
         check("thread iscisi sayildi", g("isci", "cagri") == 1 and "2 iplik" in r.stderr)
         check("oz arena: dizgici > 100 KB", (g("dizgici", "kb") or 0) > 100, "(%s KB)" % g("dizgici", "kb"))
+        # Metin tamponu yerinde uzar ama uzattigi baytlar sayilir (10,6 KB metin).
+        check("oz arena: tamponcu 10-60 KB", 10 < (g("tamponcu", "kb") or 0) < 60, "(%s KB)" % g("tamponcu", "kb"))
         check("oz arena: saf int 0", g("meşgul", "kb") == 0.0)
         # Duvar saati: paralel kosan kapilar ikisine de ayni kadar bekleme
         # ekliyor ve orani 3'ten 2'nin altina indirebiliyordu (CI 2026-12-27:
