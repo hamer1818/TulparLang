@@ -32,7 +32,7 @@ struct TulparSendItem {
 #include <linux/io_uring.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
-#if defined(__NR_io_uring_setup) && defined(IORING_FEAT_SINGLE_MMAP)
+#if defined(__NR_io_uring_setup) && defined(IORING_FEAT_CUR_PERSONALITY)
 #define TULPAR_HAS_URING_SEND 1
 #endif
 #endif
@@ -71,7 +71,11 @@ struct TulparUring {
         struct io_uring_params p = {};
         fd = (int)syscall(__NR_io_uring_setup, TULPAR_URING_DEPTH, &p);
         if (fd < 0) return false;
-        if (!(p.features & IORING_FEAT_SINGLE_MMAP)) {
+        // IORING_OP_SEND/RECV 5.6'da geldi; 5.4/5.5 halkayi acar ama her isi
+        // -EINVAL ile bitirir ve saglam baglanti "kapandi" sanilirdi.
+        // CUR_PERSONALITY da 5.6'nin bayragi: surum denetimi yerine o.
+        const unsigned need = IORING_FEAT_SINGLE_MMAP | IORING_FEAT_CUR_PERSONALITY;
+        if ((p.features & need) != need) {
             close_ring();
             return false;
         }

@@ -21,6 +21,8 @@ halka acik ve kapali (TULPAR_HTTP_URING=0) kosar:
      onceden okunmus istegi kaybolmaz (kaybolurdu: istemci sonsuza dek beklerdi);
      istek baska okuyucuyla (socket_receive) alinirsa da ayni.
   8. Ardisik (pipelined) istekte max_body siniri atlanmaz: 413.
+  9. Halkayi acip SEND/RECV bilmeyen cekirdek (5.4/5.5, ozellik bayraklari
+     taklit edilir): halka kullanilmaz, yedek yol yanit verir.
 """
 import os
 import re
@@ -330,6 +332,53 @@ def olc(exe, uring):
         p.wait(5)
 
 
+ESKI_CEKIRDEK = r'''
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <linux/io_uring.h>
+#include <stdarg.h>
+#include <sys/syscall.h>
+long syscall(long n, ...) {
+    static long (*asil)(long, ...);
+    if (!asil) asil = (long (*)(long, ...))dlsym(RTLD_NEXT, "syscall");
+    va_list v; va_start(v, n);
+    long a[6]; for (int i = 0; i < 6; i++) a[i] = va_arg(v, long);
+    va_end(v);
+    long r = asil(n, a[0], a[1], a[2], a[3], a[4], a[5]);
+    if (n == __NR_io_uring_setup && r >= 0)
+        ((struct io_uring_params *)a[1])->features &= 7;  /* 5.5: bit 0-2 */
+    return r;
+}
+'''
+
+
+def eski_cekirdek(exe, tmp):
+    c = os.path.join(tmp, "eski.c")
+    with open(c, "w") as f:
+        f.write(ESKI_CEKIRDEK)
+    so = os.path.join(tmp, "eski.so")
+    r = subprocess.run(["cc", "-shared", "-fPIC", "-o", so, c, "-ldl"], capture_output=True, text=True)
+    if r.returncode != 0:
+        print("  ATLANDI eski cekirdek taklidi: derlenmedi: " + r.stderr[:200])
+        return
+    port = free_port()
+    p = subprocess.Popen([exe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         env=dict(os.environ, SMOKE_PORT=str(port), LD_PRELOAD=so, TULPAR_HTTP_URING="1"))
+    try:
+        s = None
+        for _ in range(100):
+            try:
+                s = Istemci(port)
+                break
+            except OSError:
+                time.sleep(0.05)
+        s.gonder("/a")
+        check("eski cekirdek: yanit var, halka kullanilmiyor", s.oku() == "/a" and not halka_acik(p.pid))
+    finally:
+        p.kill()
+        p.wait(5)
+
+
 def main():
     if not hasattr(signal, "SIGSTOP"):
         print("SKIP: wings_toplu_gonderim_smoke — SIGSTOP yok (Windows)")
@@ -350,6 +399,8 @@ def main():
         for uring in (True, False):
             olc(exeler[0], uring)
             teker(exeler[1], uring)
+        if sys.platform.startswith("linux"):
+            eski_cekirdek(exeler[1], tmp)
     if fails:
         print("FAIL: wings_toplu_gonderim_smoke — %d dustu" % len(fails))
         return 1

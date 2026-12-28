@@ -101,6 +101,8 @@ geçişti (`finish_task_switch`). Keep-alive yanıtları artık tur sonuna kadar
   kaybediyordu (istemci sonsuza dek bekler, → [[Tuzaklar]] 7at). Şimdi sonraki `http_poll` girişinde bekleyen istek olur;
   `socket_receive`, WebSocket ve `http_recv_request` de önce elde bekleyen baytlara bakar (`http_soket_oku`).
 - Bekleyen baytlar yeni okunmuş gibi ayrıştırılır; ayrı ayrıştırma yolu `max_body` denetimini atlıyordu (ardışık istek).
+- Halka 5.4'te açılır ama `SEND`/`RECV` 5.6'da geldi: 5.4/5.5 her işi `-EINVAL` ile bitirir, sağlam bağlantı "kapandı"
+  sanılırdı. `IORING_FEAT_CUR_PERSONALITY` (5.6) şart; kapı eski çekirdeği `LD_PRELOAD` ile taklit eder.
 - Kapı aynı dosya; dört sabotajda (iade yok, yuva karışık, okuyucu bakmıyor, sınır atlanıyor) kırmızı.
 
 ### Gecikme histogramı (2026-11-26, Ryzen 7 9800X3D, `tools/wings_gecikme.py`)
