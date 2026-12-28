@@ -88,7 +88,7 @@ Derleyici, uygun döngüyü (`for`, `while`, `for-in`) kendisi bir noktayla sara
 **başında** `aot_dongu_geri` (önceki turun geçicileri gider), çıkışta `aot_dongu_kapat`.
 
 - **Hangi döngü:** `src/aot/llvm_dongu_geri.cpp`, beyaz liste ve çağrılan fonksiyonlara geçişli (sabit nokta). Uygun değil:
-  dış yerele/global'e dizgi atayan (`s = s + x`), dış tipli struct'ın alanına yazan (düz store, bariyersiz), kapanış,
+  dış yerele/global'e dizgi atayan (`s = s + x` hariç, aşağıda "Metin tamponu"), dış tipli struct'ın alanına yazan (düz store, bariyersiz), kapanış,
   `await`, dolaylı çağrı, `arena_save`, listede olmayan yerleşik. Turda hiçbir şey ayırmayan döngüye de dokunulmaz (yalnız
   `m["k" + toString(i)]` anahtarı sayılmaz: onu kodgen zaten bırakıyor; ilk yazımda sayılıyordu ve `hashmap` %11 yavaşladı).
 - **Dışarı yazılan nesne kopyalanmaz, taşınır** (`aot_tasi`): noktayı program açmadı, varlığı gözlenememeli
@@ -111,7 +111,29 @@ Derleyici, uygun döngüyü (`for`, `while`, `for-in`) kendisi bir noktayla sara
   313 / 127 / 155 ms ve 525 / 13 / 13 MB; hepsi saklanınca 455 / 430 / 187 ms ve 842 / 369 / 70 MB.
   Bilinen bedel: az turda çok büyük yapı kuran döngü (2 tur × 300 bin düğümlü zincir) 130 → 247 ms.
 - **Kapı:** `tests/dongu_geri_rastgele.py` rastgele programları geri alma kapalı / zehir / normal kiplerinde karşılaştırır.
-- **Sırada:** dış dizgi yereline atama.
+
+## Metin tamponu (2026-12-28) — `s = s + x` yerinde büyür
+
+Dizgi değişmez, o yüzden her ekleme bütün metni kopyalıyordu: n ekleme n²/2 bayt. Derleyici döngüde büyüyen `str`
+yereline (ya da main'in yereline terfi eden üst düzey değişkene) bir tampon açar; `aot_metin_ekle` sona yazar.
+
+- **Sahiplik deyim deyim:** `MetinDurum.sahip` tamponu gösterir. `s`e ikinci başvuru doğurabilecek her deyimden **önce**
+  (`t = s`, `push(l, s)`, `f(s)`, `m[s]`) codegen onu sıfırlar (`metin_devret`), sonraki ekleme taze tampona kopyalar.
+  Yalnız okuyan yerler beyaz listede (`metin_paylasilir`): `len`, `print`, karşılaştırma, `s[i]`, `+` işleneni...
+  Yeni bir yerleşik `s`in kendisini **saklıyorsa** listeye girmez (`split` dilimi kaynağı tutar: listede değil).
+- **Tampon açılmayan ad:** kapanışın yakaladığı, döngü koşulunda paylaşılan, ifade içinde atanan, döngüde bildirilen,
+  başka fonksiyonun gördüğü global; `async` ve `arena_save` çağıran fonksiyon.
+- **Bütün parçalar önce hesaplanır, sonra eklenir:** `s = s + a + f()` içinde `f` fırlatırsa `s` değişmemiş kalır. Kap
+  parçanın metni hemen alınır (`aot_metin_sabitle`): sonraki parça kabı değiştirebilir. Rastgele sınama iki hatayı
+  yakaladı: `toString(L) + ekle(L)` sırası ve `m[s] = i`de anahtarın paylaşılması.
+- **Ömür:** değişkenin nokta derinliği. O derinlikte ve ≤ 64 KB ise arenadan (uçtaysa kopyasız uzar), yoksa `malloc`;
+  büyüyünce eskisi hemen bırakılır. `s = ""` tamponu yeniden kullanır.
+- **Kısa iç döngü:** çöpü giriş başına < 4 KB ise kendi noktasını açmaz, dıştaki döngünün turu bırakır (`DonguYeri.metin`).
+  Yoksa 5 turluk `s = s + upper(x)` 156 → 220 ms oluyordu.
+- Kapatma: `TULPAR_NO_METIN_TAMPON=1`. Kapılar `tests/dongu_geri.test.tpr`, `tests/metin_tampon_rastgele.py` (bozuk
+  derleyiciyle, `TULPAR_METIN_SINAMA`, kırmızı olması şart).
+- **Ölçüm** (bulut Xeon; önce / sonra / C): 20 bin satır 2132 / 1,4 / 1,6 ms ve 6393 MB → 13 MB'ın altı;
+  1M satır — / 24 / 39 ms, 15 / 14 MB. 1M × 5 kısa ekleme 110 → 68 ms.
 
 ## 🧵 Çok-thread güvenliği (pool/async invariant'ları, 2026-06-18 audit)
 `listen_pool`/`listen_async` worker'ları aynı runtime'ı paylaşır. Kural: per-call scratch = **TLS**, paylaşılan tablo = **mutex VEYA atomic release/acquire**. ARM/aarch64 gerçek target (Apple Silicon) → "x86 TSO'da çalışır" akıl yürütmesi bug'dır. Audit'te bulunan 3 gerçek bug (hepsi kapandı):
