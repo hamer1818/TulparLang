@@ -73,6 +73,13 @@ class Istemci:
         self.s.sendall(b"".join(b"GET %s HTTP/1.1\r\nHost: x\r\n\r\n" % y.encode() for y in yollar))
 
     def oku(self):
+        """Yanit govdesi; kapandiysa ya da 10 s icinde gelmediyse None."""
+        try:
+            return self._oku()
+        except OSError:
+            return None
+
+    def _oku(self):
         n = None
         while True:
             satir = self.f.readline()
@@ -171,8 +178,9 @@ def olc(exe, uring):
                 y = c.oku()
                 if y is None or not y.startswith("%d:" % i) or len(y) != len("%d:" % i) + 15000:
                     bozuk += 1
+                    break
             c.kapat()
-        check("%s: 600 buyuk yanit sirali ve eksiksiz" % ad, bozuk == 0, "(%d bozuk)" % bozuk)
+        check("%s: 600 buyuk yanit sirali ve eksiksiz" % ad, bozuk == 0, "(%d istemcide bozuk)" % bozuk)
 
         # Listede once cs[0], sonra cs[1]: hazir yanit 200 ms'lik handler'i
         # beklerse ~200 ms, beklemezse hemen gelir. Isitma: `soguma` dolsun.
