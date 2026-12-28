@@ -71,6 +71,7 @@ bool firlatabilir(const char *ad) {
       "aot_sarr_remove_at", "aot_math_mod_ptr",   "aot_dilim_index",
       // Geri cagri yapar ama yeri giriste alip siler (runtime_bindings.cpp).
       "aot_sort_ptr",      "aot_map_ptr",         "aot_filter_ptr",
+      "aot_sort_struct_ptr",
       "aot_reduce_ptr",
       "tulpar.pin_get",    "tulpar.pin_set",      "tulpar.sfa_get",
       "tulpar.sfa_set"};
@@ -4154,6 +4155,83 @@ static LLVMValueRef sarr_new_value(LLVMBackend *backend, StructTypeEntry *st) {
   LLVMValueRef types_p = LLVMBuildGEP2(backend->builder, types_ty, types_g, zz, 2, "sarr.tp");
   LLVMValueRef args[] = {tn, LLVMConstInt(backend->int32_type, (unsigned)st->field_count, 0), names_p, types_p};
   return llvm_call_vmvalue_func(backend, backend->func_aot_sarr_new, args, 4, "sarr.new");
+}
+
+// `sort(ps, (a, b) => a.x - b.x)`, ps statik tipi `P[]`: karsilastirici ikinci
+// kez, parametreleri HAM eleman isaretcisi olan bir islev olarak uretilir.
+// Kutulu yol her elemani dizgi anahtarli nesneye cevirip alanlari adla
+// ariyordu (1M eleman: 3000 ms, C qsort 160 ms). Runtime dizinin gercekten bu
+// struct'in dizisi oldugunu sinar; degilse kutulu kapanisla eski yoldan gider.
+struct SortHamCtx {
+  const char *ad[2];
+  StructTypeEntry *st;
+  bool tipli[2];
+  int borc[2];  // parametrenin alan okumasi OLMAYAN anilislari
+  bool uygun;
+};
+static int sort_ham_gez(ASTNode_C *n, void *p) {
+  auto *c = static_cast<SortHamCtx *>(p);
+  if (n->type == AST_LAMBDA || n->type == AST_FUNCTION_DECL || n->type == AST_AWAIT) {
+    c->uygun = false;  // yakalanan parametre / ayri cerceve
+    return 0;
+  }
+  if (n->type == AST_ARRAY_ACCESS && n->left && n->left->type == AST_IDENTIFIER && n->left->name &&
+      n->index && n->index->type == AST_STRING_LITERAL && n->index->value.string_value) {
+    for (int k = 0; k < 2; k++) {
+      if (strcmp(n->left->name, c->ad[k]) != 0) continue;
+      bool var = false;
+      for (int i = 0; i < c->st->field_count && !var; i++)
+        var = strcmp(c->st->field_names[i], n->index->value.string_value) == 0;
+      if (!var) {  // olmayan alan: tanisi kutulu yolda
+        c->uygun = false;
+        return 0;
+      }
+      c->borc[k]--;
+    }
+  }
+  // Tipsiz parametre alan okumasi disinda kullaniliyorsa kutulu anlami kalsin.
+  if (n->name)
+    for (int k = 0; k < 2; k++)
+      if (strcmp(n->name, c->ad[k]) == 0) c->borc[k]++;
+  return 1;
+}
+
+static LLVMValueRef codegen_struct_sort(LLVMBackend *backend, ASTNode_C *node) {
+  if (node->argument_count != 2) return nullptr;
+  ASTNode_C *lam = node->arguments[1];
+  const char *en = sarr_elem_of_ident(backend, node->arguments[0]);
+  if (!en || !lam || lam->type != AST_LAMBDA || lam->param_count != 2 || !lam->body) return nullptr;
+  StructTypeEntry *st = find_struct_type(backend, en);
+  if (!st || !struct_is_trivially_unboxable(st)) return nullptr;
+  SortHamCtx c{{nullptr, nullptr}, st, {false, false}, {0, 0}, true};
+  for (int i = 0; i < 2; i++) {
+    ASTNode_C *pr = lam->parameters[i];
+    if (!pr || !pr->name || pr->init) return nullptr;
+    c.ad[i] = pr->name;
+    c.tipli[i] = decl_unboxed_struct(backend, pr) == st;
+    if (!c.tipli[i] && pr->data_type != TYPE_UNKNOWN) return nullptr;
+  }
+  tulpar_ast_walk(lam->body, sort_ham_gez, &c);
+  for (int i = 0; i < 2; i++)
+    if (!c.tipli[i] && c.borc[i] != 0) c.uygun = false;
+  if (!c.uygun) return nullptr;
+
+  LLVMValueRef args[4];
+  for (int i = 0; i < 2; i++) {
+    args[i] = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "sort.arg");
+    LLVMBuildStore(backend->builder, codegen_expression(backend, node->arguments[i]), args[i]);
+  }
+  backend->sort_ham_st = st;
+  codegen_expression(backend, lam);
+  args[2] = backend->sort_ham_fn;
+  args[3] = struct_name_const(backend, st->name);
+  LLVMValueRef fn = LLVMGetNamedFunction(backend->module, "aot_sort_struct_ptr");
+  if (!fn) {
+    LLVMTypeRef pt[] = {backend->ptr_type, backend->ptr_type, backend->ptr_type, backend->ptr_type};
+    fn = LLVMAddFunction(backend->module, "aot_sort_struct_ptr",
+                         llvm_make_vmvalue_func_type(backend, pt, 4, 0));
+  }
+  return llvm_call_vmvalue_func(backend, fn, args, 4, "sort.res");
 }
 
 // `sizeof(T)` / `offsetof(T, i)` HEDEFIN veri yerlesimiyle: `gep T, null, ..`
@@ -15104,6 +15182,8 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       return llvm_call_vmvalue_func(backend, backend->func_aot_chr, args, 1,
                                     "chr_res");
     }
+    if (strcmp(bi_name, "sort") == 0)
+      if (LLVMValueRef r = codegen_struct_sort(backend, node)) return r;
     if (*bi_name) {
       if (const TabloBuiltin *sb = std_builtin_lookup(bi_name)) {
         LLVMValueRef sb_fn = LLVMGetNamedFunction(backend->module, sb->sym);
@@ -17021,6 +17101,8 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
   }
 
   case AST_LAMBDA: {
+    StructTypeEntry *ham_st = backend->sort_ham_st;
+    backend->sort_ham_st = nullptr;  // govdedeki lambda'ya gecmesin
     // 1. Generate unique name: "__lambda_N"
     char lam_name[64];
     snprintf(lam_name, sizeof(lam_name), "__lambda_%d", backend->lambda_count++);
@@ -17122,6 +17204,14 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
         const char *pname = node->parameters[i]->name;
         LLVMValueRef arg_ptr = LLVMGetParam(func, i + 2);
 
+        if (ham_st) {  // struct deger tipi: giriste kopya
+          LLVMValueRef slot = llvm_build_alloca_at_entry(backend, ham_st->llvm_type, pname);
+          LLVMBuildStore(backend->builder,
+                         LLVMBuildLoad2(backend->builder, ham_st->llvm_type, arg_ptr, pname), slot);
+          add_local_struct(backend, pname, slot, ham_st->name);
+          continue;
+        }
+
         // `(P p) => ...`, kutusuz struct: arguman KUTULU gelir ve cagiranin
         // nesnesi olabilir (yakalanan degisken, dizi elemani). Struct deger
         // tipi: adli fonksiyondaki gibi giriste kopyalanir.
@@ -17186,6 +17276,12 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     backend->loop_depth = prev_loop_depth;
     backend->try_depth = prev_try_depth;
     LLVMPositionBuilderAtEnd(backend->builder, prev_block);
+
+    if (ham_st) {
+      LLVMSetLinkage(func, LLVMInternalLinkage);
+      backend->sort_ham_fn = func;
+      return llvm_vm_val_int(backend, 0);
+    }
 
     // 12. Create ObjClosure and wrap it
     LLVMValueRef void_func_ptr = LLVMBuildBitCast(backend->builder, func, backend->ptr_type, "lam_func_ptr");

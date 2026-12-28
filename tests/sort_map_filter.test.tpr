@@ -148,6 +148,80 @@ func t_karsilastirici_depo() {
     assert_eq_int(a[0] + a[1] + a[2], 6);
 }
 
+struct U1 { float v; }
+struct U2 { int k; int sira; }
+struct U3 { int k; bool b; float c; }
+struct U4 { int k; int b; int c; int sira; }
+struct U5 { int k; int b; int c; int d; int sira; }
+struct UK { f32 v; i32 sira; bool z; }
+
+func u2_kars(a, b) { return a.k - b.k; }
+func json_sirala(U2[] d) { sort(d, (a, b) => a.k - b.k); return d; }
+
+func t_struct_boylari() {
+    int[] boylar = [2, 3, 4, 5, 9, 33, 500];
+    for (int q = 0; q < len(boylar); q++) {
+        int n = boylar[q];
+        U1[] u1 = [];
+        U2[] u2 = [];
+        U2[] kutulu = [];
+        U3[] u3 = [];
+        U4[] u4 = [];
+        U5[] u5 = [];
+        UK[] uk = [];
+        int x = 5;
+        for (int i = 0; i < n; i++) {
+            x = (x * 7919 + 13) % 1009;
+            int y = x % 40;
+            U1 a1 = { v: x / 4.0 };
+            U2 a2 = { k: y, sira: i };
+            U3 a3 = { k: y, b: x % 2 == 0, c: x / 2.0 };
+            U4 a4 = { k: y, b: 1, c: 2, sira: i };
+            U5 a5 = { k: y, b: 1, c: 2, d: 3, sira: i };
+            UK ak = { v: y / 2.0, sira: i, z: x % 2 == 0 };
+            push(u1, a1); push(u2, a2); push(kutulu, a2); push(u3, a3);
+            push(u4, a4); push(u5, a5); push(uk, ak);
+        }
+        int yon = -1;
+        sort(u1, (a, b) => b.v - a.v);
+        sort(u2, (a, b) => a.k - b.k);
+        sort(kutulu, u2_kars);
+        sort(u3, (U3 a, U3 b) => { if (a.b != b.b) { return a.b; } return a.c < b.c; });
+        sort(u4, (a, b) => (a.k - b.k) * yon);
+        sort(u5, (a, b) => a.k < b.k);
+        sort(uk, (a, b) => a.v - b.v);
+        int hata = 0;
+        for (int i = 0; i < n; i++) {
+            if (u2[i].k != kutulu[i].k || u2[i].sira != kutulu[i].sira) { hata++; }
+            if (u5[i].sira != u2[i].sira || u5[i].k != u2[i].k || u5[i].d != 3) { hata++; }
+            if (uk[i].sira != u2[i].sira) { hata++; }
+        }
+        for (int i = 1; i < n; i++) {
+            if (u1[i - 1].v < u1[i].v) { hata++; }
+            if (!u3[i - 1].b && u3[i].b) { hata++; }
+            if (u3[i - 1].b == u3[i].b && u3[i - 1].c > u3[i].c) { hata++; }
+            if (u4[i - 1].k < u4[i].k) { hata++; }
+            if (u4[i - 1].k == u4[i].k && u4[i - 1].sira > u4[i].sira) { hata++; }
+        }
+        assert_eq_int(hata, 0);
+    }
+    // Tipi `U2[]` ama gelen duz json dizisi: ham yol degil, kutulu yol.
+    var js = [{"k": 3, "sira": 0}, {"k": 1, "sira": 1}];
+    json_sirala(js);
+    assert_eq_int(js[0]["k"], 1);
+    // Firlatan ve diziyi buyuten karsilastirici.
+    U2[] d = [];
+    for (int i = 0; i < 5; i++) { U2 e = { k: 5 - i, sira: i }; push(d, e); }
+    str m = "";
+    try { sort(d, (a, b) => { if (a.k == 2) { throw "dur"; } return a.k - b.k; }); } catch (e) { m = toString(e); }
+    assert_contains(m, "dur");
+    assert_eq_int(d[0].k, 5);
+    m = "";
+    U2 yeni = { k: 9, sira: 9 };
+    try { sort(d, (a, b) => { push(d, yeni); return a.k - b.k; }); } catch (e) { m = toString(e); }
+    assert_contains(m, "sort");
+}
+
 func t_struct() {
     V[] vs = [];
     for (int i = 0; i < 5; i++) { V v = { x: (i * 3) % 5, y: 0.5 }; push(vs, v); }
@@ -244,6 +318,7 @@ test("sort buyuk", t_sort_buyuk);
 test("karsilastiricili buyuk diziler", t_karsilastiricili_buyuk);
 test("karsilastirici depoyu degistirirse", t_karsilastirici_depo);
 test("struct dizisi", t_struct);
+test("struct dizisi boylari", t_struct_boylari);
 test("map filter reduce", t_map_filter_reduce);
 test("hatalar", t_hatalar);
 test("dongude", t_dongude);

@@ -14013,6 +14013,71 @@ VMValue aot_sort_ptr(VMValue *dizi, VMValue *fnp) {
   return d;
 }
 
+// sort(P[] d, lambda) hizli yolu: `ham`, `void(sonuc, env, const P *a, const P *b)`
+// — kutulama ve alan adi aramasi yok. Codegen: codegen_struct_sort.
+extern "C++" {
+template <size_t N> struct SeqBlok { uint64_t b[N]; };
+
+template <class T, class Adres>
+static void seq_ham_sirala(T *v, size_t n, void *ham, void *env, Adres adres) {
+  auto *f = (void (*)(VMValue *, void *, const void *, const void *))ham;
+  seq_birlestir(v, v + n, n, [=](const T &x, const T &y) {
+    VMValue r = VM_VOID();
+    f(&r, env, adres(x), adres(y));
+    return seq_sonuc_once(r);
+  });
+}
+template <size_t N>
+static void seq_blok_sirala(void *k, size_t n, void *ham, void *env) {
+  seq_ham_sirala((SeqBlok<N> *)k, n, ham, env,
+                 [](const SeqBlok<N> &x) { return (const void *)&x; });
+}
+}  // extern "C++"
+
+VMValue aot_sort_struct_ptr(VMValue *dizi, VMValue *fnp, void *ham, const char *tur) {
+  const VMValue d = *dizi;
+  ObjStructArray *sa = IS_STRUCT_ARRAY(d) ? AS_STRUCT_ARRAY(d) : nullptr;
+  if (!sa || !sa->type_name || strcmp(sa->type_name, tur) != 0 || !IS_OBJ(*fnp) ||
+      AS_OBJ(*fnp)->type != OBJ_CLOSURE)
+    return aot_sort_ptr(dizi, fnp);
+  const char *yer = aot_hata_yeri;
+  aot_hata_yeri = nullptr;
+  const long long n = sa->count;
+  if (n < 2) return d;
+  void *env = AS_CLOSURE(*fnp)->env;
+  const size_t esz = sarr_esz(sa), bayt = esz * (size_t)n;
+  // Kucuk eleman dogrudan tasinir; buyukte adresler siralanir.
+  const bool blok = esz == 8 || esz == 16 || esz == 24 || esz == 32;
+  char *k = (char *)malloc(blok ? bayt * 2 : bayt * 2 + sizeof(char *) * (size_t)n * 2);
+  if (!k) { dizi_bellek_hatasi(); return d; }
+  memcpy(k, sarr_elem_at(sa, 0), bayt);
+  const char *sonuc = k;
+  switch (blok ? esz : 0) {
+  case 8: seq_blok_sirala<1>(k, (size_t)n, ham, env); break;
+  case 16: seq_blok_sirala<2>(k, (size_t)n, ham, env); break;
+  case 24: seq_blok_sirala<3>(k, (size_t)n, ham, env); break;
+  case 32: seq_blok_sirala<4>(k, (size_t)n, ham, env); break;
+  default: {
+    // Sira: adresler (hizali), kopya, sirali kopya.
+    const char **adr = (const char **)k;
+    char *kopya = k + sizeof(char *) * (size_t)n * 2, *hed = kopya + bayt;
+    memcpy(kopya, sarr_elem_at(sa, 0), bayt);
+    for (long long i = 0; i < n; i++) adr[i] = kopya + esz * (size_t)i;
+    seq_ham_sirala(adr, (size_t)n, ham, env, [](const char *x) { return (const void *)x; });
+    for (long long i = 0; i < n; i++) memcpy(hed + esz * (size_t)i, adr[i], esz);
+    sonuc = hed;
+  }
+  }
+  if (sa->count != n) {
+    free(k);
+    return seq_hata(yer, "Calisma Zamani Hatasi: sort karsilastiricisi diziyi degistirdi",
+                    "Runtime Error: the sort comparator modified the array");
+  }
+  memcpy(sarr_elem_at(sa, 0), sonuc, bayt);
+  free(k);
+  return d;
+}
+
 // map/filter/reduce ortak giris denetimi.
 static bool seq_giris(const char *yer, VMValue d, VMValue fn, const char *ad, int argc) {
   const bool dizi = seq_uzunluk(d) >= 0;
