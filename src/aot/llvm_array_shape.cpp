@@ -69,9 +69,10 @@ static bool shape_safe_kind(ASTNodeType t) {
 // eklenmeli, yoksa gezici bir alt agaci atlar ve kanit delinir.
 // Tamlik denetimi: tests/ast_child_fields_audit.py
 static bool walk_all(ASTNode_C *n, bool (*visit)(ASTNode_C *, void *),
-                     void *ctx) {
+                     void *ctx, bool yalniz_cocuk = false) {
   if (!n) return true;
-  if (!visit(n, ctx)) return false;
+  if (!yalniz_cocuk && !visit(n, ctx)) return false;
+  auto in = [&](ASTNode_C *c) { return yalniz_cocuk ? !c || visit(c, ctx) : walk_all(c, visit, ctx); };
   ASTNode_C *singles[] = {n->left,       n->right,        n->body,
                           n->receiver,   n->callee,       n->condition,
                           n->then_branch, n->else_branch, n->init,
@@ -79,7 +80,7 @@ static bool walk_all(ASTNode_C *n, bool (*visit)(ASTNode_C *, void *),
                           n->index,      n->try_block,    n->catch_block,
                           n->finally_block, n->throw_expr};
   for (ASTNode_C *c : singles)
-    if (!walk_all(c, visit, ctx)) return false;
+    if (!in(c)) return false;
   struct { ASTNode_C **arr; int count; } lists[] = {
       {n->field_types_nodes, n->field_count},
       {n->field_defaults, n->field_count},
@@ -91,7 +92,7 @@ static bool walk_all(ASTNode_C *n, bool (*visit)(ASTNode_C *, void *),
   for (auto &l : lists)
     if (l.arr)
       for (int i = 0; i < l.count; i++)
-        if (!walk_all(l.arr[i], visit, ctx)) return false;
+        if (!in(l.arr[i])) return false;
   return true;
 }
 
@@ -1838,6 +1839,12 @@ extern "C" int tulpar_ast_walk(ASTNode_C *n, int (*visit)(ASTNode_C *, void *),
                                void *ctx) {
   WalkAdapt w{visit, ctx};
   return walk_all(n, walk_adapt, &w) ? 1 : 0;
+}
+
+extern "C" int tulpar_ast_cocuklar(ASTNode_C *n, int (*visit)(ASTNode_C *, void *),
+                                   void *ctx) {
+  WalkAdapt w{visit, ctx};
+  return walk_all(n, walk_adapt, &w, true) ? 1 : 0;
 }
 
 // ===========================================================================
