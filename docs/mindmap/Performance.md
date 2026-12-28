@@ -2817,6 +2817,9 @@ Son satır 26 Aralık'taki 91 → 157 ms olayının kendisi: tek ikiliyle bakıl
   hiç devreye girmedi ve çıktı doğru olduğu için hiçbir anlam testi bunu göstermedi; hız ölçümü gösterdi. Bildirim tipi
   `NumCodegenEnv::declared`'dan sorulmalı. `tests/metin_gezme.sh` bu yüzden beş bağlamı IR'da ayrı ayrı sayıyor.
 
+- **Derleme süresi:** tek fonksiyonda 100 `t[i] == "x"`e kadar aynı; 200'de 1,07 → 1,24 s, 400'de 2,5 → 3,7 s (eskisi de
+  doğrusal değildi). Yavaş yolun yığın yuvalarını paylaştırmak denendi, işe yaramadı.
+
 **Kapılar:** `tests/metin_gezme.test.tpr` (anlam; aynı karşılaştırmanın çağrılı yolunu ölçüt alır), `tests/metin_gezme.sh`
 (yapı, kapatma anahtarı `TULPAR_NO_METIN_GEZ=1`, ayırma, iki sabotaj). Eski/yeni rastgele A/B: 320 program, fark yok
 (sabotajla 25 programın 22'si farklı).

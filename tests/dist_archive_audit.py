@@ -87,6 +87,8 @@ def codegen_runtime_symbols():
         with open(path, encoding="utf-8", errors="replace") as fh:
             src = fh.read()
         syms.update(re.findall(r'LLVMAddFunction\s*\([^,]+,\s*"(aot_[A-Za-z0-9_]+)"', src))
+        # Dogrudan adreslenen runtime verisi (`aot_tek_harf`): cagri degil, bildirim.
+        syms.update(re.findall(r'LLVMAddGlobal\s*\([^;]*?"(aot_[A-Za-z0-9_]+)"', src))
         # Tablodan gelen semboller (k_std_builtins) ayri satirlarda duruyor.
         syms.update(re.findall(r'\{\s*"[a-z0-9_]+"\s*,\s*"(aot_[A-Za-z0-9_]+)"\s*,\s*\d+\s*\}', src))
     return sorted(syms)
