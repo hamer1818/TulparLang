@@ -13,6 +13,13 @@ tag still works;
 
 ## [Unreleased]
 
+### Hızlandı — Wings yanıtları toplu gönderiyor
+
+- Linux'ta `listen_evented` keep-alive yanıtlarını tur sonunda tek `io_uring` çağrısıyla gönderiyor: `/ping`
+  234k → 297k RPS, p99,9 1,08 → 0,88 ms, Node cluster'ın 1,34 → 1,70 katı (4 vCPU, log kapalı).
+- io_uring kapalıysa (Docker'ın varsayılan profili, eski çekirdek) ve macOS/Windows'ta davranış eskisi gibi.
+  Kapatma: `TULPAR_HTTP_URING=0`. Kapı: `tests/wings_toplu_gonderim_smoke.py`.
+
 ### Eklendi — döngüde kendiliğinden bellek geri alma
 
 - Turda kurulan geçici dizgi, dizi ve nesneler her turda bırakılıyor; `@frame` yazmak gerekmiyor.

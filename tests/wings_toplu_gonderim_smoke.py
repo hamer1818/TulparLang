@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""listen_evented TOPLU GONDERIM (2026-12-28): yanitlar tur sonunda birlikte gider.
+
+Linux'ta keep-alive yanitlari biriktirilip tek io_uring_enter ile gonderilir
+(src/common/platform_batch_send.h). Biriktirme sessizce bozulabilir: yanit
+karisir, kaybolur ya da yavas bir handler'in arkasinda bekler. Ayni olcumler
+halka acik ve kapali (TULPAR_HTTP_URING=0) kosar:
+
+  0. Halka gercekten acik / kapali (/proc/<pid>/fd). Cekirdek ya da kapsayici
+     io_uring'e izin vermiyorsa GORUNUR atlanir.
+  1. 32 baglanti x 100 istek: herkes KENDI yanitini alir.
+  2. Ayni tura dusen istekler (surec SIGSTOP'ta iken gonderilir): biri sifirla
+     (RST) kapanir, digerleri yanitini alir ve sunucu yasar.
+  3. Okumayan iki istemci x 300 pipelined 15 KB yanit: soket dolunca kalan
+     kuyruga gecer; sonra okununca hepsi SIRAYLA ve eksiksiz.
+  4. Yavas handler'dan once hazir olan yanit onu BEKLEMEZ.
+  5. Handler exit() cagirirsa ayni turda hazirlanmis yanit yine gider.
+"""
+import os
+import re
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+KOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TUL = os.path.join(KOK, "tulpar")
+SERVER = r'''
+import "wings";
+str DOLGU = "x";
+while (length(DOLGU) < 15000) { DOLGU = DOLGU + "x"; }
+func yanki(req) { return text("yanki-" + req["params"]["n"]); }
+func dolu(req) { return text(req["params"]["n"] + ":" + DOLGU); }
+func yavas(req) { sleep(200); return text("yavas"); }
+func cik(req) { exit(0); return text("cikti"); }
+get("/yanki/:n", yanki);
+get("/dolu/:n", dolu);
+get("/yavas", yavas);
+get("/cik", cik);
+listen_evented(toInt(env("SMOKE_PORT")));
+'''
+fails = []
+
+
+def check(ad, kosul, detay=""):
+    print("  %s  %s %s" % ("gecti" if kosul else "DUSTU", ad, detay))
+    if not kosul:
+        fails.append(ad)
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+class Istemci:
+    def __init__(self, port, rcvbuf=0):
+        self.s = socket.socket()
+        if rcvbuf:
+            self.s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+        self.s.settimeout(10)
+        self.s.connect(("127.0.0.1", port))
+        self.f = self.s.makefile("rb")
+
+    def gonder(self, *yollar):
+        self.s.sendall(b"".join(b"GET %s HTTP/1.1\r\nHost: x\r\n\r\n" % y.encode() for y in yollar))
+
+    def oku(self):
+        n = None
+        while True:
+            satir = self.f.readline()
+            if not satir:
+                return None
+            if satir == b"\r\n":
+                break
+            m = re.match(rb"(?i)content-length: *(\d+)", satir)
+            if m:
+                n = int(m.group(1))
+        return self.f.read(n).decode()
+
+    def kapat(self):
+        self.f.close()
+        self.s.close()
+
+
+def ayni_turda(p, is_):
+    """Surec durdurulmusken gonderilen istekler tek poll turuna duser."""
+    os.kill(p.pid, signal.SIGSTOP)
+    try:
+        is_()
+        time.sleep(0.05)
+    finally:
+        os.kill(p.pid, signal.SIGCONT)
+
+
+def halka_acik(pid):
+    d = "/proc/%d/fd" % pid
+    return any("io_uring" in os.readlink(os.path.join(d, x)) for x in os.listdir(d))
+
+
+def olc(exe, uring):
+    ad = "halka acik" if uring else "halka kapali"
+    port = free_port()
+    env = dict(os.environ, SMOKE_PORT=str(port), TULPAR_WINGS_HOST="127.0.0.1",
+               TULPAR_WINGS_NODOCS="1", TULPAR_HTTP_QUIET="1",
+               TULPAR_HTTP_URING="1" if uring else "0")
+    p = subprocess.Popen([exe], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            try:
+                ilk = Istemci(port)
+                break
+            except OSError:
+                time.sleep(0.05)
+        ilk.gonder("/yanki/0")
+        check("%s: sunucu yanit veriyor" % ad, ilk.oku() == "yanki-0")
+        if sys.platform.startswith("linux"):
+            acik = halka_acik(p.pid)
+            if uring and not acik:
+                print("  ATLANDI %s: io_uring burada kapali, yedek yol olculuyor" % ad)
+            else:
+                check("%s: /proc fd" % ad, acik == uring)
+
+        hata = []
+
+        def isci(k):
+            c = Istemci(port)
+            for i in range(100):
+                c.gonder("/yanki/%d_%d" % (k, i))
+                y = c.oku()
+                if y != "yanki-%d_%d" % (k, i):
+                    hata.append((k, i, y))
+                    break
+            c.kapat()
+        ip = [threading.Thread(target=isci, args=(k,)) for k in range(32)]
+        [t.start() for t in ip]
+        [t.join() for t in ip]
+        check("%s: 3200 yanit dogru istemciye gitti" % ad, not hata, str(hata[:2]) if hata else "")
+
+        cs = [Istemci(port) for _ in range(6)]
+        for i, c in enumerate(cs):   # hepsi kabul edilmis olsun
+            c.gonder("/yanki/k%d" % i)
+            c.oku()
+
+        def birlikte():
+            for i, c in enumerate(cs):
+                c.gonder("/yanki/b%d" % i)
+            cs[2].s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            cs[2].kapat()
+        ayni_turda(p, birlikte)
+        kalan = [(i, c.oku()) for i, c in enumerate(cs) if i != 2]
+        check("%s: turda kopan istemci digerlerini bozmadi" % ad,
+              all(y == "yanki-b%d" % i for i, y in kalan) and p.poll() is None)
+
+        okumayan = [Istemci(port, rcvbuf=4096) for _ in range(2)]
+        for c in okumayan:
+            c.gonder(*["/dolu/%d" % i for i in range(300)])
+        time.sleep(0.5)
+        cs[0].gonder("/yanki/arada")
+        check("%s: okumayanlar varken digerleri yanit aliyor" % ad, cs[0].oku() == "yanki-arada")
+        bozuk = 0
+        for c in okumayan:
+            for i in range(300):
+                y = c.oku()
+                if y is None or not y.startswith("%d:" % i) or len(y) != len("%d:" % i) + 15000:
+                    bozuk += 1
+            c.kapat()
+        check("%s: 600 buyuk yanit sirali ve eksiksiz" % ad, bozuk == 0, "(%d bozuk)" % bozuk)
+
+        # Listede once cs[0], sonra cs[1]: hazir yanit 200 ms'lik handler'i
+        # beklerse ~200 ms, beklemezse hemen gelir. Isitma: `soguma` dolsun.
+        cs[3].gonder("/yavas")
+        cs[3].oku()
+
+        def hizli_yavas():
+            cs[0].gonder("/yanki/hizli")
+            cs[1].gonder("/yavas")
+        ayni_turda(p, hizli_yavas)
+        t0 = time.time()
+        y = cs[0].oku()
+        dt = time.time() - t0
+        check("%s: hazir yanit yavas handler'i beklemedi" % ad, y == "yanki-hizli" and dt < 0.1,
+              "(%.0f ms)" % (dt * 1000))
+        cs[1].oku()
+
+        # Biriktirme yeniden acilsin (soguma 1024 istek), sonra ayni turda exit().
+        for _ in range(11):
+            cs[4].gonder(*["/yanki/s"] * 100)
+            for _ in range(100):
+                cs[4].oku()
+
+        def cikis():
+            cs[0].gonder("/yanki/son")
+            cs[1].gonder("/cik")
+        ayni_turda(p, cikis)
+        check("%s: exit() eden turun hazir yaniti gitti" % ad, cs[0].oku() == "yanki-son")
+        p.wait(5)
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.wait(5)
+
+
+def main():
+    if not hasattr(signal, "SIGSTOP"):
+        print("SKIP: wings_toplu_gonderim_smoke — SIGSTOP yok (Windows)")
+        return 0
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "s.tpr")
+        with open(src, "w") as f:
+            f.write(SERVER)
+        exe = os.path.join(tmp, "s")
+        r = subprocess.run([TUL, "build", src, exe], capture_output=True, text=True)
+        if r.returncode != 0:
+            print(r.stdout[-800:] + r.stderr[-800:])
+            print("FAIL: wings_toplu_gonderim_smoke — derlenmedi")
+            return 1
+        for uring in (True, False):
+            olc(exe, uring)
+    if fails:
+        print("FAIL: wings_toplu_gonderim_smoke — %d dustu" % len(fails))
+        return 1
+    print("PASS: wings_toplu_gonderim_smoke — yanitlar dogru, sirali, yavas handler'i beklemiyor")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

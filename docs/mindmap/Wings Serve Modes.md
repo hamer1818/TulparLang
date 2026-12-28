@@ -76,6 +76,20 @@ Eskiden `http_recv_request` recv'i **sınırsız** bekliyordu: başlığı damla
   sıralı, `_setjmp`. Üç sabotajda da kırmızı.
 - Kalan: profil düz; en büyük tek kalem nesne anahtarı araması (`obj_find_h`, kullanıcı süresinin ~%12'si).
 
+### Toplu gönderim: io_uring (2026-12-28)
+Profilde istek süresinin ~%58'i `send()` içindeydi ve yarısından fazlası gönderim değil, dönüşte uyanan yerel istemciye
+geçişti (`finish_task_switch`). Keep-alive yanıtları artık tur sonuna kadar birikir, `http_poll` girişinde tek
+`io_uring_enter` ile gider (`platform_batch_send.h`, `runtime_bindings.cpp` "TOPLU GONDERIM"). Döngü başına bir halka.
+
+- 50 bağlantı `/ping` 234k → **297k** RPS, sunucu CPU 9,9 → 7,3 µs/istek, p99,9 1,08 → 0,88 ms. 200 bağlantı 245k → 325k.
+  Kazanç aynı tura düşen yanıt sayısından gelir; az bağlantıda yok.
+- **Kapalı olduğu yerler:** Docker'ın varsayılan seccomp profili, `kernel.io_uring_disabled`, 5.6 öncesi çekirdek, macOS,
+  Windows, Android (orada yasak çağrı süreci öldürür). Halka açılmazsa hiç birikmez, eski yol aynen koşar.
+- Hazır yanıt yavaş işleyiciyi beklememeli: 0,2 ms'den uzun süren istekten sonraki 1024 istekte biriktirme kapalı.
+  Kalan açık: seyrek gelen yavaş isteğin **ilki**, kendi turunda önce hazırlanan yanıtları bekletebilir.
+- `exit()` çağıran handler: birikenler `atexit`'te boşaltılır. İşaretçi TLS şart, değer TLS o anda yıkılmış olur.
+- Kapı `tests/wings_toplu_gonderim_smoke.py`: `SIGSTOP` ile istekler aynı tura düşürülür.
+
 ### Gecikme histogramı (2026-11-26, Ryzen 7 9800X3D, `tools/wings_gecikme.py`)
 32 keep-alive istemci × 200 `GET /ping`; **kötü** = aynı yük + 2 yavaş okuyucu (8 MB isteyip
 okumayan) + 2 slowloris. Çalışma başına 10 s tavan. İstemci Python: mutlak RPS istemcinin
