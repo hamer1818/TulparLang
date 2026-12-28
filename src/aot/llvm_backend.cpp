@@ -1483,6 +1483,7 @@ static const TabloBuiltin k_std_builtins[] = {
     {"http_poll", "aot_http_poll_ptr", 2},
     {"http_access_log", "aot_http_access_log_ptr", 7},
     {"http_accept_shared", "aot_http_accept_shared_ptr", 1},
+    {"http_header_ci", "aot_http_header_ci_ptr", 2},
     {"http_loop_register", "aot_http_loop_register_ptr", 1},
     {"make_dirs", "aot_make_dirs_ptr", 1},
     {"delete_file", "aot_delete_file_ptr", 1},

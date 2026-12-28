@@ -13,6 +13,22 @@ tag still works;
 
 ## [Unreleased]
 
+### Hızlandı — Wings istekleri de toplu okuyor
+
+- Linux'ta `listen_evented` aynı anda hazır olan bağlantıların isteklerini tek `io_uring` çağrısıyla okuyor; başlık
+  araması, istemci adresi ve log saati de ucuzladı. `/ping` 271k → 313k RPS, 200 bağlantıda 302k → 365k; Node
+  cluster'ın 1,8–2,4 katı (4 vCPU, log kapalı). Kapatma yine `TULPAR_HTTP_URING=0`.
+
+### Düzeltildi — Linux 5.4/5.5'te Wings bağlantı kesiyordu
+
+- Bu çekirdekler (ör. Ubuntu 20.04) `io_uring` açıyor ama toplu gönderimi bilmiyor; v3.56.8'den beri `listen_evented`
+  aynı anda gelen istekleri yanıtsız kapatabiliyordu. Artık orada eski yol koşuyor.
+
+### Düzeltildi — ardışık istekte gövde sınırı
+
+- Aynı bağlantıda yanıt beklemeden art arda gönderilen (pipelined) isteklerin ikincisinde `max_body` denetlenmiyordu:
+  sınırı aşan gövde 413 yerine işleniyordu.
+
 ### Düzeltildi — uyarısız yanlış sonuç veren yazımlar
 
 - JSON'dan gelen dizgi ham `int` hedefe yazılınca bellek adresi basılıyordu (`int x = j["n"]`); artık yakalanabilir hata.

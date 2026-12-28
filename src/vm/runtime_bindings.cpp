@@ -4592,8 +4592,13 @@ static int obj_find_h(const ObjObject *o, const char *key, uint32_t *h_out,
     }
     start = ix->covered; // indeksin gormedigi kuyruk
   }
+  // Ilk harf elemesi: kucuk nesnede (Wings istegi, 7-11 anahtar) aramanin
+  // cogu tutmayan anahtarlar icin strcmp cagrisiydi.
+  const char c0 = key[0];
   for (int i = start; i < o->count; i++)
-    if (o->keys[i] && strcmp(o->keys[i]->chars, key) == 0) return i;
+    if (o->keys[i] && o->keys[i]->chars[0] == c0 &&
+        strcmp(o->keys[i]->chars, key) == 0)
+      return i;
   return -1;
 }
 
@@ -9739,12 +9744,21 @@ VMValue aot_socket_peer_ip(VMValue fdVal) {
       return VM_OBJ((Obj *)aot_allocate_string("", 0));
   }
 
+  // Her istekte kosar: inet_ntop sprintf'ten geciyor (kullanici suresinin
+  // ~%6'si idi), dort sekizli elle yazilir.
   char buf[INET_ADDRSTRLEN];
-  const char *ip = inet_ntop(AF_INET, &addr.sin_addr, buf, sizeof(buf));
-  if (!ip)
-    return VM_OBJ((Obj *)aot_allocate_string("", 0));
-
-  return VM_OBJ((Obj *)aot_allocate_string(ip, (int)strlen(ip)));
+  unsigned char oct[4];
+  memcpy(oct, &addr.sin_addr, 4);
+  int n = 0;
+  for (int i = 0; i < 4; i++) {
+    const int o = oct[i];
+    if (i) buf[n++] = '.';
+    if (o >= 100) buf[n++] = (char)('0' + o / 100);
+    if (o >= 10) buf[n++] = (char)('0' + o / 10 % 10);
+    buf[n++] = (char)('0' + o % 10);
+  }
+  buf[n] = '\0';
+  return VM_OBJ((Obj *)aot_allocate_string(buf, n));
 }
 
 VMValue aot_socket_send(VMValue fdVal, VMValue dataVal) {
@@ -9757,6 +9771,11 @@ VMValue aot_socket_send(VMValue fdVal, VMValue dataVal) {
   return VM_INT((int64_t)sent);
 }
 
+// http_poll'un onceden okudugu (http_recv_ready'nin tamponundaki) baytlar varsa
+// once onlar; yoksa tulpar_recv. Asagida tanimli.
+static ssize_t http_soket_oku(tulpar_socket fd, char *buf, int len);
+static bool http_elde_bayt_var(int64_t fd);
+
 VMValue aot_socket_receive(VMValue fdVal, VMValue sizeVal) {
   if (!IS_INT(fdVal) || !IS_INT(sizeVal))
     return VM_OBJ((Obj *)aot_allocate_string("", 0));
@@ -9767,7 +9786,7 @@ VMValue aot_socket_receive(VMValue fdVal, VMValue sizeVal) {
   if (!buffer)
     return VM_OBJ((Obj *)aot_allocate_string("", 0));
 
-  ssize_t valread = (ssize_t)tulpar_recv(fd, buffer, size, 0);
+  ssize_t valread = http_soket_oku(fd, buffer, size);
   if (valread < 0)
     valread = 0;
   buffer[valread] = 0;
@@ -11016,8 +11035,7 @@ namespace {
 bool ws_recv_exact(tulpar_socket fd, uint8_t *buf, size_t n) {
     size_t got = 0;
     while (got < n) {
-        ssize_t r = (ssize_t)tulpar_recv(fd, (char *)buf + got,
-                                         (int)(n - got), 0);
+        ssize_t r = http_soket_oku(fd, (char *)buf + got, (int)(n - got));
         if (r <= 0) return false;
         got += (size_t)r;
     }
@@ -11449,6 +11467,41 @@ static VMValue aot_http_obj_get_ci(ObjObject *o, const char *name,
   return VM_INT(0);
 }
 
+// Builtin: http_header_ci(headers, name) -> str
+//
+// Oncelik eski Tulpar uygulamasiyla (lib/wings.tpr _hdr_ci) ayni: verilen
+// yazim, sonra kucuk harfli yazim (ikisi de bos degilse), sonra harf
+// duyarsiz ilk anahtar. Yoksa ya da degeri dizgi degilse "". Eskisi yok olan
+// baslikta (cerezsiz her istek) butun anahtarlari kucuk harfe kopyaliyordu.
+VMValue aot_http_header_ci_ptr(VMValue *headersv, VMValue *namev) {
+  if (headersv && namev && IS_OBJECT(*headersv) && IS_STRING(*namev)) {
+    const ObjObject *o = (const ObjObject *)AS_OBJECT(*headersv);
+    const ObjString *name = AS_STRING(*namev);
+    const int len = name->length;
+    auto kucuk = [](char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; };
+    int lower_at = -1, ci_at = -1;
+    for (int i = 0; i < o->count; i++) {
+      const ObjString *k = o->keys[i];
+      if (!k || k->length != len) continue;
+      bool ci = true, exact = true, lower = true;
+      for (int j = 0; j < len && ci; j++) {
+        const char a = k->chars[j], b = name->chars[j], bl = kucuk(b);
+        exact &= a == b;
+        lower &= a == bl;
+        ci = kucuk(a) == bl;
+      }
+      if (!ci) continue;
+      const bool dolu = IS_STRING(o->values[i]) && AS_STRING(o->values[i])->length > 0;
+      if (exact && dolu) return o->values[i];
+      if (lower && dolu && lower_at < 0) lower_at = i;
+      if (ci_at < 0) ci_at = i;
+    }
+    const int at = lower_at >= 0 ? lower_at : ci_at;
+    if (at >= 0 && IS_STRING(o->values[at])) return o->values[at];
+  }
+  return VM_OBJ((Obj *)aot_allocate_string("", 0));
+}
+
 // Builtin: http_should_keepalive(parsed_request) -> int (0/1)
 //
 // Honors HTTP/1.1 default keep-alive and HTTP/1.0 default close, both
@@ -11753,7 +11806,7 @@ VMValue aot_http_recv_request(VMValue fdVal, VMValue maxVal) {
     if (target > cap) target = cap; // belt-and-braces
     if (total >= target) break;
 
-    if (read_to > 0) {
+    if (read_to > 0 && !http_elde_bayt_var((int64_t)fd)) {
       int wait = read_to;
       if (header_end < 0) {
         double rem = hdr_deadline - tulpar_clock_ms();
@@ -11768,7 +11821,7 @@ VMValue aot_http_recv_request(VMValue fdVal, VMValue maxVal) {
       }
     }
 
-    ssize_t n = tulpar_recv(fd, buf + total, target - total, 0);
+    ssize_t n = http_soket_oku(fd, buf + total, target - total);
     if (n <= 0) {
       if (buf_owned) free(buf);
       return VM_OBJ((Obj *)aot_allocate_string("", 0));
@@ -11850,7 +11903,6 @@ struct HttpPending {
   // tests/wings_yazma_smoke.py).
   bool leftover = false;
 };
-static void http_pending_reparse(HttpPending &st);
 
 // Isaretci: ipligin cikisinda yikici sirasina takilmamak icin (olay dongusu
 // ana iplikte yasar, harita surec sonuna dek durur).
@@ -11971,6 +12023,120 @@ static bool http_toplu_ekle(int64_t fd, const char *p, size_t len) {
   return true;
 }
 
+static bool http_has_leftover(int64_t fd);
+
+// ---- TOPLU OKUMA (2026-12-28) -------------------------------------------------
+// http_poll'un hazir dedigi baglantilarin istekleri tek cekirdek gecisiyle
+// okunur; http_recv_ready soketten once buraya bakar. Yalniz bu iplikte
+// http_recv_ready ile okunmus ve yarim istegi olmayan fd'ler: http_poll'u kendi
+// okuyucusuyla kullanan bir dongunun bayti alinmaz, yarim istekte sinir
+// denetimi (Content-Length) eski yolda kalir. Cagiran o turda okumazsa baytlar
+// sonraki http_poll girisinde `leftover` olur (http_onoku_iade): cekirdek
+// tamponu bosaldigi icin poll o fd'yi bir daha haber vermezdi.
+#define HTTP_ONOKU_BAYT 4096
+struct HttpOnOku {
+  int dolu = 0;                           // it[0..dolu) bu turda okundu
+  std::unordered_map<int64_t, int> yuva;  // fd -> yuva; -1: bu turda okunmadi
+  TulparSendItem it[TULPAR_BATCH_MAX];
+  std::vector<char> tampon = std::vector<char>((size_t)TULPAR_BATCH_MAX * HTTP_ONOKU_BAYT);
+};
+static thread_local HttpOnOku *g_http_onoku = nullptr;
+
+static void http_onoku_doldur(const int64_t *fds, int n) {
+  HttpOnOku *o = g_http_onoku;
+  if (!o || n < 2) return;
+  int k = 0;
+  int *yerler[TULPAR_BATCH_MAX];
+  for (int i = 0; i < n && k < TULPAR_BATCH_MAX; i++) {
+    auto y = o->yuva.find(fds[i]);
+    if (y == o->yuva.end() || y->second >= 0 ||
+        (g_http_pending && g_http_pending->count(fds[i])))
+      continue;
+    o->it[k].fd = fds[i];
+    o->it[k].buf = o->tampon.data() + (size_t)k * HTTP_ONOKU_BAYT;
+    o->it[k].len = HTTP_ONOKU_BAYT;
+    o->it[k].sent = 0;
+    y->second = k;  // listede iki kez gecen fd bir kez okunsun
+    yerler[k++] = &y->second;
+  }
+  if (k >= 2 && tulpar_socket_recv_batch(o->it, (size_t)k)) {
+    o->dolu = k;
+    return;
+  }
+  for (int i = 0; i < k; i++) *yerler[i] = -1;
+}
+
+static void http_onoku_iade() {
+  HttpOnOku *o = g_http_onoku;
+  if (!o) return;
+  for (int i = 0; i < o->dolu; i++) {
+    auto y = o->yuva.find(o->it[i].fd);
+    if (y == o->yuva.end() || y->second != i) continue;
+    y->second = -1;
+    if (o->it[i].sent <= 0) continue;  // kapanis/hata: poll yine haber verir
+    HttpPending st;
+    st.buf.assign(o->it[i].buf, (size_t)o->it[i].sent);
+    st.started = st.last = tulpar_clock_ms();
+    st.header_end = st.needed = -1;
+    st.leftover = true;
+    http_pending_map()[o->it[i].fd] = std::move(st);
+  }
+  o->dolu = 0;
+}
+
+// tulpar_socket_recv_nb; varsa once on okunan baytlar. cap >= HTTP_ONOKU_BAYT
+// yarim istegi olmayan fd'de her zaman saglanir.
+static long http_onoku_al(int64_t fd, char *buf, size_t cap) {
+  HttpOnOku *o = g_http_onoku;
+  if (o) {
+    auto y = o->yuva.emplace(fd, -1).first;
+    if (y->second >= 0) {
+      const TulparSendItem &it = o->it[y->second];
+      y->second = -1;
+      if (it.sent > 0 && (size_t)it.sent <= cap) memcpy(buf, it.buf, (size_t)it.sent);
+      return it.sent;
+    }
+  }
+  return tulpar_socket_recv_nb((tulpar_socket)fd, buf, cap);
+}
+
+static bool http_elde_bayt_var(int64_t fd) {
+  if (g_http_onoku) {
+    auto y = g_http_onoku->yuva.find(fd);
+    if (y != g_http_onoku->yuva.end() && y->second >= 0) return true;
+  }
+  return http_has_leftover(fd);
+}
+
+// http_recv_ready disindaki okuyucular (socket_receive, WebSocket cercevesi,
+// http_recv_request): baglanti el degistirdiyse elde bekleyen baytlar once.
+static ssize_t http_soket_oku(tulpar_socket fd, char *buf, int len) {
+  const int64_t key = (int64_t)fd;
+  if (len > 0 && http_elde_bayt_var(key)) {
+    if (g_http_onoku) {
+      auto y = g_http_onoku->yuva.find(key);
+      if (y != g_http_onoku->yuva.end() && y->second >= 0) {
+        TulparSendItem &it = g_http_onoku->it[y->second];
+        const long n = it.sent < len ? it.sent : len;
+        if (n > 0) {
+          memcpy(buf, it.buf, (size_t)n);
+          it.buf += n;
+          it.sent -= n;
+        }
+        if (n <= 0 || it.sent == 0) g_http_onoku->yuva.erase(y);
+        if (n != 0) return n;
+        return (ssize_t)tulpar_recv(fd, buf, len, 0);
+      }
+    }
+    auto p = g_http_pending->find(key);
+    const size_t n = p->second.buf.copy(buf, (size_t)len);
+    p->second.buf.erase(0, n);
+    if (p->second.buf.empty()) g_http_pending->erase(p);
+    return (ssize_t)n;
+  }
+  return (ssize_t)tulpar_recv(fd, buf, len, 0);
+}
+
 // http_poll donen iplik biriktirebilir; ilk cagrida halka denenir.
 static void http_toplu_baslat() {
   static thread_local bool denendi = false;
@@ -11978,12 +12144,14 @@ static void http_toplu_baslat() {
   denendi = true;
   if (!tulpar_socket_batch_available()) return;
   g_http_toplu = new HttpToplu();
+  g_http_onoku = new HttpOnOku();
   // Handler exit() cagirirsa ayni turda hazirlanmis yanitlar kaybolmasin.
   static std::once_flag once;
   std::call_once(once, [] { atexit(http_toplu_bosalt); });
 }
 
 static void http_out_forget(int64_t fd) {
+  if (g_http_onoku) g_http_onoku->yuva.erase(fd);
   if (g_http_toplu)
     for (const auto &o : g_http_toplu->ogeler)
       if (o.fd == fd) {
@@ -12240,13 +12408,24 @@ VMValue aot_http_poll_ptr(VMValue *fdsv, VMValue *msv) {
   kabul_mesgul(0);
   http_toplu_baslat();
   http_toplu_bosalt();
+  http_onoku_iade();
   if (g_log_dirty) {  // ertelenen erisim logu: beklemeden once bosalt
     g_log_dirty = false;
     fflush(stdout);
   }
-  return aot_http_poll(fdsv ? *fdsv : VM_VOID(), msv ? *msv : VM_INT(0));
+  VMValue hazir = aot_http_poll(fdsv ? *fdsv : VM_VOID(), msv ? *msv : VM_INT(0));
+  if (g_http_onoku && fdsv && IS_ARRAY(*fdsv) && IS_ARRAY(hazir)) {
+    ObjArray *h = AS_ARRAY(hazir), *f = AS_ARRAY(*fdsv);
+    int64_t fds[TULPAR_BATCH_MAX];
+    int n = 0;
+    for (int i = 0; i < (int)h->count && n < TULPAR_BATCH_MAX; i++) {
+      VMValue fd = arr_get(f, (int)AS_INT(arr_get(h, i)));
+      if (IS_INT(fd)) fds[n++] = AS_INT(fd);
+    }
+    http_onoku_doldur(fds, n);
+  }
+  return hazir;
 }
-static bool http_has_leftover(int64_t fd);
 static VMValue aot_http_poll(VMValue fdsVal, VMValue timeoutVal) {
   bool any_left = false;
   if (g_http_pending && IS_ARRAY(fdsVal)) {
@@ -12318,19 +12497,23 @@ VMValue aot_http_recv_ready_ptr(VMValue *fdv, VMValue *maxv) {
   if (!fdv || !IS_INT(*fdv))
     return VM_OBJ((Obj *)aot_allocate_string("", 0));
   int64_t key = AS_INT(*fdv);
-  tulpar_socket fd = (tulpar_socket)key;
   HttpRecvLimits lim = http_recv_limits(maxv ? *maxv : VM_VOID());
 
   auto &map = http_pending_map();
   auto it = map.find(key);
+  bool ilk = false;
   if (it == map.end()) {
     HttpPending fresh;
     fresh.started = fresh.last = tulpar_clock_ms();
     fresh.header_end = -1;
     fresh.needed = -1;
     it = map.emplace(key, std::move(fresh)).first;
+    ilk = true;
   }
   HttpPending &st = it->second;
+  // Elde bekleyen baytlar (pipelined istek, okunmamis on okuma) yeni okunmus
+  // gibi ayristirilir; yoksa govde siniri (413) onlarda denetlenmezdi.
+  bool elde = st.leftover && !st.buf.empty();
   st.leftover = false;  // bu cagri tamponu isliyor; tekrar "hazir" saymaya gerek yok
 
   char tmp[16384];
@@ -12347,15 +12530,20 @@ VMValue aot_http_recv_ready_ptr(VMValue *fdv, VMValue *maxv) {
       if (room <= 0) break;
       if (room < want) want = room;
     }
-    long n = tulpar_socket_recv_nb(fd, tmp, (size_t)want);
-    if (n == 0) break; // simdilik bu kadar
-    if (n < 0) {
-      map.erase(it);
-      return VM_OBJ((Obj *)aot_allocate_string("", 0));
+    long n = size;
+    if (elde) {
+      elde = false;
+    } else {
+      n = http_onoku_al(key, tmp, (size_t)want);
+      if (n == 0) break; // simdilik bu kadar
+      if (n < 0) {
+        map.erase(it);
+        return VM_OBJ((Obj *)aot_allocate_string("", 0));
+      }
+      st.buf.append(tmp, (size_t)n);
+      progressed = true;
+      size = (int)st.buf.size();
     }
-    st.buf.append(tmp, (size_t)n);
-    progressed = true;
-    size = (int)st.buf.size();
 
     if (st.header_end < 0) {
       st.header_end = http_find_header_end(st.buf.data(), size - (int)n - 3, size);
@@ -12378,7 +12566,9 @@ VMValue aot_http_recv_ready_ptr(VMValue *fdv, VMValue *maxv) {
     }
     if (st.needed > 0 && size >= st.needed) break;
   }
-  if (progressed) st.last = tulpar_clock_ms();
+  // Tek okumada tamamlanan istek (olagan durum) saati bir kez sorar.
+  if (progressed && !(ilk && st.needed > 0 && (int)st.buf.size() >= st.needed))
+    st.last = tulpar_clock_ms();
 
   if (st.needed > 0 && (int)st.buf.size() >= st.needed) {
     g_kabul_ben.unut(key);
@@ -12394,7 +12584,6 @@ VMValue aot_http_recv_ready_ptr(VMValue *fdv, VMValue *maxv) {
       next.header_end = -1;
       next.needed = -1;
       next.leftover = true;
-      http_pending_reparse(next);
       it->second = std::move(next);
     } else {
       map.erase(it);
@@ -12403,14 +12592,6 @@ VMValue aot_http_recv_ready_ptr(VMValue *fdv, VMValue *maxv) {
   }
   g_http_recv_err = HTTP_RECV_PENDING;
   return VM_OBJ((Obj *)aot_allocate_string("", 0));
-}
-
-// Artik tamponda baslik sonu / gereken boy (yeni bayt beklemeden).
-static void http_pending_reparse(HttpPending &st) {
-  int size = (int)st.buf.size();
-  st.header_end = http_find_header_end(st.buf.data(), 0, size);
-  if (st.header_end >= 0)
-    st.needed = st.header_end + (int)http_content_length(st.buf.data(), st.header_end);
 }
 
 // http_poll icin: listedeki bir fd'nin tamponunda bekleyen (pipelined) istek var mi.

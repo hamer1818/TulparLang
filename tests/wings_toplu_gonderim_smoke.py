@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""listen_evented TOPLU GONDERIM (2026-12-28): yanitlar tur sonunda birlikte gider.
+"""listen_evented TOPLU OKUMA/GONDERIM (2026-12-28): bir turun istekleri ve yanitlari birlikte.
 
 Linux'ta keep-alive yanitlari biriktirilip tek io_uring_enter ile gonderilir
 (src/common/platform_batch_send.h). Biriktirme sessizce bozulabilir: yanit
@@ -14,7 +14,15 @@ halka acik ve kapali (TULPAR_HTTP_URING=0) kosar:
   3. Okumayan iki istemci x 300 pipelined 15 KB yanit: soket dolunca kalan
      kuyruga gecer; sonra okununca hepsi SIRAYLA ve eksiksiz.
   4. Yavas handler'dan once hazir olan yanit onu BEKLEMEZ.
-  5. Handler exit() cagirirsa ayni turda hazirlanmis yanit yine gider.
+  5. Ayni turda 4 KB'lik on okuma tamponunu asan POST govdeleri (biri yarim
+     gelir, sonra tamamlanir) ve temiz kapanis: govde kaybolmaz, karismaz.
+  6. Handler exit() cagirirsa ayni turda hazirlanmis yanit yine gider.
+  7. Kendi http_poll dongusu turda yalniz BIR baglantiya bakarsa digerlerinin
+     onceden okunmus istegi kaybolmaz (kaybolurdu: istemci sonsuza dek beklerdi);
+     istek baska okuyucuyla (socket_receive) alinirsa da ayni.
+  8. Ardisik (pipelined) istekte max_body siniri atlanmaz: 413.
+  9. Halkayi acip SEND/RECV bilmeyen cekirdek (5.4/5.5, ozellik bayraklari
+     taklit edilir): halka kullanilmaz, yedek yol yanit verir.
 """
 import os
 import re
@@ -41,7 +49,38 @@ get("/yanki/:n", yanki);
 get("/dolu/:n", dolu);
 get("/yavas", yavas);
 get("/cik", cik);
+func govde(req) { str b = req["body"]; return text(toString(length(b)) + ":" + substring(b, 0, 1) + substring(b, length(b) - 1, length(b))); }
+post("/govde", govde);
+max_body(100000);
 listen_evented(toInt(env("SMOKE_PORT")));
+'''
+# Turda yalniz listedeki SON hazir baglantiya bakar; /ham sonrasi o baglanti
+# http_recv_ready yerine socket_receive ile okunur.
+TEKER = r'''
+int server = socket_server("127.0.0.1", toInt(env("SMOKE_PORT")));
+socket_set_nonblocking(server);
+json fds = [server];
+str ham = ",";
+while (true) {
+    json r = http_poll(fds, 1000);
+    if (length(r) == 0) { continue; }
+    int idx = r[length(r) - 1];
+    if (r[0] == 0) { idx = 0; }
+    int fd = fds[idx];
+    if (idx == 0) {
+        int c = socket_accept(server);
+        if (c >= 0) { push(fds, c); }
+        continue;
+    }
+    str q = "";
+    if (contains(ham, "," + toString(fd) + ",")) { q = socket_receive(fd, 65536); }
+    else { q = http_recv_ready(fd, 100000); }
+    if (length(q) == 0) { continue; }
+    json req = http_parse_request(q);
+    str yol = req["path"];
+    if (yol == "/ham") { ham = ham + toString(fd) + ","; }
+    http_send_queued(fd, http_create_response(200, "text/plain", yol, "", 1), 1);
+}
 '''
 fails = []
 
@@ -121,6 +160,38 @@ def halka_acik(pid):
     return any("io_uring" in os.readlink(os.path.join(d, x)) for x in os.listdir(d))
 
 
+def teker(exe, uring):
+    ad = "halka acik" if uring else "halka kapali"
+    port = free_port()
+    env = dict(os.environ, SMOKE_PORT=str(port), TULPAR_HTTP_URING="1" if uring else "0")
+    p = subprocess.Popen([exe], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    try:
+        cs = []
+        for _ in range(100):
+            try:
+                cs.append(Istemci(port))
+                if len(cs) == 6:
+                    break
+            except OSError:
+                time.sleep(0.05)
+        for c in cs:
+            c.s.settimeout(3)
+            c.gonder("/ilk")
+            c.oku()
+        for tur, etiket in ((0, "turda okunmayan istek kaybolmadi"),
+                            (1, "okuyucu degisince istek kaybolmadi")):
+            if tur:
+                for c in cs[1:4]:
+                    c.gonder("/ham")
+                    c.oku()
+            ayni_turda(p, lambda: [c.gonder("/t%d_%d" % (tur, i)) for i, c in enumerate(cs)])
+            yan = [c.oku() for c in cs]
+            check("%s: %s" % (ad, etiket), yan == ["/t%d_%d" % (tur, i) for i in range(6)], str(yan))
+    finally:
+        p.kill()
+        p.wait(5)
+
+
 def olc(exe, uring):
     ad = "halka acik" if uring else "halka kapali"
     port = free_port()
@@ -191,6 +262,38 @@ def olc(exe, uring):
             c.kapat()
         check("%s: 600 buyuk yanit sirali ve eksiksiz" % ad, bozuk == 0, "(%d istemcide bozuk)" % bozuk)
 
+        govdeler = [b"a" * 20000 + b"A", b"b" * 3000 + b"B", b"c" * 4096 + b"C", b"d" * 9000 + b"D"]
+        ps = [Istemci(port) for _ in range(5)]
+        for c in ps:
+            c.gonder("/yanki/p")   # on okuma yalniz daha once istek gelmis fd'de
+            c.oku()
+
+        def posta():
+            for i, (c, g) in enumerate(zip(ps, govdeler)):
+                tam = b"POST /govde HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % len(g) + g
+                c.s.sendall(tam[:5000] if i == 3 else tam)
+                if i == 3:
+                    ps[i].kalan = tam[5000:]
+            ps[4].kapat()
+        ayni_turda(p, posta)
+        time.sleep(0.05)
+        ps[3].s.sendall(ps[3].kalan)
+        yan = [c.oku() for c in ps[:4]]
+        check("%s: ayni turda buyuk/yarim govdeler dogru" % ad,
+              yan == ["%d:%s%s" % (len(g), chr(g[0]), chr(g[-1])) for g in govdeler], str(yan))
+
+        c = Istemci(port)
+        c.s.sendall(b"".join(b"POST /govde HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % n
+                             + b"z" * n for n in (5, 200000)))
+        ilk_y = c.oku()
+        try:
+            durum = c.f.readline()
+        except OSError:
+            durum = b""
+        check("%s: ardisik istekte govde siniri" % ad,
+              ilk_y == "5:zz" and b" 413 " in durum, "%s %r" % (ilk_y, durum))
+        c.kapat()
+
         # Listede once cs[0], sonra cs[1]: hazir yanit 200 ms'lik handler'i
         # beklerse ~200 ms, beklemezse hemen gelir. Isitma: `soguma` dolsun.
         cs[3].gonder("/yavas")
@@ -229,22 +332,75 @@ def olc(exe, uring):
         p.wait(5)
 
 
+ESKI_CEKIRDEK = r'''
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <linux/io_uring.h>
+#include <stdarg.h>
+#include <sys/syscall.h>
+long syscall(long n, ...) {
+    static long (*asil)(long, ...);
+    if (!asil) asil = (long (*)(long, ...))dlsym(RTLD_NEXT, "syscall");
+    va_list v; va_start(v, n);
+    long a[6]; for (int i = 0; i < 6; i++) a[i] = va_arg(v, long);
+    va_end(v);
+    long r = asil(n, a[0], a[1], a[2], a[3], a[4], a[5]);
+    if (n == __NR_io_uring_setup && r >= 0)
+        ((struct io_uring_params *)a[1])->features &= 7;  /* 5.5: bit 0-2 */
+    return r;
+}
+'''
+
+
+def eski_cekirdek(exe, tmp):
+    c = os.path.join(tmp, "eski.c")
+    with open(c, "w") as f:
+        f.write(ESKI_CEKIRDEK)
+    so = os.path.join(tmp, "eski.so")
+    r = subprocess.run(["cc", "-shared", "-fPIC", "-o", so, c, "-ldl"], capture_output=True, text=True)
+    if r.returncode != 0:
+        print("  ATLANDI eski cekirdek taklidi: derlenmedi: " + r.stderr[:200])
+        return
+    port = free_port()
+    p = subprocess.Popen([exe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         env=dict(os.environ, SMOKE_PORT=str(port), LD_PRELOAD=so, TULPAR_HTTP_URING="1"))
+    try:
+        s = None
+        for _ in range(100):
+            try:
+                s = Istemci(port)
+                break
+            except OSError:
+                time.sleep(0.05)
+        s.gonder("/a")
+        check("eski cekirdek: yanit var, halka kullanilmiyor", s.oku() == "/a" and not halka_acik(p.pid))
+    finally:
+        p.kill()
+        p.wait(5)
+
+
 def main():
     if not hasattr(signal, "SIGSTOP"):
         print("SKIP: wings_toplu_gonderim_smoke — SIGSTOP yok (Windows)")
         return 0
     with tempfile.TemporaryDirectory() as tmp:
-        src = os.path.join(tmp, "s.tpr")
-        with open(src, "w") as f:
-            f.write(SERVER)
-        exe = os.path.join(tmp, "s")
-        r = subprocess.run([TUL, "build", src, exe], capture_output=True, text=True)
-        if r.returncode != 0:
-            print(r.stdout[-800:] + r.stderr[-800:])
-            print("FAIL: wings_toplu_gonderim_smoke — derlenmedi")
-            return 1
+        exeler = []
+        for ad, kaynak in (("s", SERVER), ("teker", TEKER)):
+            src = os.path.join(tmp, ad + ".tpr")
+            with open(src, "w") as f:
+                f.write(kaynak)
+            exe = os.path.join(tmp, ad)
+            r = subprocess.run([TUL, "build", src, exe], capture_output=True, text=True)
+            if r.returncode != 0:
+                print(r.stdout[-800:] + r.stderr[-800:])
+                print("FAIL: wings_toplu_gonderim_smoke — %s derlenmedi" % ad)
+                return 1
+            exeler.append(exe)
         for uring in (True, False):
-            olc(exe, uring)
+            olc(exeler[0], uring)
+            teker(exeler[1], uring)
+        if sys.platform.startswith("linux"):
+            eski_cekirdek(exeler[1], tmp)
     if fails:
         print("FAIL: wings_toplu_gonderim_smoke — %d dustu" % len(fails))
         return 1

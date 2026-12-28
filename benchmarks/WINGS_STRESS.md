@@ -72,6 +72,19 @@ oynuyor. Eski, yeni ve Node'u **aynı turda** sırayla ölçen koşu (`/ping`, 5
 p99,9 (`/ping`, 50): 1,08 → 0,88 ms, Node 1,14 ms. Log açık: 217k → 249k RPS, p99,9 1,5 → 1,8 ms. 4 bağlantıda
 turlar 68k–350k oynadığı için sonuç yok. io_uring kapalıysa (Docker varsayılanı) "önce" sütunu geçerli.
 
+**2026-12-28, istekler de toplu okunuyor + ucuz istek yolu, üçü aynı turda (dönüşümlü sıra), ortanca:**
+
+| yol, bağlantı, tur | önce | sonra | node cluster | sonra / önce | sonra / node |
+|---|---:|---:|---:|---:|---:|
+| `/ping`, 50, 9 | 271 351 | **312 893** | 143 686 | 1,15× | **2,18×** |
+| `/users`, 50, 5 | 255 827 | **283 795** | 153 542 | 1,11× | **1,85×** |
+| `/ping`, 200, 5 | 301 687 | **364 858** | 154 887 | 1,21× | **2,36×** |
+| `/ping`, 50, 5, log açık | 242 300 | **263 587** | 148 353 | 1,09× | **1,78×** |
+
+Sunucu CPU'su istek başına 6,6 → 5,9 µs (Node 16,2). p99,9 `/ping` 50'de 2,4 → 1,5 ms, 200 bağlantıda 2,4 → 4,1 ms,
+log açıkken 3,2 → 3,9 ms (Node 4,2–5,3): kuyruk gecikmesi her senaryoda iyileşmiyor. Node bu koşuda önceki tablodakinden
+yavaştı (144k ↔ 175k), o yüzden Node oranı değil "sonra / önce" sütunu taşınabilir sonuçtur.
+
 2026-12-27 yorumu: 2× hâlâ yok ve bu düzenekte zor: istemci çekirdekleri paylaşıyor, isteğin
 sunucu CPU'sunun ~üçte ikisi çekirdeğin TCP yolunda ve o kısım iki tarafta aynı.
 
