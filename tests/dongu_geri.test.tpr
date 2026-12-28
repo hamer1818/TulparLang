@@ -223,6 +223,45 @@ func t_donus_sarili() {              // donen kabin ICINDEKI dis nesne kopyalanm
     json l = []; for (int i = 0; i < 9; i++) { push(l, {"i": i}); }
     json r = bul(l); r["b"]["i"] = 77; assert_eq_int(l[3]["i"], 77);
 }
+func buyut(int n): str {
+    str s = "";
+    for (int i = 0; i < n; i++) { s = s + "satir " + toString(i) + "\n"; }
+    return s;
+}
+func buyut_gecici(int n): str {
+    str s = ""; int i = 0;
+    while (i < n) { s += upper("a" + toString(i % 10)); i++; }
+    return s;
+}
+func t_metin_bellek() {              // `s = s + x`: eskiden n^2/2 bayt
+    json a = mem_stats();
+    int once = a["arena_used"];
+    str s = buyut(20000); str k = buyut_gecici(20000);
+    json b = mem_stats();
+    int sonra = b["arena_used"];
+    assert_eq_int(len(s), 228890); assert_eq_int(len(k), 40000);
+    assert_eq_str(substring(s, 228878, 228890), "satir 19999\n");
+    assert(sonra - once < 1000000, "metin kopyalari birikti");
+}
+func t_metin_paylasim() {            // baska adin gordugu metin degismez
+    str s = ""; str t = ""; json l = []; json m = {};
+    for (int i = 0; i < 4; i++) {
+        s = s + toString(i); t = s; s += "-"; push(l, s); m[s] = i; s = s + s;
+        if (i == 2) { s = ""; }
+    }
+    assert_eq_str(t, "3");
+    assert_eq_str(toString(l), "[\"0-\", \"0-0-1-\", \"0-0-1-0-0-1-2-\", \"3-\"]");
+    assert_eq_str(toString(m), "{\"0-\": 0, \"0-0-1-\": 1, \"0-0-1-0-0-1-2-\": 2, \"3-\": 3}");
+}
+func t_metin_parcala() {             // `c = ""` tamponu yeniden kullanir
+    str g = "bir iki uc dort"; json l = []; str c = "";
+    for (int i = 0; i < len(g); i++) { if (g[i] == " ") { push(l, c); c = ""; } else { c = c + g[i]; } }
+    push(l, c);
+    assert_eq_str(toString(l), "[\"bir\", \"iki\", \"uc\", \"dort\"]");
+}
+test("metin tamponu: bellek", t_metin_bellek);
+test("metin tamponu: paylasim", t_metin_paylasim);
+test("metin tamponu: parcalama", t_metin_parcala);
 test("bellek sabit", t_bellek);
 test("tasima: bellek", t_tasima_bellek);
 test("tasima: arena kabi", t_tasima_arena);

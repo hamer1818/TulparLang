@@ -491,8 +491,10 @@ bool metin_paylasilir(const ASTNode_C *n, const char *ad, const MetinGolge &golg
     }
     break;
   case AST_ARRAY_ACCESS:
-    if (!n->left && n->name && strcmp(n->name, ad) == 0) return okur(n->index);
-    return okur(n->left) || okur(n->index);
+    // Indeksteki `s` sozlukte anahtar olarak kalabilir; tabandaki yalniz okunur.
+    if (!n->left && n->name && strcmp(n->name, ad) == 0)
+      return metin_paylasilir(n->index, ad, golgeli);
+    return okur(n->left) || metin_paylasilir(n->index, ad, golgeli);
   case AST_FUNCTION_CALL: {
     static const std::unordered_set<std::string> okuyan = {
         "len", "length", "print", "toInt", "toFloat", "ord", "contains", "startsWith", "endsWith",

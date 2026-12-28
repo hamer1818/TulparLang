@@ -17910,6 +17910,9 @@ static void metin_devret(LLVMBackend *backend, ASTNode_C *node) {
   case AST_IF: n = node->condition; break;
   default: break;
   }
+  // Pozitif kontrol (tests/metin_tampon_rastgele.py): paylasimda birakma.
+  static const bool bozuk = getenv("TULPAR_METIN_SINAMA") != nullptr;
+  if (bozuk) return;
   auto golgeli = [backend](const char *ad) { return metin_golgeli(backend, ad); };
   for (const AcikMetin &m : g_acik_metin)
     if (m.fn == backend->current_function_node && metin_paylasilir(n, m.ad.c_str(), golgeli))
@@ -17951,7 +17954,7 @@ static LLVMValueRef metin_atamasi(LLVMBackend *backend, ASTNode_C *node) {
     LLVMValueRef v = codegen_expression(backend, ic ? ic : parca[i]);
     LLVMBuildStore(backend->builder, v, goz(i + 1));
     // Sonraki parca bu kabi degistirebilir: metni simdi al.
-    if (i + 1 < n && (ic ? ic->type != AST_INT_LITERAL && ic->type != AST_IDENTIFIER
+    if (i + 1 < n && (ic ? !plus_operand_is_static_number(backend, ic)
                          : !expr_is_static_string(backend, parca[i]))) {
       LLVMValueRef a[] = {goz(i + 1)};
       LLVMTypeRef t[] = {backend->ptr_type};
