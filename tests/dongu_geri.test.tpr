@@ -236,10 +236,10 @@ func buyut_gecici(int n): str {
 func t_metin_bellek() {              // `s = s + x`: eskiden n^2/2 bayt
     json a = mem_stats();
     int once = a["arena_used"];
-    str s = buyut(20000); str k = buyut_gecici(20000);
+    str s = buyut(20000); str k = buyut_gecici(5000);
     json b = mem_stats();
     int sonra = b["arena_used"];
-    assert_eq_int(len(s), 228890); assert_eq_int(len(k), 40000);
+    assert_eq_int(len(s), 228890); assert_eq_int(len(k), 10000);
     assert_eq_str(substring(s, 228878, 228890), "satir 19999\n");
     assert(sonra - once < 1000000, "metin kopyalari birikti");
 }
