@@ -108,7 +108,7 @@ if [ ! -s "$TMP/on.pre.ll" ] || [ ! -s "$TMP/off.pre.ll" ] || [ ! -s "$TMP/on.ll
   dustu "IR dokumu yok: $(tail -2 "$TMP/on.log")"
 else
   r=$(say "$TMP/on.pre.ll" "$ekle" p_yerel p_yaz p_kacan); r2=$(say "$TMP/on.pre.ll" "$kalip" p_yerel p_yaz p_kacan)
-  if [ -z "$r" ] && [ "$(wc -w <<<"$r2")" = 3 ]; then gecti "literal tek ayirmayla kuruluyor (anahtar basina cagri yok)"
+  if [ -z "$r" ] && [ "$(wc -w <<<"$r2")" -eq 3 ]; then gecti "literal tek ayirmayla kuruluyor (anahtar basina cagri yok)"
   else dustu "literal eski yolda:$r / kalipli:$r2"; fi
   r=$(say "$TMP/on.ll" "$kalip\|$ekle" p_yerel p_yaz); r2=$(say "$TMP/on.ll" "$kalip" p_kacan)
   if [ -z "$r" ]; then gecti "kacmayan nesnenin ayirmasi O3'te silindi"; else dustu "ayirma duruyor:$r"; fi
@@ -116,7 +116,7 @@ else
   r=$(say "$TMP/on.pre.ll" "$kalip" p_yinelenen)
   if [ -z "$r" ]; then gecti "yinelenen anahtarli literal eski yolda"; else dustu "yinelenen anahtar kalipla kuruldu:$r"; fi
   r=$(say "$TMP/off.pre.ll" "$ekle" p_yerel p_yaz p_kacan)
-  if [ "$(wc -w <<<"$r")" = 3 ] && ! grep -q "govde-yok" <<<"$r" && ! grep -q "$kalip" "$TMP/off.pre.ll"; then
+  if [ "$(wc -w <<<"$r")" -eq 3 ] && ! grep -q "govde-yok" <<<"$r" && ! grep -q "$kalip" "$TMP/off.pre.ll"; then
     gecti "TULPAR_NO_NESNE_KALIP=1: hepsi eski yolda (sayac calisiyor)"
   else dustu "kapali derlemede beklenen eski yol yok:$r"; fi
 fi
