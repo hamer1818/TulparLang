@@ -1798,6 +1798,12 @@ aynı makinede ~185 → ~145 ms olurdu. Yani kazancın çoğu bellek yerleşimin
 kopyalamaya düştü (sayfa hatası 17 bin, büyük sayfa kapalıyken 25,7 → 29,9 bin).
 Aralık sayfa sınırına dışarı yuvarlanınca düzeldi.
 
+`gerileme.py` (13 program, 6 yerleşim): `hashmap` 261,6 → 179,1 ms, öteki 12'de
+gerileme yok. **Denetimin kör noktası:** derleyici runtime arşivini çalışma
+dizinindeki `build/` altında da arayıp daha yeniyse onu seçiyor; depo kökünden
+koşan denetimde TABAN da yeni runtime'a bağlanıyordu, yani 2026-12-28'e kadar
+runtime'daki bir gerileme bu denetimde görünemezdi. Kurulum artık geçici dizinde.
+
 **Denendi, alınmadı:** FNV'nin son çarpmasını atıp ardışık anahtarları yan yana
 koymak. 1M `k<i>` anahtarında yoklama 1,44 → 5,52, en uzunu 34 → 301 (benzetim).
 
