@@ -588,6 +588,7 @@ static inline void fnref_count_fast(void) {
 // fonksiyon) dogrudan cagrilir — aot_call_closure, yani `cl(a, b)` ile AYNI
 // sozlesme (parametre sayisi tutmazsa hata). Eskiden "call() string bekler".
 extern "C" VMValue aot_call_closure(ObjClosure *cls, VMValue *args, int argc);
+VMValue aot_call_dynamic_n(VMValue func_name, VMValue *args, int argc);
 
 // AOT Dynamic Call Support
 VMValue aot_call_dynamic(VMValue func_name) {
@@ -5294,7 +5295,15 @@ void aot_array_push(VMValue *arr_ptr, VMValue *item_ptr) {
     // deep-copied so it outlives the per-request arena_restore.
     item = wb_persist_escape((Obj *)arr, item);
     arr_ekle(arr, item);
+    return;
   }
+  // Eskiden sessizce kayboluyordu (`json j; push(j, 1);` -> j hala 0).
+  char m[192];
+  snprintf(m, sizeof m,
+           tulpar::i18n::tr_en("Calisma Zamani Hatasi: push() dizi bekler, %s geldi",
+                               "Runtime Error: push() expects an array, got %s"),
+           deger_tur_adi(arr_val));
+  aot_runtime_error(m);
 }
 
 // pop(array) -> VMValue
@@ -13691,6 +13700,43 @@ VMValue aot_range(VMValue endVal) {
   return VM_OBJ((Obj *)arr);
 }
 
+// range(bas, son[, adim]) — 2026-12-28. Eskiden fazla argumanlar dusuyor,
+// `range(1, 4)` sessizce [0] veriyordu. Negatif adim geriye sayar.
+extern "C" VMValue aot_range3_ptr(VMValue *bas, VMValue *son, VMValue *adim) {
+  if (!IS_INT(*bas) || !IS_INT(*son) || !IS_INT(*adim) || AS_INT(*adim) == 0) {
+    aot_runtime_error(tulpar::i18n::tr_en(
+        "Calisma Zamani Hatasi: range() tamsayi bekler ve adim 0 olamaz",
+        "Runtime Error: range() expects integers and a non-zero step"));
+    return VM_INT(0);
+  }
+  const int64_t b = AS_INT(*bas), s = AS_INT(*son), a = AS_INT(*adim);
+  // Isaretsiz fark: b/s uclarinda isaretli cikarma tasardi.
+  uint64_t n = 0;
+  if (a > 0 && s > b) n = ((uint64_t)s - (uint64_t)b - 1) / (uint64_t)a + 1;
+  else if (a < 0 && s < b) n = ((uint64_t)b - (uint64_t)s - 1) / (0 - (uint64_t)a) + 1;
+  if (n > INT32_MAX) {
+    aot_runtime_error(tulpar::i18n::tr_en("Calisma Zamani Hatasi: range() cok uzun",
+                                          "Runtime Error: range() is too long"));
+    return VM_INT(0);
+  }
+  VMValue r = aot_range(VM_INT((int64_t)n));
+  if (n == 0 || (b == 0 && a == 1)) return r;
+  ObjArray *arr = AS_ARRAY(r);
+  const int64_t son_eleman = b + (int64_t)(n - 1) * a;
+  if (arr->idata && b >= INT32_MIN && b <= INT32_MAX && son_eleman >= INT32_MIN &&
+      son_eleman <= INT32_MAX) {
+    for (uint64_t i = 0; i < n; i++) ((int32_t *)arr->idata)[i] = (int32_t)(b + (int64_t)i * a);
+    return r;
+  }
+  if (arr->idata) aot_arr_widen(arr);
+  if (arr->idata) {
+    for (uint64_t i = 0; i < n; i++) arr->idata[i] = b + (int64_t)i * a;
+  } else {
+    for (uint64_t i = 0; i < n; i++) arr_items(arr)[i] = VM_INT(b + (int64_t)i * a);
+  }
+  return r;
+}
+
 // SQLite yerlesikleri (db_*) src/vm/runtime_db.cpp'de — ayri derleme birimi
 // ki SQLite kullanmayan ikili 636 KB SQLite tasimasin (bkz. oradaki not).
 
@@ -13769,8 +13815,14 @@ VMValue aot_is_bool(VMValue v) { return VM_BOOL(IS_BOOL(v)); }
 VMValue aot_call_closure(ObjClosure *cls, VMValue *args, int argc) {
   VMValue result;
   result.type = VM_VAL_VOID;
-  if (!cls) {
-    aot_runtime_error("Calisma Zamani Hatasi: Null closure cagirildi");
+  // Adli fonksiyon degeri (`ap(kare, 5)` icinde `fn(n)`) dizgi nesnesidir;
+  // eskiden kapanis diye cozuluyor ve surec cokuyordu. call(fn, ..) ile ayni.
+  if (cls && cls->obj.type == OBJ_STRING)
+    return aot_call_dynamic_n(VM_OBJ((Obj *)cls), args, argc);
+  if (!cls || cls->obj.type != OBJ_CLOSURE) {
+    aot_runtime_error(tulpar::i18n::tr_en(
+        "Calisma Zamani Hatasi: cagrilan deger bir fonksiyon degil",
+        "Runtime Error: the called value is not a function"));
     return result;
   }
   if (cls->arity != argc) {

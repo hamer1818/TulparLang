@@ -4011,8 +4011,47 @@ static LLVMValueRef coerce_to_declared_num(LLVMBackend *backend, LLVMValueRef v,
 
 // Kutulu yuvaya giden bildirimin ilk degeri (yakalanan ya da yigindaki yerel,
 // kutulu global).
+// Kutulu struct bildiriminde YAZILMAMIS `str` alani "" , dizi alani [] olur.
+// Eskiden alan hic yoktu ve 0 okunuyordu: `p.ad + "x"` "0x" veriyor,
+// `push(p.liste, 1)` sessizce kayboluyordu. Sayi alanlari zaten 0 okunur.
+static void emit_struct_bos_alanlar(LLVMBackend *backend, LLVMValueRef obj,
+                                    StructTypeEntry *st, const ASTNode_C *lit) {
+  for (int i = 0; i < st->field_count; i++) {
+    const DataType dt = st->field_types[i];
+    const bool dizi = dt == TYPE_ARRAY || dt == TYPE_ARRAY_INT || dt == TYPE_ARRAY_FLOAT ||
+                      dt == TYPE_ARRAY_STR || dt == TYPE_ARRAY_BOOL || dt == TYPE_ARRAY_JSON;
+    if (dt != TYPE_STRING && !dizi) continue;
+    bool var = false;
+    for (int k = 0; lit && k < lit->object_count && !var; k++)
+      var = strcmp(lit->object_keys[k], st->field_names[i]) == 0;
+    if (var) continue;
+    ASTNode_C bos;
+    memset(&bos, 0, sizeof(bos));
+    bos.type = dizi ? AST_ARRAY_LITERAL : AST_STRING_LITERAL;
+    if (!dizi) bos.value.string_value = const_cast<char *>("");
+    LLVMValueRef slot = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "st.bos");
+    LLVMBuildStore(backend->builder, codegen_expression(backend, &bos), slot);
+    LLVMValueRef args[] = {LLVMConstPointerNull(backend->ptr_type),
+                           llvm_extract_vm_val_ptr(backend, obj),
+                           LLVMBuildGlobalStringPtr(backend->builder, st->field_names[i], "st.bos.k"),
+                           slot};
+    LLVMBuildCall2(backend->builder, LLVMGlobalGetValueType(backend->func_vm_object_set),
+                   backend->func_vm_object_set, args, 4, "");
+  }
+}
+
 static LLVMValueRef emit_boxed_decl_init(LLVMBackend *backend, ASTNode_C *node) {
   LLVMValueRef init;
+  // `str s;` bos dizgidir (2026-12-28): eskiden int 0'di, `s += "a"` "0a"
+  // veriyordu.
+  if (!node->right && node->data_type == TYPE_STRING) {
+    ASTNode_C bos;
+    memset(&bos, 0, sizeof(bos));
+    bos.type = AST_STRING_LITERAL;
+    bos.value.string_value = const_cast<char *>("");
+    bos.line = node->line;
+    return codegen_expression(backend, &bos);
+  }
   if (node->right) {
     init = codegen_expression(backend, node->right);
     // Honour the declared type for the int case. `int x = <bool expr>`
@@ -4051,7 +4090,10 @@ static LLVMValueRef emit_boxed_decl_init(LLVMBackend *backend, ASTNode_C *node) 
     if (!sn && node->field_custom_types && node->field_count > 0)
       sn = node->field_custom_types[0];
     if (StructTypeEntry *tst = find_struct_type(backend, sn))
+    {
       emit_struct_obj_tag(backend, init, tst->name);
+      emit_struct_bos_alanlar(backend, init, tst, node->right);
+    }
   }
   return init;
 }
@@ -16272,6 +16314,23 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
 
     // ====== Range Function ======
     // range(end) -> array [0, 1, ..., end-1]
+    // range(bas, son[, adim]): tablo yolu (aot_range3_ptr).
+    if (strcmp(bi_name, "range") == 0 && node->argument_count >= 2) {
+      LLVMValueRef rargs[3];
+      for (int i = 0; i < 3; i++) {
+        rargs[i] = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "range_arg");
+        LLVMBuildStore(backend->builder,
+                       i < node->argument_count ? codegen_expression(backend, node->arguments[i])
+                                                : llvm_vm_val_int(backend, 1),
+                       rargs[i]);
+      }
+      LLVMTypeRef rpt[] = {backend->ptr_type, backend->ptr_type, backend->ptr_type};
+      LLVMValueRef rf = LLVMGetNamedFunction(backend->module, "aot_range3_ptr");
+      if (!rf)
+        rf = LLVMAddFunction(backend->module, "aot_range3_ptr",
+                             llvm_make_vmvalue_func_type(backend, rpt, 3, 0));
+      return llvm_call_vmvalue_func(backend, rf, rargs, 3, "range3_res");
+    }
     if (strcmp(bi_name, "range") == 0 && node->argument_count >= 1) {
       LLVMValueRef args[] = {codegen_expression(backend, node->arguments[0])};
       return llvm_call_vmvalue_func(backend, backend->func_aot_range, args, 1, "range_res");
@@ -16520,7 +16579,16 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     }
 
     if (is_closure_call && closure_val) {
-      return emit_closure_call(backend, llvm_extract_vm_val_ptr(backend, closure_val),
+      // `int a = 5; a();`: sayiyi isaretci diye cozmek cokuyordu. OBJ degilse
+      // null gider, aot_call_closure "fonksiyon degil" hatasini firlatir.
+      LLVMValueRef cls_obj = LLVMBuildICmp(
+          backend->builder, LLVMIntEQ,
+          LLVMBuildExtractValue(backend->builder, closure_val, 0, "ccl.tag"),
+          LLVMConstInt(backend->int32_type, 4 /* VM_VAL_OBJ */, 0), "ccl.isobj");
+      LLVMValueRef cls_ptr = LLVMBuildSelect(
+          backend->builder, cls_obj, llvm_extract_vm_val_ptr(backend, closure_val),
+          LLVMConstPointerNull(backend->ptr_type), "ccl.ptr");
+      return emit_closure_call(backend, cls_ptr,
                                node->arguments, node->argument_count);
     }
 
@@ -19788,7 +19856,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       LLVMValueRef vtag = LLVMBuildExtractValue(backend->builder, ret, 0, "ret.tag");
       LLVMValueRef is_flt = LLVMBuildICmp(backend->builder, LLVMIntEQ, vtag,
                                           LLVMConstInt(backend->int32_type, /*VM_VAL_FLOAT=*/1, 0), "ret.is_flt");
-      LLVMValueRef as_int = llvm_vm_val_int_val(backend, llvm_vm_val_to_int_payload(backend, ret));
+      LLVMValueRef as_int = llvm_vm_val_int_val(backend, llvm_vm_val_to_int_payload_etiketli(backend, ret));
       ret = LLVMBuildSelect(backend->builder, is_flt, as_int, ret, "ret.int");
     }
     // `: float` bildirilen fonksiyon int donduruyorsa genislet (`return 0;`).

@@ -866,6 +866,30 @@ static std::string struct_name_of(TypeInferContext *ctx, DataType type, const AS
   return ctx->struct_types.count(n) ? n : "";
 }
 
+// Aritmetik/siralama islenenleri (2026-12-28): dizgi ya da dizi sayi degildir.
+static bool is_text_or_array(DataType t) {
+  return t == TYPE_STRING || t == TYPE_ARRAY || t == TYPE_ARRAY_INT || t == TYPE_ARRAY_FLOAT ||
+         t == TYPE_ARRAY_STR || t == TYPE_ARRAY_BOOL || t == TYPE_ARRAY_JSON;
+}
+static void report_bad_operands(TypeInferContext *ctx, const BinaryOp *bin, DataType l,
+                                DataType r) {
+  const char *sp = bin->op == TOKEN_PLUS            ? "+"
+                   : bin->op == TOKEN_MINUS         ? "-"
+                   : bin->op == TOKEN_MULTIPLY      ? "*"
+                   : bin->op == TOKEN_DIVIDE        ? "/"
+                   : bin->op == TOKEN_MODULO        ? "%"
+                   : bin->op == TOKEN_LESS          ? "<"
+                   : bin->op == TOKEN_GREATER       ? ">"
+                   : bin->op == TOKEN_LESS_EQUAL    ? "<="
+                                                    : ">=";
+  report_error(ctx,
+               tulpar::i18n::tr_en("'%s' islemi '%s' ile '%s' arasinda tanimli degil; dizgi icin "
+                                   "toInt/toFloat, dizi eklemek icin push kullanin - satir %d",
+                                   "'%s' is not defined between '%s' and '%s'; use toInt/toFloat "
+                                   "for strings, push to add to an array - at line %d"),
+               sp, datatype_to_string(l), datatype_to_string(r), bin->loc.line);
+}
+
 DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
   if (!expr) {
     return TYPE_VOID;
@@ -1074,7 +1098,14 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
     case TOKEN_LESS:
     case TOKEN_GREATER:
     case TOKEN_LESS_EQUAL:
-    case TOKEN_GREATER_EQUAL:
+    case TOKEN_GREATER_EQUAL: {
+      auto num = [](DataType t) { return t == TYPE_INT || t == TYPE_FLOAT || t == TYPE_BOOL; };
+      const bool la = is_text_or_array(left_type), ra = is_text_or_array(right_type);
+      if ((la && num(right_type)) || (ra && num(left_type)) ||
+          (la && ra && !(left_type == TYPE_STRING && right_type == TYPE_STRING)))
+        report_bad_operands(ctx, bin, left_type, right_type);
+      return TYPE_BOOL;
+    }
     case TOKEN_AND:
     case TOKEN_OR:
       return TYPE_BOOL;
@@ -1188,6 +1219,12 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
     if (bin->op == TOKEN_PLUS &&
         (left_type == TYPE_STRING || right_type == TYPE_STRING)) {
       return TYPE_STRING;
+    }
+    // Dizgi/dizi ile aritmetik calisma zamaninda hatadir; tipi belliyse once
+    // burada soylensin (2026-12-28).
+    if (is_text_or_array(left_type) || is_text_or_array(right_type)) {
+      report_bad_operands(ctx, bin, left_type, right_type);
+      return TYPE_UNKNOWN;
     }
 
     return promote_types(left_type, right_type);
@@ -1580,6 +1617,18 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
     }
     DataType arr_type = infer_expr(ctx, access->object.get());
     check_field_access(ctx, access);
+    // `xs.length` / `s.length` (2026-12-28): alan yok, calisma zamaninda hata.
+    if (is_text_or_array(arr_type)) {
+      if (const auto *key = as_node<StringLiteral>(access->index.get())) {
+        report_error(ctx,
+                     tulpar::i18n::tr_en("'%s' degerinin '%s' adli alani yok; uzunluk icin len(x) "
+                                         "yazin - satir %d",
+                                         "a value of type '%s' has no field '%s'; for the length "
+                                         "write len(x) - at line %d"),
+                     datatype_to_string(arr_type), key->value.c_str(), access->loc.line);
+        return TYPE_UNKNOWN;
+      }
+    }
     switch (arr_type) {
     case TYPE_ARRAY_INT:
       return TYPE_INT;
@@ -2581,7 +2630,7 @@ static void register_builtin_signatures(TypeInferContext *ctx) {
       {"length", TYPE_INT, {TYPE_UNKNOWN}},
       {"len", TYPE_INT, {TYPE_UNKNOWN}},
       // Range / iteration
-      {"range", TYPE_ARRAY_INT, {TYPE_INT}},
+      {"range", TYPE_ARRAY_INT, {TYPE_INT, TYPE_INT, TYPE_INT}},
       // Object/json keys — returns a string array of field names.
       {"keys", TYPE_ARRAY_STR, {TYPE_UNKNOWN}},
       {"args", TYPE_ARRAY_STR, {}},
@@ -3597,6 +3646,11 @@ void typeinfer_program(TypeInferContext *ctx, const ASTNode *program) {
       ctx->local_fn_line.emplace(func->name, func->loc.line);
       register_fn_enum(ctx, func->name, func);
       register_fn_custom(ctx, func->name, func);
+      // Varsayilansiz parametre de zorunlu (2026-12-28): eksigi 0 oluyor ve
+      // `carp(3)` sessizce 0 donuyordu. Moduller haric: wings `serve()`
+      // gibi 0'i "varsayilan" sayan eski imzalar var.
+      if (!ctx->fn_required.count(func->name))
+        ctx->fn_required[func->name] = static_cast<int>(func->parameters.size());
       ctx->fn_decls.emplace(func->name, func);   // K041
     }
     // K027: enum uyeleri (match tamligi).
