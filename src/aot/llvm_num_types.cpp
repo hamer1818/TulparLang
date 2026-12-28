@@ -121,6 +121,7 @@ NumType num_expr_type(ASTNode_C *n, const NumEnv &env) {
     DataType d = env.declared(base);
     if (d == TYPE_ARRAY_FLOAT) return NUM_FLOAT;
     if (d == TYPE_ARRAY_INT) return env.int_elems(base) ? NUM_INT : NUM_DYN;
+    if (d == TYPE_ARRAY_BOOL) return env.int_elems(base) ? NUM_BOOL : NUM_NONE;
     return NUM_NONE;
   }
   case AST_FUNCTION_CALL: {
@@ -535,7 +536,9 @@ struct PinScan {
   int (*pure)(const char *, void *);
   void *ctx;
   NumPinPlan *out;
+  bool bool_dizi;
   std::unordered_set<std::string> pins;
+  std::unordered_set<std::string> bpins;  // pins'in `bool[]` olanlari
   std::unordered_set<std::string> fits;   // yazmalarinin hepsi i32'ye sigan yerel
 
   bool no(const char *why) {
@@ -567,7 +570,7 @@ struct PinScan {
       return n->op == TOKEN_MINUS && n->left && n->left->type == AST_INT_LITERAL &&
              fit(n->left);
     case AST_ARRAY_ACCESS:
-      return pinned(base(n));
+      return pinned(base(n)) && !bpins.count(base(n));
     case AST_IDENTIFIER:
       return n->name && fits.count(n->name) != 0;
     case AST_TERNARY:
@@ -581,6 +584,17 @@ struct PinScan {
     default:
       return false;
     }
+  }
+  // Degeri KESIN BOOL etiketli mi (1 baytlik depoya yazma sarti)?
+  bool kesin_bool(ASTNode_C *n) const {
+    if (!n) return false;
+    if (n->type == AST_ARRAY_ACCESS) return base(n) && bpins.count(base(n)) != 0;
+    if (n->type == AST_TERNARY) return kesin_bool(n->then_branch) && kesin_bool(n->else_branch);
+    return n->type == AST_BOOL_LITERAL ||
+           ((n->type == AST_UNARY_OP || n->type == AST_BINARY_OP) && type(n) == NUM_BOOL);
+  }
+  bool dizi_param(const ASTNode_C *p) const {
+    return p->data_type == TYPE_ARRAY_INT || (bool_dizi && p->data_type == TYPE_ARRAY_BOOL);
   }
   // Ayni adli global/dis degisken varken `name`in her gecisi kendi blogundaki
   // bildirimden SONRA mi (yani hep yereli mi gosteriyor)? `in`: bildirim
@@ -661,7 +675,8 @@ struct PinScan {
       ASTNode_C *a = n->arguments[i], *p = c->parameters[i];
       if (!a || !p) return no("cagrilan bilinmiyor");
       const bool arr = a->type == AST_IDENTIFIER && pinned(a->name);
-      if (arr != (p->data_type == TYPE_ARRAY_INT))
+      if (arr != dizi_param(p) ||
+          (arr && (bpins.count(a->name) != 0) != (p->data_type == TYPE_ARRAY_BOOL)))
         return no("dizi argumani uyusmuyor");
       if (arr) continue;
       const NumType t = type(a);
@@ -703,7 +718,8 @@ struct PinScan {
     case AST_ASSIGNMENT:
       if (n->left && n->left->type == AST_ARRAY_ACCESS) {
         if (!pinned(base(n->left))) return no("baska diziye yazma");
-        if (!fit(n->right)) return no("yazilan degerin i32'ye sigdigi belirsiz");
+        if (bpins.count(base(n->left)) ? !kesin_bool(n->right) : !fit(n->right))
+          return no("yazilan degerin depoya sigdigi belirsiz");
         return elem(n->left) && expr(n->right);
       }
       // fall through
@@ -720,11 +736,12 @@ struct PinScan {
     for (int i = 0; i < fn->param_count; i++) {
       ASTNode_C *p = fn->parameters ? fn->parameters[i] : nullptr;
       if (!p || !p->name) { no("parametre"); return; }
-      if (p->data_type != TYPE_ARRAY_INT) continue;
+      if (!dizi_param(p)) continue;
       auto it = info.decl.find(p->name);
-      if (it == info.decl.end() || it->second != TYPE_ARRAY_INT ||
+      if (it == info.decl.end() || it->second != p->data_type ||
           info.ambig.count(p->name)) { no("dizi adi golgeli"); return; }
       pins.insert(p->name);
+      if (p->data_type == TYPE_ARRAY_BOOL) bpins.insert(p->name);
       out->arrays.push_back(i);
     }
     // Sigan yereller: iyimser baslangic, yanlislanan duser.
@@ -758,8 +775,9 @@ struct PinScan {
 
 void num_pin_plan(ASTNode_C *fn, const FnNumInfo &info, const NumEnv &outer,
                   ASTNode_C *(*callee)(const char *, void *),
-                  int (*pure)(const char *, void *), void *ctx, NumPinPlan *out) {
-  PinScan s{fn, info, outer, callee, pure, ctx, out, {}, {}};
+                  int (*pure)(const char *, void *), void *ctx, bool bool_dizi,
+                  NumPinPlan *out) {
+  PinScan s{fn, info, outer, callee, pure, ctx, out, bool_dizi, {}, {}, {}};
   s.run();
 }
 

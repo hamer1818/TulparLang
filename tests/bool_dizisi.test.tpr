@@ -1,0 +1,237 @@
+// BOOL DIZILERI KUTUSUZ (2026-12-28): eleman basina 1 bayt, okuma/yazma satir
+// ici. Burada anlam sinanir; deponun gercekten 1 bayt ve yollarin satir ici
+// oldugunu tests/bool_dizisi.sh olcer.
+import "test";
+
+func esit(var a, str b, str ad) { assert(toString(a) == b, ad + ": " + toString(a) + " != " + b); }
+
+func kopya(bool[] a): bool[] { bool[] k = []; for (x in a) { push(k, x); } return k; }
+
+bool[] g_dizi = [true, false, true];
+int g_say = 0;
+
+// --- kurulus bicimleri -------------------------------------------------------
+func test_kurulus() {
+    bool[] a = [];
+    push(a, true); push(a, 1 > 2); push(a, !a[1]);
+    esit(a, "[true, false, true]", "push");
+    esit(typeof(a[0]), "bool", "eleman turu");
+    esit(array_fill(3, true), "[true, true, true]", "fill true");
+    esit(array_fill(2, false), "[false, false]", "fill false");
+    esit([true, 1 < 2, false], "[true, true, false]", "literal");
+    esit(fromJson("[true,false]"), "[true, false]", "fromJson");
+    esit(toJson(a), "[true,false,true]", "toJson");
+    esit(persist(a), "[true, false, true]", "persist");
+    bool[] bos = array_fill(0, true);
+    push(bos, false);
+    esit(bos, "[false]", "bos + push");
+}
+
+// --- bool olmayan deger: dizi kutulanir, otekiler bool kalir -----------------
+func test_karisim() {
+    json a = [true, false, true];
+    a[1] = 5;
+    esit(a, "[true, 5, true]", "int yazma");
+    esit(typeof(a[1]) + typeof(a[2]), "intbool", "turler");
+    json b = [true];
+    push(b, 0);
+    push(b, "x");
+    push(b, null);
+    esit(b, "[true, 0, \"x\", null]", "karisik push");
+    assert(b[0] == true && b[1] != false, "0 false degil");
+    json c = array_fill(3, false);
+    c[0] = 1.5;
+    c[1] = [true];
+    esit(c, "[1.5, [true], false]", "float ve dizi");
+    int[] d = [1, 2];
+    push(d, true);
+    esit(d, "[1, 2, true]", "int[] icine bool");
+    json e = [2, true, false];
+    esit(e, "[2, true, false]", "karisik literal");
+    json h = [true, true];
+    h[0] += 2;
+    h[1]++;
+    esit(typeof(h[0]) + typeof(h[1]), "intint", "op= ve ++ int yapar");
+}
+
+// --- ayni dizi baska adla ----------------------------------------------------
+func test_takma_ad() {
+    bool[] a = [true, true, true, true];
+    json j = a;
+    j[2] = 7;
+    esit(a, "[true, true, 7, true]", "takma addan int");
+    j[2] = false;
+    esit(a, "[true, true, false, true]", "geri bool");
+    // Dongu kaniti: `x` int dizisi, `y` ayni dizi; bool yazma onu kutular.
+    int[] x = [10, 20, 30, 40];
+    json y = x;
+    int t = 0;
+    for (int i = 0; i < len(x); i++) {
+        y[i] = i > 1;
+        if (x[i]) { t = t + i + 1; }
+    }
+    esit(t, "7", "int dizisine takma addan bool");
+    esit(x, "[false, false, true, true]", "int dizisi kutulandi");
+    // Tersi: bool dizisine takma addan int.
+    bool[] p = [false, false, false];
+    json q = p;
+    int[] kaynak = [4, 5, 6];
+    t = 0;
+    for (int i = 0; i < len(p); i++) {
+        q[i] = kaynak[i];
+        if (p[i]) { t++; }
+    }
+    esit(t, "3", "bool dizisine takma addan int");
+    // Hedefi ad olmayan yazma: ayni dizi bir json alaninda.
+    bool[] u = [false, false, false];
+    json kap = {"d": u, "s": x};
+    t = 0;
+    for (int i = 0; i < len(u); i++) {
+        kap["d"][i] = 5;
+        if (u[i]) { t++; }
+    }
+    esit(t, "3", "json alanindan int yazma");
+    int[] z = [1, 2, 3];
+    kap["s"] = z;
+    t = 0;
+    for (int i = 0; i < len(z); i++) {
+        kap["s"][i] = false;
+        if (z[i]) { t++; }
+    }
+    esit(t, "0", "json alanindan bool yazma");
+    int i2 = 0;
+    int n2 = len(p);
+    bool[] r = [false, false, false];
+    json s = r;
+    t = 0;
+    while (i2 < n2) {
+        s[i2] = i2 + 3;
+        if (r[i2]) { t++; }
+        i2 = i2 + 1;
+    }
+    esit(t, "3", "while: takma addan int");
+}
+
+// --- donguler ----------------------------------------------------------------
+func elek(int n): int {
+    bool[] a = array_fill(n + 1, true);
+    int c = 0;
+    for (int i = 2; i <= n; i++) {
+        if (a[i]) {
+            c++;
+            for (int k = i * 2; k <= n; k += i) { a[k] = false; }
+        }
+    }
+    return c;
+}
+
+func test_donguler() {
+    esit(elek(1000), "168", "elek");
+    bool[] a = array_fill(9, false);
+    int[] v = [5, 3, 8, 1, 9, 2, 7, 4, 6];
+    for (int i = 0; i < len(a); i++) { a[i] = v[i] > 4; }
+    esit(a, "[true, false, true, false, true, false, true, false, true]", "kanitli yazma");
+    for (int i = 0; i < len(a); i++) { a[i] = !a[i]; }
+    esit(a, "[false, true, false, true, false, true, false, true, false]", "yerinde tersleme");
+    bool[] b = kopya(a);
+    for (int i = 0; i < len(b); i++) { b[i] = a[i] == b[i] && v[i] < 9; }
+    esit(b, "[true, true, true, true, false, true, true, true, true]", "karma ifade");
+    int c = 0;
+    for (x in a) { if (x) { c++; } }
+    for (x in g_dizi) { if (x) { c = c + 10; } }
+    esit(c, "24", "for-in");
+    int i = 0;
+    while (i < len(a)) { a[i] = i % 3 == 0; i = i + 1; }
+    esit(a, "[true, false, false, true, false, false, true, false, false]", "while yazma");
+    for (int j = 0; j < len(g_dizi); j++) { g_dizi[j] = !g_dizi[j]; }
+    esit(g_dizi, "[false, true, false]", "global");
+}
+
+// --- parametre / ozyineleme (sabit sekilli govde) ----------------------------
+func gez(int d, int[] sol, int[] sag, bool[] g): int {
+    if (d < 0 || d >= len(g) || g[d]) { return 0; }
+    g[d] = true;
+    return 1 + gez(sol[d], sol, sag, g) + gez(sag[d], sol, sag, g);
+}
+func vezir(int s, int n, bool[] k, bool[] a, bool[] b): int {
+    if (s == n) { return 1; }
+    int t = 0;
+    for (int i = 0; i < n; i++) {
+        if (!k[i] && !a[s + i] && !b[s - i + n]) {
+            k[i] = true; a[s + i] = true; b[s - i + n] = true;
+            t += vezir(s + 1, n, k, a, b);
+            k[i] = false; a[s + i] = false; b[s - i + n] = false;
+        }
+    }
+    return t;
+}
+func isaretle(bool[] g, int i, bool d) { g[i] = d; }
+func say(bool[] g): int { int c = 0; for (int i = 0; i < len(g); i++) { if (g[i]) { c++; } } return c; }
+
+func test_parametre() {
+    int[] sol = [1, 3, -1, -1, 0];
+    int[] sag = [2, 4, 9, -1, -1];
+    bool[] g = array_fill(5, false);
+    esit(gez(0, sol, sag, g), "5", "dfs");
+    esit(say(g), "5", "dfs isaretleri");
+    esit(vezir(0, 6, array_fill(6, false), array_fill(12, false), array_fill(13, false)), "4", "6 vezir");
+    json kutulu = [false, 0, null, false, false];
+    esit(gez(3, sol, sag, kutulu), "1", "kutulu dizi ayni govdede");
+    esit(kutulu, "[false, 0, null, true, false]", "kutulu yazma");
+    isaretle(g, 1, false);
+    isaretle(g, 2, 3 < 1);
+    esit(g, "[true, false, false, true, true]", "bool parametreden yazma");
+}
+
+// --- yerlesikler -------------------------------------------------------------
+func test_yerlesikler() {
+    bool[] a = [true, false, true, false, false];
+    esit(sort(kopya(a)), "[false, false, false, true, true]", "sort");
+    esit(sort(kopya(a), (x, y) => toInt(y) - toInt(x)), "[true, true, false, false, false]", "sort karsilastirici");
+    esit(map(a, (x) => !x), "[false, true, false, true, true]", "map");
+    esit(filter(a, (x) => x), "[true, true]", "filter");
+    esit(reduce(a, (t, x) => t + toInt(x), 0), "2", "reduce");
+    esit(indexOf(a, false), "1", "indexOf");
+    assert(contains(a, true) && !contains(array_fill(3, true), false), "contains");
+    esit(pop(a), "false", "pop");
+    esit(remove_at(a, 0), "true", "remove_at");
+    esit(a, "[false, true, false]", "remove_at sonrasi");
+    esit(len(a), "3", "len");
+    json o = {"g": [[true, false], [false]], "v": a};
+    o["g"][0][1] = true;
+    o["v"][0] = true;
+    esit(toJson(o), "{\"g\":[[true,true],[false]],\"v\":[true,true,false]}", "ic ice");
+    esit(a, "[true, true, false]", "json alani ayni dizi");
+}
+
+func test_sinir() {
+    bool[] a = [true, false];
+    int h = 0;
+    try { if (a[2]) { h = 9; } } catch (e) { h++; }
+    try { a[-1] = true; } catch (e) { h++; }
+    try { for (int i = 0; i < 5; i++) { a[i] = true; } } catch (e) { h++; }
+    esit(h, "3", "sinir disi");
+    esit(a, "[true, true]", "sinir disi sonrasi");
+}
+
+func isci(arg) {
+    int c = 0;
+    for (int i = 0; i < len(arg); i++) { if (arg[i]) { c++; } }
+    g_say = c;
+}
+func test_thread() {
+    bool[] a = array_fill(1000, false);
+    for (int i = 0; i < len(a); i++) { a[i] = i % 4 == 0; }
+    thread_join(thread_create("isci", a));
+    esit(g_say, "250", "thread argumani");
+}
+
+test("kurulus", "test_kurulus");
+test("karisim", "test_karisim");
+test("takma ad", "test_takma_ad");
+test("donguler", "test_donguler");
+test("parametre", "test_parametre");
+test("yerlesikler", "test_yerlesikler");
+test("sinir", "test_sinir");
+test("thread", "test_thread");
+test_summary();

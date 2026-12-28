@@ -326,6 +326,14 @@ typedef struct ObjArray {
 // tests/dizgi_dizisi_deposu.test.tpr + tests/split_toplu.sh.
 #define ARR_ELEM_STR (-8)
 
+// Kutusuz MANTIK depo isareti (elem_bits, 2026-12-28): `idata` eleman basina
+// 1 BAYT (0/1; kutulu depoda 16). Dizinin BUTUN elemanlari bool iken gecerli;
+// bool OLMAYAN bir deger yazilinca dizi kutuya cevrilir (ayni sozlesme), yani
+// `a[0] = 1` sonrasi a[0] int 1, otekiler bool kalir. Bit basina paketleme
+// BILEREK yok: ayri elemanlara yazan iki thread ayni bayta dokunurdu, bugun
+// ise farkli elemana yazmak yarissiz. Kapi: tests/bool_dizisi.{test.tpr,sh}.
+#define ARR_ELEM_BOOL (-1)
+
 // Diziyi kutulu bicime cevirir. Kutuluysa hicbir sey yapmaz.
 extern "C" void arr_debox(ObjArray *a);
 
@@ -348,6 +356,7 @@ static inline VMValue arr_unboxed_get(const ObjArray *a, long long i) {
   case 32: return vm_make_int((long long)((const int32_t *)a->idata)[i]);
   case ARR_ELEM_F64: return vm_make_float(((const double *)a->idata)[i]);
   case ARR_ELEM_STR: return vm_make_obj(((Obj *const *)a->idata)[i]);
+  case ARR_ELEM_BOOL: return vm_make_bool(((const uint8_t *)a->idata)[i]);
   default: return vm_make_int(a->idata[i]);  // 64
   }
 }
@@ -359,10 +368,11 @@ static inline VMValue arr_get(const ObjArray *a, long long i) {
 }
 
 // Kutusuz depo eleman boyu: 32-bit tamsayi 4, i64/double 8, dizgi
-// isaretcisi sizeof(ObjString *) (64-bit'te 8, wasm32'de 4).
+// isaretcisi sizeof(ObjString *) (64-bit'te 8, wasm32'de 4), bool 1.
 static inline size_t arr_unboxed_esz_of(int elem_bits) {
   if (elem_bits == 32) return sizeof(int32_t);
   if (elem_bits == ARR_ELEM_STR) return sizeof(ObjString *);
+  if (elem_bits == ARR_ELEM_BOOL) return 1;
   return sizeof(long long);
 }
 static inline size_t arr_unboxed_esz(const ObjArray *a) { return arr_unboxed_esz_of(a->elem_bits); }

@@ -43,7 +43,21 @@ struct TulparWriteProof {
   const char *arr[TULPAR_WP_MAX_INV];
   int n_arr = 0;
   ASTNode_C *deopt_write = nullptr;
+  // Eleman yazmalarinin HEDEFLERI, yazilan turun yaninda (2026-12-28, bool[]).
+  // int yazma bool deposunu, bool yazma int deposunu KUTULAR; hedef baska bir
+  // adla ayni dizi olabilir. Codegen: bir int dizisinin kaniti her bool
+  // yazmanin hedefi KANITLI bir bool dizisiyse gecerli (depo turu farkli =
+  // baska nesne), bool dizisininki de tersi. *_bilinmeyen: hedef ad degil
+  // (`g[i][j] = ..`) ya da liste doldu.
+  const char *yaz_int[TULPAR_WP_MAX_INV];
+  int n_yaz_int = 0;
+  const char *yaz_bool[TULPAR_WP_MAX_INV];
+  int n_yaz_bool = 0;
+  bool yaz_int_bilinmeyen = false, yaz_bool_bilinmeyen = false;
 };
+
+// Ad `bool[]` mi (codegen'in kapsamli ipucu)? NULL: hicbiri degil.
+extern "C" void tulpar_bool_dizi_sor(int (*fn)(const char *, void *), void *ctx);
 
 // `a[i]` sinir denetimi elenebilir mi? Bkz. tanimdaki kanit. `wp` NULL
 // olabilir: o zaman calisma zamani sinavi gerektiren kanit reddedilir.

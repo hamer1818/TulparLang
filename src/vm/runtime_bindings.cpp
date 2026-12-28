@@ -1631,7 +1631,7 @@ static void region_zehirle_one(Obj *o) {
     ObjArray *a = (ObjArray *)o;
     if (a->items_) memset(a->items_, ARENA_ZEHIR_BAYT, sizeof(VMValue) * (size_t)a->capacity);
     if (a->idata)
-      memset(a->idata, ARENA_ZEHIR_BAYT, (size_t)a->capacity * (a->elem_bits == 32 ? 4u : 8u));
+      memset(a->idata, ARENA_ZEHIR_BAYT, (size_t)a->capacity * arr_unboxed_esz(a));
     boy = sizeof(ObjArray);
   } else if (o->type == OBJ_STRUCT_ARRAY) {
     boy = sizeof(ObjStructArray);
@@ -2286,6 +2286,7 @@ static_assert(offsetof(ObjStruct, fields) == 16, "ObjStruct::fields @16 olmali (
 // Codegen ayni sabiti kullanir (llvm_backend.cpp kArrElemF64).
 static_assert(ARR_ELEM_F64 == -64, "ARR_ELEM_F64 codegen'deki kArrElemF64 ile ayni olmali");
 static_assert(ARR_ELEM_STR == -8, "ARR_ELEM_STR codegen'deki kArrElemStr ile ayni olmali");
+static_assert(ARR_ELEM_BOOL == -1, "ARR_ELEM_BOOL codegen'deki kArrElemBool ile ayni olmali");
 static_assert(sizeof(double) == sizeof(long long), "double depo idata yuvasina sigmali");
 // P1.1 tipli struct dizisi: eleman erisimi SATIR ICI (llvm_backend.cpp
 // sarr_elem_ptr) — `count` ve `data` alanlarini GEP ile okuyor. Ayni
@@ -2410,6 +2411,9 @@ void arr_debox(ObjArray *a) {
   } else if (a->elem_bits == ARR_ELEM_STR) {
     ObjString *const *src = (ObjString *const *)a->idata;
     for (int i = 0; i < n; i++) boxed[i] = VM_OBJ((Obj *)src[i]);
+  } else if (a->elem_bits == ARR_ELEM_BOOL) {
+    const uint8_t *src = (const uint8_t *)a->idata;
+    for (int i = 0; i < n; i++) boxed[i] = VM_BOOL(src[i]);
   } else {
     for (int i = 0; i < n; i++) boxed[i] = VM_INT(a->idata[i]);
   }
@@ -2457,7 +2461,9 @@ static bool arr_kutula_yazan(ObjArray *a) {
     a->capacity = (int)(bayt / sizeof(VMValue));
     return true;
   }
-  const int cap = a->capacity > n ? a->capacity : n + 1;
+  int cap = a->capacity > n ? a->capacity : n + 1;
+  // Bool deposunun ilk tamponu 64 eleman: karisik cikan kisa diziye 1 KB ayirma.
+  if (a->elem_bits == ARR_ELEM_BOOL && cap > 2 * n + 2) cap = 2 * n + 2;
   VMValue *b = (VMValue *)arr_tampon_al<TAZE>(a, sizeof(VMValue) * (size_t)cap);
   if (!b) { dizi_bellek_hatasi(); return false; }
   for (int i = 0; i < n; i++) b[i] = arr_unboxed_get(a, i);
@@ -2482,10 +2488,21 @@ static bool sayi_dizi_acik() {
   }();
   return acik;
 }
+// bool dizileri eleman basina 1 bayt (ARR_ELEM_BOOL, 2026-12-28).
+// TULPAR_NO_BOOL_DIZI=1 eski kutulu bicime dondurur: calisma zamaninda depoyu,
+// DERLERKEN satir ici yollari (llvm_backend.cpp bool_dizi_kod) kapatir.
+static bool bool_dizi_acik() {
+  static const bool acik = [] {
+    const char *e = getenv("TULPAR_NO_BOOL_DIZI");
+    return !(e && *e && strcmp(e, "0") != 0);
+  }();
+  return acik;
+}
 // Degerin kutusuz deposu; 0 = kutulu.
 static inline int sayi_deposu(VMValue v) {
   if (IS_INT(v)) return (long long)(int32_t)AS_INT(v) == AS_INT(v) ? 32 : 64;
-  return IS_FLOAT(v) ? ARR_ELEM_F64 : 0;
+  if (IS_FLOAT(v)) return ARR_ELEM_F64;
+  return IS_BOOL(v) && bool_dizi_acik() ? ARR_ELEM_BOOL : 0;
 }
 
 // Bos diziye ilk sayi: 16 int ya da 8 float'lik tampon.
@@ -2496,9 +2513,10 @@ template <bool TAZE = false>
 static void arr_ekle(ObjArray *a, VMValue item) {
   if (a->idata) {
     const int eb = a->elem_bits;
-    const bool uygun = eb > 0 ? IS_INT(item)
-                              : eb == ARR_ELEM_F64 ? IS_FLOAT(item)
-                                                   : IS_OBJ(item) && AS_OBJ(item) && IS_STRING(item);
+    const bool uygun = eb > 0                ? IS_INT(item)
+                      : eb == ARR_ELEM_F64  ? IS_FLOAT(item)
+                      : eb == ARR_ELEM_BOOL ? IS_BOOL(item)
+                                            : IS_OBJ(item) && AS_OBJ(item) && IS_STRING(item);
     if (uygun && eb == 32 && (long long)(int32_t)AS_INT(item) != AS_INT(item)) aot_arr_widen(a);
     if (!uygun && a->idata && !arr_kutula_yazan<TAZE>(a)) return;
   } else if (a->capacity == 0 && a->count == 0 && sayi_dizi_acik()) {
@@ -2540,6 +2558,7 @@ static void arr_ekle(ObjArray *a, VMValue item) {
   case 32: ((int32_t *)a->idata)[i] = (int32_t)AS_INT(item); break;
   case ARR_ELEM_F64: ((double *)a->idata)[i] = AS_FLOAT(item); break;
   case ARR_ELEM_STR: ((ObjString **)a->idata)[i] = AS_STRING(item); break;
+  case ARR_ELEM_BOOL: ((uint8_t *)a->idata)[i] = AS_BOOL(item) != 0; break;
   default: a->idata[i] = AS_INT(item); break;
   }
 }
@@ -2572,6 +2591,7 @@ ObjArray *aot_dizi_kur(const VMValue *v, int n) {
   } else {
     if (eb == 32) for (int i = 0; i < n; i++) ((int32_t *)p)[i] = (int32_t)AS_INT(v[i]);
     else if (eb == 64) for (int i = 0; i < n; i++) ((long long *)p)[i] = AS_INT(v[i]);
+    else if (eb == ARR_ELEM_BOOL) for (int i = 0; i < n; i++) ((uint8_t *)p)[i] = AS_BOOL(v[i]) != 0;
     else for (int i = 0; i < n; i++) ((double *)p)[i] = AS_FLOAT(v[i]);
     a->idata = (long long *)p;
     a->elem_bits = eb;
@@ -2580,8 +2600,8 @@ ObjArray *aot_dizi_kur(const VMValue *v, int n) {
   a->count = n;
   return a;
 }
-// Butun elemanlari SABIT sayi olan literal: codegen'in salt okunur tablosundan
-// kopya. `eb` depoyla ayni kodlama (32 / 64 / ARR_ELEM_F64).
+// Butun elemanlari SABIT sayi (ya da bool) olan literal: codegen'in salt okunur
+// tablosundan kopya. `eb` depoyla ayni kodlama (32 / 64 / ARR_ELEM_F64 / _BOOL).
 ObjArray *aot_dizi_sabit(const void *src, int n, int eb) {
   ObjArray *a = vm_allocate_array_aot_wrapper(nullptr);
   if (!a || n <= 0) return a;
@@ -2592,7 +2612,7 @@ ObjArray *aot_dizi_sabit(const void *src, int n, int eb) {
   a->elem_bits = eb;
   a->capacity = cap;
   a->count = n;
-  if (!sayi_dizi_acik()) arr_kutula_yazan(a);
+  if (!sayi_dizi_acik() || (eb == ARR_ELEM_BOOL && !bool_dizi_acik())) arr_kutula_yazan(a);
   return a;
 }
 
@@ -4296,6 +4316,11 @@ void vm_array_set(ObjArray *array, int index, VMValue value) {
     // cevirir (ARR_ELEM_F64 ile ayni sozlesme).
     if (IS_STRING(value) && index >= 0 && index < array->count) {
       ((ObjString **)array->idata)[index] = AS_STRING(value);
+      return;
+    }
+  } else if (array && array->idata && array->elem_bits == ARR_ELEM_BOOL) {
+    if (IS_BOOL(value) && index >= 0 && index < array->count) {
+      ((uint8_t *)array->idata)[index] = AS_BOOL(value) != 0;
       return;
     }
   } else if (array && array->idata && IS_INT(value) && index >= 0 &&
@@ -8161,6 +8186,22 @@ VMValue aot_array_fill_ptr(VMValue *n_ptr, VMValue *val_ptr) {
           for (long long i = 0; i < n; i++) fd[i] = fv;
         arr->elem_bits = ARR_ELEM_F64;
         arr->idata = (long long *)fd;
+        arr->items_ = nullptr;
+        arr->capacity = (int)n;
+        arr->count = (int)n;
+        return VM_OBJ((Obj *)arr);
+      }
+    }
+    // KUTUSUZ BOOL DEPO: eleman basina 1 bayt; false dolgusu calloc.
+    if (IS_BOOL(item) && sayi_dizi_acik() && bool_dizi_acik()) {
+      const int bv = AS_BOOL(item) != 0;
+      void *bd = arr->obj.arena_allocated ? aot_arena_alloc((size_t)n)
+                 : bv                     ? malloc((size_t)n)
+                                          : calloc((size_t)n, 1);
+      if (bd) {
+        if (bv || arr->obj.arena_allocated) memset(bd, bv, (size_t)n);
+        arr->elem_bits = ARR_ELEM_BOOL;
+        arr->idata = (long long *)bd;
         arr->items_ = nullptr;
         arr->capacity = (int)n;
         arr->count = (int)n;
@@ -14861,6 +14902,14 @@ VMValue aot_sort_ptr(VMValue *dizi, VMValue *fnp) {
       std::sort(p, p + n, seq_str_once);
       return d;
     }
+    if (a->elem_bits == ARR_ELEM_BOOL) {   // false < true: say ve doldur
+      uint8_t *p = (uint8_t *)a->idata;
+      size_t dogru = 0;
+      for (long long i = 0; i < n; i++) dogru += p[i];
+      memset(p, 0, (size_t)n - dogru);
+      memset(p + ((size_t)n - dogru), 1, dogru);
+      return d;
+    }
     std::sort(a->idata, a->idata + n);
     return d;
   }
@@ -14878,7 +14927,9 @@ VMValue aot_sort_ptr(VMValue *dizi, VMValue *fnp) {
                       "Runtime Error: sort() needs elements of one kind (numbers, strings or bools), or a comparator");
   }
 
-  if (!varsayilan && a && a->idata) {
+  // bool deposu genel yolda (SeqKutu): karsilastirici bool gorur, sonuc
+  // vm_array_set ile yerine yazilir.
+  if (!varsayilan && a && a->idata && a->elem_bits != ARR_ELEM_BOOL) {
     bool ayni;
     if (a->elem_bits == 32)
       ayni = seq_kutusuz_sirala<int32_t>(a, fn, n, [](int32_t x) { return VM_INT(x); });
