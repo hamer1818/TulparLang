@@ -678,6 +678,10 @@ typedef struct {
   // stack frame is gone and the next throw longjmps into freed memory.
   int try_depth;
   int lambda_count;
+  // Dolu: siradaki lambda, parametreleri bu struct'in HAM eleman isaretcisi
+  // olan bir islev olarak uretilir (`sort(d, lambda)`); sonuc sort_ham_fn'de.
+  StructTypeEntry *sort_ham_st;
+  LLVMValueRef sort_ham_fn;
   int match_count;
 
   // Quiet mode - suppress [AOT] messages during compilation
