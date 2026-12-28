@@ -67,14 +67,15 @@ func run_globale_atanan_referans() {
 
 func run_arite_farki_eskisi_gibi() {
     // Eksik parametre VOID, fazlasi duser (eski derleyiciyle ayni degerler:
-    // tipli `int x`e VOID 0 olarak gelir; tipsiz aritmetikte VOID sonucu 0
-    // yapar).
+    // tipli `int x`e VOID 0 olarak gelir; tipsiz aritmetikte de VOID 0 sayilir
+    // (2026-12-28; eskiden butun sonucu 0 yapiyordu, dogrudan `ikili(1)` 10
+    // verirken call() 0 donuyordu).
     assert_eq_int(call(f), 1);
     assert_eq_int(call(f, 1, 2), 2);
-    assert_eq_int(call(ikili, 1), 0);
-    assert_eq_int(call(uclu, 1, 2), 0);
+    assert_eq_int(call(ikili, 1), ikili(1));
+    assert_eq_int(call(uclu, 1, 2), uclu(1, 2));
     assert_eq_int(call(sifir, 5), 42);
-    assert_eq_int(call("ikili", 1), 0);     // duz dizgi adla AYNI sonuc
+    assert_eq_int(call("ikili", 1), 10);     // duz dizgi adla AYNI sonuc
 }
 
 func run_deger_hala_dizgi() {

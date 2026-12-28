@@ -1,0 +1,87 @@
+// Uyarisiz yanlis deger veren yazimlar (2026-12-28). Her biri eskiden 0, bos
+// dongu ya da bellek adresi veriyordu; simdi yakalanabilir hata.
+import "test";
+
+func hata(fn): str {
+    try { call(fn); } catch (e) { return "" + e; }
+    return "HATA YOK";
+}
+func var_mi(fn, str parca) {
+    str m = hata(fn);
+    assert(contains(m, parca), m);
+}
+
+json kayit = { "n": "5", "f": 2.5, "b": true, "l": [1, 2] };
+struct Nokta { int x; float y; }
+int genel = 0;
+
+func json_dizgi_int_yuvaya() {
+    var_mi(() => { genel = kayit["n"]; }, "expected a number");
+    var_mi(() => { Nokta p = { x: kayit["n"] }; return p.x; }, "expected a number");
+    var_mi(() => { Nokta p; p.y = kayit["n"]; return p.y; }, "expected a number");
+}
+func aritmetik_dizgi() {
+    var_mi(() => kayit["n"] * 2, "'*'");
+    var_mi(() => kayit["n"] - 1, "'-'");
+    var_mi(() => kayit["n"] / 2, "'/'");
+    var_mi(() => kayit["n"] % 2, "'%'");
+    var_mi(() => kayit["l"] + 1, "'+'");
+    var_mi(() => kayit["n"] > 3, "'>'");
+    var_mi(() => -kayit["n"], "expected a number");
+    var_mi(() => max(kayit["n"], 1), "math");
+}
+func bool_sayi_sayilir() {
+    assert_eq_int(1 + kayit["b"], 2);
+    int adet = 0;
+    for (x in [1, 5, 9]) { adet += x > 3; }
+    assert_eq_int(adet, 2);
+    assert_eq_str("" + (kayit["f"] * 2), "5");
+}
+func kare(int a): int { return a * a; }
+func topla(a, b) { return a + b; }
+func uygula(fn, int n): int { return fn(n); }
+func adli_fonksiyon_degeri() {
+    assert_eq_int(uygula(kare, 5), 25);
+    var t = topla;
+    assert_eq_int(t(2, 3), 5);
+    var_mi(() => { var a = 5; return a(); }, "not a function");
+}
+struct Kayit { str ad; int[] liste; int k; }
+func bos_varsayilanlar() {
+    str s;
+    s += "a";
+    assert_eq_str(s, "a");
+    Kayit k;
+    push(k.liste, 7);
+    assert_eq_str(k.ad + "x", "x");
+    assert_eq_int(len(k.liste) + k.k, 1);
+    Kayit m = { k: 2 };
+    assert_eq_int(len(m.ad) + len(m.liste) + m.k, 2);
+}
+func aralik() {
+    assert_eq_str(toString(range(1, 4)), "[1, 2, 3]");
+    assert_eq_str(toString(range(10, 0, -4)), "[10, 6, 2]");
+    assert_eq_int(len(range(5, 0)) + len(range(0)), 0);
+    assert_eq_int(range(3000000000, 3000000002)[1], 3000000001);
+    var_mi(() => range(0, 3, 0), "non-zero step");
+}
+func push_dizi_disi() {
+    var_mi(() => { json j = 0; push(j, 1); return j; }, "push() expects an array");
+}
+func dizi_toplami() {
+    var_mi(() => kayit["l"] + kayit["l"], "'+'");
+}
+func dizi_alani() {
+    var_mi(() => kayit["l"].length, "len(x)");
+}
+
+test("json dizgisi int/float yuvaya", json_dizgi_int_yuvaya);
+test("dizgi/dizi ile aritmetik", aritmetik_dizgi);
+test("bool sayi sayilir", bool_sayi_sayilir);
+test("adli fonksiyon degeri cagrisi", adli_fonksiyon_degeri);
+test("bos str / struct alani", bos_varsayilanlar);
+test("range(bas, son, adim)", aralik);
+test("push dizi disina", push_dizi_disi);
+test("dizi + dizi", dizi_toplami);
+test("dizinin olmayan alani", dizi_alani);
+test_summary();

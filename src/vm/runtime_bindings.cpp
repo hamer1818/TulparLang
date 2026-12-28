@@ -590,6 +590,7 @@ static inline void fnref_count_fast(void) {
 // fonksiyon) dogrudan cagrilir — aot_call_closure, yani `cl(a, b)` ile AYNI
 // sozlesme (parametre sayisi tutmazsa hata). Eskiden "call() string bekler".
 extern "C" VMValue aot_call_closure(ObjClosure *cls, VMValue *args, int argc);
+VMValue aot_call_dynamic_n(VMValue func_name, VMValue *args, int argc);
 
 // AOT Dynamic Call Support
 VMValue aot_call_dynamic(VMValue func_name) {
@@ -3346,6 +3347,8 @@ static int aot_value_text(VMValue value, char *buf, size_t n);
 // Nesne operandli birlestirme (soguk kol) ve ortak metin bicimleyici —
 // ikisi de asagida, toString'in yaninda.
 static VMValue aot_concat_obj(VMValue a, VMValue b);
+static void ikili_islem_yedek(VM *vm, VMValue a, VMValue b, int op,
+                              VMValue *result);
 static void aot_value_repr(std::string &out, VMValue v);
 
 VMValue aot_string_concat_fast(VMValue a, VMValue b) {
@@ -3535,6 +3538,17 @@ VMValue aot_string_concat_fast_ptr(VMValue *a_ptr, VMValue *b_ptr) {
   if (!a_ptr || !b_ptr)
     return VM_INT(0);
   return aot_string_concat_fast(*a_ptr, *b_ptr);
+}
+
+// `a + b`, iki yan da nesne etiketli (codegen'in hizli yolu). Iki yan da
+// dizgi degilse birlestirme yok: `[1] + [2]` "[1][2]" DIZGISI veriyordu
+// (2026-12-28). toString'li birlestirme buraya ugramaz (yukaridaki giris).
+extern "C" VMValue aot_nesne_arti_ptr(VMValue *a, VMValue *b) {
+  if (IS_STRING(*a) || IS_STRING(*b) || IS_DILIM(*a) || IS_DILIM(*b))
+    return aot_string_concat_fast(*a, *b);
+  VMValue r = VM_INT(0);
+  ikili_islem_yedek(nullptr, *a, *b, TOKEN_PLUS, &r);
+  return r;
 }
 
 // Create string from C string literal (fast path)
@@ -3784,6 +3798,80 @@ void aot_stringbuilder_free(StringBuilder *sb) {
 // Struct `==` (asagida, vm_values_equal'in yaninda).
 static bool struct_values_equal(VMValue a, VMValue b);
 
+// SAYI OLMAYAN ISLENEN (2026-12-28). Aritmetik eskiden `"5" * 2`, `[1] - [1]`,
+// `1 + true` icin SESSIZCE 0, siralama (`"5" > 3`) sessizce false veriyordu:
+// JSON'dan dizgi gelen bir sayi hesabi uyarisiz sifirliyordu. Kural, sayi
+// yuvasinin (codegen num_unbox_checked) aynisi: bool 1/0, null 0 sayilir;
+// dizgi/dizi/nesne yakalanabilir hatadir. Siralamada null hala hicbir seyden
+// kucuk/buyuk degildir (SQL NULL gibi: false).
+void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
+                  VMValue *result);
+static const char *deger_tur_adi(VMValue v) {
+  if (IS_INT(v)) return "int";
+  if (IS_FLOAT(v)) return "float";
+  if (IS_BOOL(v)) return "bool";
+  if (IS_VOID(v)) return "null";
+  if (IS_STRING(v) || IS_DILIM(v)) return "str";
+  if (IS_ARRAY(v) || IS_STRUCT_ARRAY(v)) return "array";
+  if (IS_OBJECT(v)) return "json";
+  return "object";
+}
+static bool sayi_islenen(VMValue *v) {
+  if (IS_BOOL(*v)) *v = VM_INT(AS_BOOL(*v) ? 1 : 0);
+  else if (IS_VOID(*v)) *v = VM_INT(0);
+  return IS_INT(*v) || IS_FLOAT(*v);
+}
+// Matematik yerlesiklerinin argumani (`max`, `pow`, `floor`...). Dizgi/dizi
+// gelince eskiden ISARETCI bitleri double okunuyordu: `max("a","b")` 6.06e-316.
+static double sayi_argumani(VMValue v) {
+  if (!sayi_islenen(&v)) {
+    char m[192];
+    snprintf(m, sizeof m,
+             tulpar::i18n::tr_en(
+                 "Calisma Zamani Hatasi: matematik fonksiyonu sayi bekler, %s geldi",
+                 "Runtime Error: math function expects a number, got %s"),
+             deger_tur_adi(v));
+    aot_runtime_error(m);
+    return 0.0;
+  }
+  return IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+}
+static void ikili_islem_yedek(VM *vm, VMValue a, VMValue b, int op,
+                              VMValue *result) {
+  const bool sirala = op == TOKEN_LESS || op == TOKEN_GREATER ||
+                      op == TOKEN_LESS_EQUAL || op == TOKEN_GREATER_EQUAL;
+  if (sirala && (IS_VOID(a) || IS_VOID(b))) {
+    *result = VM_BOOL(0);
+    return;
+  }
+  VMValue x = a, y = b;
+  if (sayi_islenen(&x) && sayi_islenen(&y)) {
+    vm_binary_op(vm, &x, &y, op, result);
+    return;
+  }
+  const char *ad = op == TOKEN_PLUS            ? "+"
+                   : op == TOKEN_MINUS         ? "-"
+                   : op == TOKEN_MULTIPLY      ? "*"
+                   : op == TOKEN_DIVIDE        ? "/"
+                   : op == TOKEN_MODULO        ? "%"
+                   : op == TOKEN_LESS          ? "<"
+                   : op == TOKEN_GREATER       ? ">"
+                   : op == TOKEN_LESS_EQUAL    ? "<="
+                                               : ">=";
+  const bool dizgi = IS_STRING(a) || IS_STRING(b);
+  char m[256];
+  snprintf(m, sizeof m,
+           tulpar::i18n::tr_en(
+               "Calisma Zamani Hatasi: '%s' islemi %s ile %s arasinda yapilamaz%s",
+               "Runtime Error: cannot apply '%s' to %s and %s%s"),
+           ad, deger_tur_adi(a), deger_tur_adi(b),
+           dizgi ? tulpar::i18n::tr_en(" (once toInt/toFloat ile sayiya cevirin)",
+                                       " (convert with toInt/toFloat first)")
+                 : "");
+  *result = sirala ? VM_BOOL(0) : VM_INT(0);
+  aot_runtime_error(m);
+}
+
 // Helper for binary operations with mixed types
 // Corresponds to BINARY_OP macro in vm.c
 void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
@@ -3817,7 +3905,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
         *result = aot_string_concat_fast(a, b);
         return;
       }
-      *result = VM_INT(0);
+      ikili_islem_yedek(vm, a, b, op_token, result);
       return;
     }
     }
@@ -3837,7 +3925,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
       *result = VM_FLOAT(AS_FLOAT(a) - (double)AS_INT(b));
       return;
     default:
-      *result = VM_INT(0);
+      ikili_islem_yedek(vm, a, b, op_token, result);
       return;
     }
 
@@ -3856,7 +3944,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
       *result = VM_FLOAT(AS_FLOAT(a) * (double)AS_INT(b));
       return;
     default:
-      *result = VM_INT(0);
+      ikili_islem_yedek(vm, a, b, op_token, result);
       return;
     }
 
@@ -3886,7 +3974,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
       *result = VM_FLOAT(AS_FLOAT(a) / (double)AS_INT(b));
       return;
     default:
-      *result = VM_INT(0);
+      ikili_islem_yedek(vm, a, b, op_token, result);
       return;
     }
 
@@ -3919,7 +4007,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
       *result = VM_FLOAT(fmod(AS_FLOAT(a), (double)AS_INT(b)));
       return;
     default:
-      *result = VM_INT(0);
+      ikili_islem_yedek(vm, a, b, op_token, result);
       return;
     }
 
@@ -3943,7 +4031,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
         *result = VM_BOOL(strcmp(AS_STRING(a)->chars, AS_STRING(b)->chars) < 0);
         return;
       }
-      *result = VM_BOOL(0);
+      ikili_islem_yedek(vm, a, b, op_token, result);
       return;
     }
 
@@ -3966,7 +4054,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
         *result = VM_BOOL(strcmp(AS_STRING(a)->chars, AS_STRING(b)->chars) > 0);
         return;
       }
-      *result = VM_BOOL(0);
+      ikili_islem_yedek(vm, a, b, op_token, result);
       return;
     }
 
@@ -3989,7 +4077,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
         *result = VM_BOOL(strcmp(AS_STRING(a)->chars, AS_STRING(b)->chars) <= 0);
         return;
       }
-      *result = VM_BOOL(0);
+      ikili_islem_yedek(vm, a, b, op_token, result);
       return;
     }
 
@@ -4012,7 +4100,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
         *result = VM_BOOL(strcmp(AS_STRING(a)->chars, AS_STRING(b)->chars) >= 0);
         return;
       }
-      *result = VM_BOOL(0);
+      ikili_islem_yedek(vm, a, b, op_token, result);
       return;
     }
 
@@ -4769,11 +4857,28 @@ VMValue vm_get_element(VMValue target, VMValue index) {
     if (IS_INT(index)) {
       return vm_array_get(AS_ARRAY(target), idx_doyur(AS_INT(index)));
     }
-    // Array indexed by a non-int (string) key has no such entry — return 0
-    // silently, matching how a missing object key behaves. (A Wings handler
-    // that returns a raw list makes the dispatcher probe result["_stream"] /
-    // ["_status"] on an array; that should be a quiet "absent", not an error.)
-    return VM_INT(0);
+    // `_` ile baslayan anahtar ic isarettir: ham liste donduren bir Wings
+    // isleyicisinde gonderici result["_stream"] / ["_status"] yoklar; bu
+    // sessiz "yok"tur. Baska her ad hatadir: `xs.length` 2026-12-28'e kadar
+    // sessizce 0 okunuyor, `i < xs.length` dongusu hic donmuyordu.
+    if (IS_STRING(index)) {
+      const char *k = AS_STRING(index)->chars;
+      if (k[0] == '_') return VM_INT(0);
+      char m[256];
+      const bool uzunluk = !strcmp(k, "length") || !strcmp(k, "size") ||
+                           !strcmp(k, "count") || !strcmp(k, "len");
+      snprintf(m, sizeof m,
+               tulpar::i18n::tr_en(
+                   "Calisma Zamani Hatasi: dizinin '%.80s' adli alani yok%s",
+                   "Runtime Error: an array has no field '%.80s'%s"),
+               k,
+               uzunluk ? tulpar::i18n::tr_en(" (uzunluk icin len(x))",
+                                             " (use len(x) for the length)")
+                       : "");
+      aot_runtime_error(m);
+      return VM_INT(0);
+    }
+    // bool/null dizin: asagidaki genel hataya duser.
   } else if (IS_DILIM(target)) {
     return IS_INT(index) ? dilim_dizgi(AS_DILIM(target), AS_INT(index)) : VM_INT(0);
   } else if (IS_OBJECT(target)) {
@@ -5500,7 +5605,15 @@ void aot_array_push(VMValue *arr_ptr, VMValue *item_ptr) {
     // deep-copied so it outlives the per-request arena_restore.
     item = wb_persist_escape((Obj *)arr, item);
     arr_ekle(arr, item);
+    return;
   }
+  // Eskiden sessizce kayboluyordu (`json j; push(j, 1);` -> j hala 0).
+  char m[192];
+  snprintf(m, sizeof m,
+           tulpar::i18n::tr_en("Calisma Zamani Hatasi: push() dizi bekler, %s geldi",
+                               "Runtime Error: push() expects an array, got %s"),
+           deger_tur_adi(arr_val));
+  aot_runtime_error(m);
 }
 
 // pop(array) -> VMValue
@@ -12706,121 +12819,121 @@ void aot_math_abs(VMValue *result, VMValue *v_ptr) {
 }
 
 VMValue aot_math_sqrt(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(sqrt(val));
 }
 
 VMValue aot_math_pow(VMValue base, VMValue exp) {
-  double b = IS_INT(base) ? (double)AS_INT(base) : AS_FLOAT(base);
-  double e = IS_INT(exp) ? (double)AS_INT(exp) : AS_FLOAT(exp);
+  double b = sayi_argumani(base);
+  double e = sayi_argumani(exp);
   return VM_FLOAT(pow(b, e));
 }
 
 VMValue aot_math_floor(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(floor(val));
 }
 
 VMValue aot_math_ceil(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(ceil(val));
 }
 
 VMValue aot_math_round(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(round(val));
 }
 
 VMValue aot_math_sin(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(sin(val));
 }
 
 VMValue aot_math_cos(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(cos(val));
 }
 
 VMValue aot_math_tan(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(tan(val));
 }
 
 VMValue aot_math_asin(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(asin(val));
 }
 
 VMValue aot_math_acos(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(acos(val));
 }
 
 VMValue aot_math_atan(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(atan(val));
 }
 
 VMValue aot_math_atan2(VMValue y, VMValue x) {
-  double yv = IS_INT(y) ? (double)AS_INT(y) : AS_FLOAT(y);
-  double xv = IS_INT(x) ? (double)AS_INT(x) : AS_FLOAT(x);
+  double yv = sayi_argumani(y);
+  double xv = sayi_argumani(x);
   return VM_FLOAT(atan2(yv, xv));
 }
 
 VMValue aot_math_exp(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(exp(val));
 }
 
 VMValue aot_math_log(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(log(val));
 }
 
 VMValue aot_math_log10(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(log10(val));
 }
 
 VMValue aot_math_log2(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(log2(val));
 }
 
 VMValue aot_math_sinh(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(sinh(val));
 }
 
 VMValue aot_math_cosh(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(cosh(val));
 }
 
 VMValue aot_math_tanh(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(tanh(val));
 }
 
 VMValue aot_math_cbrt(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(cbrt(val));
 }
 
 VMValue aot_math_hypot(VMValue x, VMValue y) {
-  double xv = IS_INT(x) ? (double)AS_INT(x) : AS_FLOAT(x);
-  double yv = IS_INT(y) ? (double)AS_INT(y) : AS_FLOAT(y);
+  double xv = sayi_argumani(x);
+  double yv = sayi_argumani(y);
   return VM_FLOAT(hypot(xv, yv));
 }
 
 VMValue aot_math_trunc(VMValue v) {
-  double val = IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+  double val = sayi_argumani(v);
   return VM_FLOAT(trunc(val));
 }
 
 VMValue aot_math_fmod(VMValue x, VMValue y) {
-  double xv = IS_INT(x) ? (double)AS_INT(x) : AS_FLOAT(x);
-  double yv = IS_INT(y) ? (double)AS_INT(y) : AS_FLOAT(y);
+  double xv = sayi_argumani(x);
+  double yv = sayi_argumani(y);
   return VM_FLOAT(fmod(xv, yv));
 }
 
@@ -12992,8 +13105,8 @@ VMValue aot_math_mod(VMValue a, VMValue b) {
         "Runtime Error: mod() expects numbers"));
     return VM_INT(0);
   }
-  double av = IS_INT(a) ? (double)AS_INT(a) : AS_FLOAT(a);
-  double bv = IS_INT(b) ? (double)AS_INT(b) : AS_FLOAT(b);
+  double av = sayi_argumani(a);
+  double bv = sayi_argumani(b);
   return VM_FLOAT(fmod(av, bv));
 }
 
@@ -13030,8 +13143,8 @@ VMValue aot_math_randint_ptr(VMValue *min_ptr, VMValue *max_ptr) {
 }
 
 VMValue aot_math_min(VMValue a, VMValue b) {
-  double av = IS_INT(a) ? (double)AS_INT(a) : AS_FLOAT(a);
-  double bv = IS_INT(b) ? (double)AS_INT(b) : AS_FLOAT(b);
+  double av = sayi_argumani(a);
+  double bv = sayi_argumani(b);
   return VM_FLOAT(av < bv ? av : bv);
 }
 
@@ -13042,8 +13155,8 @@ VMValue aot_math_min_ptr(VMValue *a_ptr, VMValue *b_ptr) {
 }
 
 VMValue aot_math_max(VMValue a, VMValue b) {
-  double av = IS_INT(a) ? (double)AS_INT(a) : AS_FLOAT(a);
-  double bv = IS_INT(b) ? (double)AS_INT(b) : AS_FLOAT(b);
+  double av = sayi_argumani(a);
+  double bv = sayi_argumani(b);
   return VM_FLOAT(av > bv ? av : bv);
 }
 
@@ -14047,6 +14160,43 @@ VMValue aot_range(VMValue endVal) {
   return VM_OBJ((Obj *)arr);
 }
 
+// range(bas, son[, adim]) — 2026-12-28. Eskiden fazla argumanlar dusuyor,
+// `range(1, 4)` sessizce [0] veriyordu. Negatif adim geriye sayar.
+extern "C" VMValue aot_range3_ptr(VMValue *bas, VMValue *son, VMValue *adim) {
+  if (!IS_INT(*bas) || !IS_INT(*son) || !IS_INT(*adim) || AS_INT(*adim) == 0) {
+    aot_runtime_error(tulpar::i18n::tr_en(
+        "Calisma Zamani Hatasi: range() tamsayi bekler ve adim 0 olamaz",
+        "Runtime Error: range() expects integers and a non-zero step"));
+    return VM_INT(0);
+  }
+  const int64_t b = AS_INT(*bas), s = AS_INT(*son), a = AS_INT(*adim);
+  // Isaretsiz fark: b/s uclarinda isaretli cikarma tasardi.
+  uint64_t n = 0;
+  if (a > 0 && s > b) n = ((uint64_t)s - (uint64_t)b - 1) / (uint64_t)a + 1;
+  else if (a < 0 && s < b) n = ((uint64_t)b - (uint64_t)s - 1) / (0 - (uint64_t)a) + 1;
+  if (n > INT32_MAX) {
+    aot_runtime_error(tulpar::i18n::tr_en("Calisma Zamani Hatasi: range() cok uzun",
+                                          "Runtime Error: range() is too long"));
+    return VM_INT(0);
+  }
+  VMValue r = aot_range(VM_INT((int64_t)n));
+  if (n == 0 || (b == 0 && a == 1)) return r;
+  ObjArray *arr = AS_ARRAY(r);
+  const int64_t son_eleman = b + (int64_t)(n - 1) * a;
+  if (arr->idata && b >= INT32_MIN && b <= INT32_MAX && son_eleman >= INT32_MIN &&
+      son_eleman <= INT32_MAX) {
+    for (uint64_t i = 0; i < n; i++) ((int32_t *)arr->idata)[i] = (int32_t)(b + (int64_t)i * a);
+    return r;
+  }
+  if (arr->idata) aot_arr_widen(arr);
+  if (arr->idata) {
+    for (uint64_t i = 0; i < n; i++) arr->idata[i] = b + (int64_t)i * a;
+  } else {
+    for (uint64_t i = 0; i < n; i++) arr_items(arr)[i] = VM_INT(b + (int64_t)i * a);
+  }
+  return r;
+}
+
 // SQLite yerlesikleri (db_*) src/vm/runtime_db.cpp'de — ayri derleme birimi
 // ki SQLite kullanmayan ikili 636 KB SQLite tasimasin (bkz. oradaki not).
 
@@ -14125,8 +14275,14 @@ VMValue aot_is_bool(VMValue v) { return VM_BOOL(IS_BOOL(v)); }
 VMValue aot_call_closure(ObjClosure *cls, VMValue *args, int argc) {
   VMValue result;
   result.type = VM_VAL_VOID;
-  if (!cls) {
-    aot_runtime_error("Calisma Zamani Hatasi: Null closure cagirildi");
+  // Adli fonksiyon degeri (`ap(kare, 5)` icinde `fn(n)`) dizgi nesnesidir;
+  // eskiden kapanis diye cozuluyor ve surec cokuyordu. call(fn, ..) ile ayni.
+  if (cls && cls->obj.type == OBJ_STRING)
+    return aot_call_dynamic_n(VM_OBJ((Obj *)cls), args, argc);
+  if (!cls || cls->obj.type != OBJ_CLOSURE) {
+    aot_runtime_error(tulpar::i18n::tr_en(
+        "Calisma Zamani Hatasi: cagrilan deger bir fonksiyon degil",
+        "Runtime Error: the called value is not a function"));
     return result;
   }
   if (cls->arity != argc) {

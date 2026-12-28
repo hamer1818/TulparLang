@@ -52,7 +52,7 @@ int[] a = array_fill(64, 0);
 for (int i = 0; i < 64; i = i + 1) { a[i] = i * 3; }
 var b = [1, 7, "x"];
 var r = 0;
-for (int rep = 0; rep < 3; rep = rep + 1) { r = r + f(a, 64, "k", b, "abc"); }
+for (int rep = 0; rep < 3; rep = rep + 1) { r = r + f(a, 64, "_k", b, "abc"); }
 int c = 0;
 for (int i = 0; i < 64; i = i + 1) { c = c + a[i]; }
 print(r);
