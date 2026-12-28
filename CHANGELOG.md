@@ -13,6 +13,11 @@ tag still works;
 
 ## [Unreleased]
 
+### Hızlandı — büyük sözlükler
+
+- Büyük `json` sözlüğünün tabloları Linux'ta 2 MB'lık sayfalar istiyor, anahtar karşılaştırması satır içi. 1 milyon
+  dizgi anahtarlı ekleme + arama (`benchmarks/fair/hashmap`) aynı makinede 280 → 187 ms, C 237 ms; bellek aynı (66 MB).
+
 ### Eklendi — döngüde kendiliğinden bellek geri alma
 
 - Turda kurulan geçici dizgi, dizi ve nesneler her turda bırakılıyor; `@frame` yazmak gerekmiyor.
