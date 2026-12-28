@@ -6,6 +6,7 @@
 #include "../common/platform.h"
 #include "../common/platform_sockets.h"
 #include "../common/platform_threads.h"
+#include "../common/platform_batch_send.h"
 #include "../pkg/sha256.hpp"
 #include "../../runtime/tulpar_gzip.h"
 #include "vm.hpp"
@@ -11436,7 +11437,102 @@ static int http_out_flush(int64_t fd, HttpOut &o) {
   }
   return 0;
 }
+
+// ---- TOPLU GONDERIM (2026-12-28) --------------------------------------------
+// Keep-alive yanitlari turun sonuna (http_poll) kadar biriktirilir ve tek
+// cekirdek gecisiyle gonderilir (platform_batch_send.h). Halka acilamiyorsa
+// hicbir sey biriktirilmez. Hazir bir yaniti yavas bir handler'in arkasinda
+// bekletmemek icin:
+//   * bir istek HTTP_TOPLU_YAVAS_MS'den uzun surduyse sonraki
+//     HTTP_TOPLU_SOGUMA istek biriktirilmez;
+//   * ilk biriken yanit HTTP_TOPLU_YAVAS_MS'den uzun beklediyse ya da
+//     HTTP_TOPLU_ADET / HTTP_TOPLU_BAYT dolduysa tur bitmeden gonderilir.
+// Buyuk yanitlar biriktirilmez: kazanc gecis basina, kopya bayt basina.
+#define HTTP_TOPLU_ADET 64
+#define HTTP_TOPLU_BAYT (256 * 1024)
+#define HTTP_TOPLU_TEK_BAYT (16 * 1024)
+#define HTTP_TOPLU_YAVAS_MS 0.2
+#define HTTP_TOPLU_SOGUMA 1024
+struct HttpToplu {
+  struct Oge {
+    int64_t fd;
+    size_t off, len;
+  };
+  std::vector<Oge> ogeler;
+  std::string veri;
+  double ilk = 0.0;         // ilk biriken yanitin ani
+  double istek_basi = 0.0;  // islenen istegin okundugu an
+  int soguma = 0;
+};
+// Isaretci (deger degil): exit() thread_local yikicilarini atexit'ten once
+// kosar, son bosaltma gecerli bellege dokunmali.
+static thread_local HttpToplu *g_http_toplu = nullptr;
+
+static void http_toplu_bosalt() {
+  HttpToplu *t = g_http_toplu;
+  if (!t || t->ogeler.empty()) return;
+  const size_t n = t->ogeler.size();
+  TulparSendItem it[HTTP_TOPLU_ADET];
+  for (size_t i = 0; i < n; i++) {
+    it[i].fd = t->ogeler[i].fd;
+    it[i].buf = t->veri.data() + t->ogeler[i].off;
+    it[i].len = t->ogeler[i].len;
+    it[i].sent = 0;
+  }
+  tulpar_socket_send_batch(it, n);
+  for (size_t i = 0; i < n; i++) {
+    if (it[i].sent < 0) {
+      // Baglanti olmus: http_poll onu HUP ile bildirir, dongu kapatir.
+      tulpar_socket_shutdown_both((tulpar_socket)it[i].fd);
+    } else if ((size_t)it[i].sent < it[i].len) {
+      HttpOut o;
+      o.data.assign(it[i].buf + it[i].sent, it[i].len - (size_t)it[i].sent);
+      http_out_map().emplace(it[i].fd, std::move(o));
+    }
+  }
+  t->ogeler.clear();
+  t->veri.clear();
+}
+
+// true: yanit biriktirildi (ya da birikenlerle birlikte gonderildi).
+static bool http_toplu_ekle(int64_t fd, const char *p, size_t len) {
+  HttpToplu *t = g_http_toplu;
+  if (!t) return false;
+  const double simdi = tulpar_clock_ms();
+  if (simdi - t->istek_basi > HTTP_TOPLU_YAVAS_MS) t->soguma = HTTP_TOPLU_SOGUMA;
+  if (t->soguma > 0 || len > HTTP_TOPLU_TEK_BAYT) {
+    if (t->soguma > 0) t->soguma--;
+    http_toplu_bosalt();
+    return false;
+  }
+  if (t->ogeler.empty()) t->ilk = simdi;
+  t->ogeler.push_back({fd, t->veri.size(), len});
+  t->veri.append(p, len);
+  if (t->ogeler.size() >= HTTP_TOPLU_ADET || t->veri.size() >= HTTP_TOPLU_BAYT ||
+      simdi - t->ilk > HTTP_TOPLU_YAVAS_MS)
+    http_toplu_bosalt();
+  return true;
+}
+
+// http_poll donen iplik biriktirebilir; ilk cagrida halka denenir.
+static void http_toplu_baslat() {
+  static thread_local bool denendi = false;
+  if (denendi) return;
+  denendi = true;
+  if (!tulpar_socket_batch_available()) return;
+  g_http_toplu = new HttpToplu();
+  // Handler exit() cagirirsa ayni turda hazirlanmis yanitlar kaybolmasin.
+  static std::once_flag once;
+  std::call_once(once, [] { atexit(http_toplu_bosalt); });
+}
+
 static void http_out_forget(int64_t fd) {
+  if (g_http_toplu)
+    for (const auto &o : g_http_toplu->ogeler)
+      if (o.fd == fd) {
+        http_toplu_bosalt();
+        break;
+      }
   if (g_http_out) g_http_out->erase(fd);
 }
 
@@ -11453,6 +11549,8 @@ VMValue aot_http_send_queued_ptr(VMValue *fdv, VMValue *datav, VMValue *closev) 
     it->second.close_after = it->second.close_after || close_after;
     return VM_INT(1);
   }
+  if (!close_after && http_toplu_ekle(fd, str->chars, (size_t)str->length))
+    return VM_INT(0);
   HttpOut o;
   o.data.assign(str->chars, (size_t)str->length);
   int r = http_out_flush(fd, o);
@@ -11465,6 +11563,7 @@ VMValue aot_http_send_queued_ptr(VMValue *fdv, VMValue *datav, VMValue *closev) 
 
 // Kuyrukta bekleyen cikti bayti (gozlem/test icin).
 VMValue aot_http_send_pending_ptr(VMValue *fdv) {
+  http_toplu_bosalt();
   if (!g_http_out) return VM_INT(0);
   if (fdv && IS_INT(*fdv)) {
     auto it = g_http_out->find(AS_INT(*fdv));
@@ -11682,6 +11781,8 @@ VMValue aot_http_loop_register_ptr(VMValue *serverv) {
 
 VMValue aot_http_poll_ptr(VMValue *fdsv, VMValue *msv) {
   kabul_mesgul(0);
+  http_toplu_baslat();
+  http_toplu_bosalt();
   if (g_log_dirty) {  // ertelenen erisim logu: beklemeden once bosalt
     g_log_dirty = false;
     fflush(stdout);
@@ -11824,6 +11925,8 @@ VMValue aot_http_recv_ready_ptr(VMValue *fdv, VMValue *maxv) {
 
   if (st.needed > 0 && (int)st.buf.size() >= st.needed) {
     g_kabul_ben.unut(key);
+    if (g_http_toplu)
+      g_http_toplu->istek_basi = progressed ? st.last : tulpar_clock_ms();
     kabul_mesgul(1);  // istek islenecek: bu dongu http_poll'a donene dek kabul adayi degil
     ObjString *res = aot_allocate_string(st.buf.data(), st.needed);
     if ((int)st.buf.size() > st.needed) {
