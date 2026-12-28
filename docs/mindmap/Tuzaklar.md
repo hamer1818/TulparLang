@@ -2865,3 +2865,13 @@ geçiyordu. Artık gövdesi ve kaydı olmayan ad "fonksiyon bulunamadı". **Kura
 bildirdiğini de sor. Kapı: `tests/check_json.py` (`ic_c_adi`).
 **Aynı turda:** bulunamayan `import` mesaj basıp çıkış 0 dönüyordu (`had_error` kurulmamış). Tanı basan her yer
 `report_codegen_error` / `report_plain_error` kullanmalı; ham `fprintf(stderr)` ne sayılır ne de JSON'a girer.
+
+## 7at. Çekirdekten önden aldığın baytı "sonra okurum" diye bırakma — poll bir daha haber vermez (2026-12-28)
+
+Wings toplu okuması hazır bağlantıların baytlarını `http_poll` içinde çekiyordu. Hazır döngü hepsini aynı turda
+tükettiği için bütün kapılar yeşildi; turda tek bağlantıya bakan bir `http_poll` döngüsünde diğerlerinin isteği
+kayboldu, istemci sonsuza dek bekledi. **Kural:** önden okuma bir tampon sahipliğidir: (1) tüketilmeyen bayt "hazır"
+sayılmalı, (2) aynı fd'yi okuyan **her** yol önce o tampona bakmalı.
+**Aynı turda:** art arda gelen isteğin kalanı ayrı bir ayrıştırma yolundan geçiyor, `max_body` orada denetlenmiyordu
+(413 yerine 200; `main`'de 2026-11-26'dan beri). Sınır denetimi olan ayrıştırmanın ikinci kopyasını yazma.
+Kapı: `tests/wings_toplu_gonderim_smoke.py`. [[Wings Serve Modes]]

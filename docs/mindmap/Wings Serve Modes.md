@@ -90,6 +90,19 @@ geçişti (`finish_task_switch`). Keep-alive yanıtları artık tur sonuna kadar
 - `exit()` çağıran handler: birikenler `atexit`'te boşaltılır. İşaretçi TLS şart, değer TLS o anda yıkılmış olur.
 - Kapı `tests/wings_toplu_gonderim_smoke.py`: `SIGSTOP` ile istekler aynı tura düşürülür.
 
+### Toplu okuma (2026-12-28)
+`http_poll`'un hazır dediği bağlantıların istekleri de tek `io_uring_enter` ile okunur; `http_recv_ready` sokete gitmeden
+önce bu tampona bakar (`runtime_bindings.cpp` "TOPLU OKUMA"). İstek yolunda ayrıca: tek geçişli başlık araması
+(`http_header_ci`), `sprintf`'siz istemci adresi, sessiz sunucuda saat yok, küçük nesnede ilk harf elemesi.
+
+- `/ping` 271k → **313k** RPS, 200 bağlantıda 302k → **365k**; tablo `benchmarks/WINGS_STRESS.md`.
+- Yalnız bu iplikte daha önce `http_recv_ready` ile okunmuş ve yarım isteği olmayan bağlantılar önden okunur.
+- **Önden okunan bayt çekirdekte artık yok:** çağıran o turda okumazsa poll bir daha haber vermez. İlk sürüm bunu
+  kaybediyordu (istemci sonsuza dek bekler, → [[Tuzaklar]] 7at). Şimdi sonraki `http_poll` girişinde bekleyen istek olur;
+  `socket_receive`, WebSocket ve `http_recv_request` de önce elde bekleyen baytlara bakar (`http_soket_oku`).
+- Bekleyen baytlar yeni okunmuş gibi ayrıştırılır; ayrı ayrıştırma yolu `max_body` denetimini atlıyordu (ardışık istek).
+- Kapı aynı dosya; dört sabotajda (iade yok, yuva karışık, okuyucu bakmıyor, sınır atlanıyor) kırmızı.
+
 ### Gecikme histogramı (2026-11-26, Ryzen 7 9800X3D, `tools/wings_gecikme.py`)
 32 keep-alive istemci × 200 `GET /ping`; **kötü** = aynı yük + 2 yavaş okuyucu (8 MB isteyip
 okumayan) + 2 slowloris. Çalışma başına 10 s tavan. İstemci Python: mutlak RPS istemcinin
