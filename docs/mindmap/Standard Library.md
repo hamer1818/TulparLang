@@ -23,7 +23,8 @@ uzunluk ya da depo türü değiştiyse yazılmaz ve hata verilir.
 Struct dizisi (`P[]` değişkeni + lambda): `codegen_struct_sort` karşılaştırıcıyı **ikinci kez**, parametreleri ham eleman
 işaretçisi olan bir işlev olarak üretir; `aot_sort_struct_ptr` dizinin gerçekten o struct'ın dizisi olduğunu sınayıp
 kullanır, değilse kutulu kapanışla `aot_sort_ptr`'a düşer (1M: 3000 → 96 ms, C 161 ms). Tipsiz parametre yalnız alan
-okumasında (`a.x`) kullanılıyorsa seçilir; başka kullanım, iç içe lambda ve **adlı** karşılaştırıcı hâlâ kutulu (yavaş) yolda.
+okumasında (`a.x`) kullanılıyorsa seçilir; başka kullanım ve iç içe lambda kutulu (yavaş) yolda. **Adlı** işlevde bildirimin lambda kopyası üretilir; gövde çağrı
+yerinin kapsamında üretildiği için oradaki bir yerelin adını anan işlev (golgeleme olurdu) yavaş yolda kalır.
 
 ## Yeni modül eklemek
 1. `lib/<ad>.tpr` oluştur

@@ -815,6 +815,9 @@ std::unique_ptr<ASTNode> Parser::parse_statement() {
     return parse_expression_statement();
 }
 
+static std::string enum_variant_text(const std::string& enum_name, const std::string& member,
+                                     const std::vector<Parser::EnumPayload>& payload);
+
 std::unique_ptr<ASTNode> Parser::parse_variable_decl() {
     SourceLocation loc(current().line(), current().column());
 
@@ -903,6 +906,15 @@ std::unique_ptr<ASTNode> Parser::parse_variable_decl() {
               name +
               tulpar::i18n::tr_en(" = ...;'", " = ...;'"));
     }
+
+    // Veri tasiyan enum'un "sifir"i yok; hangi uye oldugu soylenmeli.
+    if (type == TYPE_CUSTOM && !initializer && custom_type_name && data_enum(*custom_type_name))
+        error("'" + name + "'" +
+              tulpar::i18n::tr_en(": veri tasiyan enum degiskeni baslangic degeri ister, or. ",
+                                  ": a data-carrying enum variable needs an initial value, e.g. ") +
+              enum_variant_text(*custom_type_name,
+                                data_enum(*custom_type_name)->members[0].first,
+                                data_enum(*custom_type_name)->payloads[0]));
 
     expect(TOKEN_SEMICOLON, "Expected ';' after variable declaration");
 
@@ -1598,6 +1610,32 @@ static long long enum_int_literal(const std::string& tok) {
     }
 }
 
+// Yuk tipinin metni; bazi tokenlerin degeri bos olabilir. Temel tiplerin
+// Turkce/Ingilizce yazimi ayni yuvayi paylassin diye tek ada iner.
+static std::string enum_token_text(const Token& t) {
+    switch (t.type()) {
+        case TOKEN_INT_TYPE: return "int";
+        case TOKEN_FLOAT_TYPE: return "float";
+        case TOKEN_STR_TYPE: return "str";
+        case TOKEN_BOOL_TYPE: return "bool";
+        case TOKEN_JSON_TYPE: return "json";
+        case TOKEN_ARRAY_TYPE: return "array";
+        case TOKEN_VAR: return "var";
+        case TOKEN_ARRAY_INT: return "arrayInt";
+        case TOKEN_ARRAY_FLOAT: return "arrayFloat";
+        case TOKEN_ARRAY_STR: return "arrayStr";
+        case TOKEN_ARRAY_BOOL: return "arrayBool";
+        case TOKEN_ARRAY_JSON: return "arrayJson";
+        case TOKEN_LBRACKET: return "[";
+        case TOKEN_RBRACKET: return "]";
+        case TOKEN_LESS: return "<";
+        case TOKEN_GREATER: return ">";
+        case TOKEN_COMMA: return ",";
+        case TOKEN_DOT: return ".";
+        default: return t.value().empty() ? std::string("?") : t.value();
+    }
+}
+
 // Token dizisindeki ust duzey `enum AD { ... }` kaliplarini topla (hata
 // vermez). `decl_base` yerel dosyada 0 (decl_token = token indeksi); import
 // edilen modulde SIZE_MAX (hicbir yerel bildirimle eslesmez).
@@ -1618,6 +1656,36 @@ static void collect_enums(const std::vector<Token>& toks,
             const std::string member = toks[j].value();
             long long val = next;
             j++;
+            // `Daire(float r, Dusman[] ds)` — yuk listesi. Alan = virgule
+            // kadar tokenler; sonuncusu ad, oncesi tip metni. Bozuk bicimde
+            // erken biter; parse_data_enum_body raporlar.
+            info.payloads.emplace_back();
+            if (j < n && toks[j].type() == TOKEN_LPAREN) {
+                info.carries = true;
+                std::unordered_map<std::string, int> used;
+                int depth = 0;
+                std::string type_text, last;
+                auto flush = [&]() {
+                    if (last.empty()) return;
+                    const std::string slot =
+                        "$" + type_text + std::to_string(used[type_text]++);
+                    info.payloads.back().push_back({type_text, last, slot});
+                    type_text.clear();
+                    last.clear();
+                };
+                for (j++; j < n; j++) {
+                    const TulparTokenType t = toks[j].type();
+                    if (t == TOKEN_RPAREN || t == TOKEN_LBRACE || t == TOKEN_RBRACE ||
+                        t == TOKEN_SEMICOLON || t == TOKEN_EOF) break;
+                    if (t == TOKEN_LESS) depth++;
+                    if (t == TOKEN_GREATER) depth--;
+                    if (t == TOKEN_COMMA && depth == 0) { flush(); continue; }
+                    type_text += last;
+                    last = enum_token_text(toks[j]);
+                }
+                flush();
+                if (j < n && toks[j].type() == TOKEN_RPAREN) j++;
+            }
             if (j < n && toks[j].type() == TOKEN_ASSIGN) {
                 j++;
                 bool neg = false;
@@ -1687,14 +1755,10 @@ std::string g_import_dir;
 // ayristirma kendi import'larini yeniden tarar; kaynak ayniysa (ozet) sonuc
 // yeniden kullanilir. Anahtar dizin + ad — LSP'de dosya degisince ozet tutmaz
 // ve yeniden sozcuklenir.
-struct ScanEnum {
-    std::vector<std::pair<std::string, long long>> members;
-    size_t decl_token = 0;
-};
 struct ImportedEnumScan {
     bool filled = false;
     size_t src_hash = 0;
-    std::vector<std::pair<std::string, ScanEnum>> enums;
+    std::vector<std::pair<std::string, Parser::EnumInfo>> enums;
     std::vector<Parser::RawTupleSig> tuple_sigs;   // K030
     std::vector<std::string> imports;
     std::string dir;
@@ -1796,7 +1860,7 @@ void Parser::prescan_imported_enums() {
         for (const auto& e : scan.enums) {
             if (enums_.count(e.first)) continue;  // yerel / ilk gelen kazanir
             EnumInfo info;
-            info.members = e.second.members;
+            info = e.second;
             info.decl_token = SIZE_MAX;
             enums_[e.first] = std::move(info);
         }
@@ -1809,7 +1873,276 @@ void Parser::prescan_imported_enums() {
 }
 
 bool Parser::is_enum_name(const std::string& name) const {
-    return enums_.find(name) != enums_.end();
+    auto it = enums_.find(name);
+    return it != enums_.end() && !it->second.carries;
+}
+
+// ---- VERI TASIYAN ENUM (2026-12-28) — bkz. parser.hpp EnumPayload ----------
+const Parser::EnumInfo* Parser::data_enum(const std::string& name) const {
+    auto it = enums_.find(name);
+    return it != enums_.end() && it->second.carries ? &it->second : nullptr;
+}
+
+std::string Parser::enum_tag_field(const std::string& name, const EnumInfo& info) {
+    std::string out = "$" + name;
+    for (size_t i = 0; i < info.members.size(); i++) {
+        out += ";" + info.members[i].first;
+        if (i < info.payloads.size())
+            for (const auto& p : info.payloads[i]) out += " " + p.name + " " + p.slot;
+    }
+    return out;
+}
+
+// `Daire(float r)` — hata metinlerinde uyenin bildirimdeki yazimi.
+static std::string enum_variant_text(const std::string& enum_name, const std::string& member,
+                                     const std::vector<Parser::EnumPayload>& payload) {
+    std::string out = enum_name + "." + member;
+    if (payload.empty()) return out;
+    out += "(";
+    for (size_t i = 0; i < payload.size(); i++)
+        out += (i ? ", " : "") + payload[i].type_text + " " + payload[i].name;
+    return out + ")";
+}
+
+static size_t enum_member_index(const Parser::EnumInfo& info, const std::string& member) {
+    size_t i = 0;
+    while (i < info.members.size() && info.members[i].first != member) i++;
+    return i;
+}
+
+// `{` tuketildi. Uretilenler: EnumDecl (LSP/doc) + TypeDecl + kol basina bir
+// kurucu fonksiyon; son ikisi pending_after_ ile ayni duzeye eklenir.
+// Kurucu, parametre tiplerini aynen tasidigi icin sayi/tip denetimi olagan
+// cagri denetimidir. Skaler olmayan yuk `json` yuvada durur: kendini iceren
+// enum (`Topla(Ifade sol, Ifade sag)`) boyle mumkun.
+std::unique_ptr<ASTNode> Parser::parse_data_enum_body(const std::string& name, SourceLocation loc,
+                                                      size_t decl_tok) {
+    using tulpar::i18n::tr_en;
+    const EnumInfo info = *data_enum(name);
+    if (user_type_declared(name))
+        error("'" + name + "'" + tr_en(" hem struct hem enum olarak tanimlandi",
+                                       " is defined both as a struct and as an enum"));
+    const std::string tag = enum_tag_field(name, info);
+    EnumDecl decl(name, loc);
+    TypeDecl td(name, loc);
+    auto add_field = [&](const std::string& fname, DataType t) {
+        td.field_names.push_back(fname);
+        td.field_types.push_back(t);
+        td.field_custom_types.push_back(std::nullopt);
+        td.field_defaults.push_back(nullptr);
+    };
+    add_field(tag, TYPE_INT);
+    std::vector<std::unique_ptr<ASTNode>> ctors;
+
+    while (!check(TOKEN_RBRACE) && !is_at_end()) {
+        Token member = expect(TOKEN_IDENTIFIER,
+                              "enum uyesi adi bekleniyordu / Expected enum member name");
+        const SourceLocation mloc(member.line(), member.column());
+        for (const auto& m : decl.members)
+            if (m.first == member.value())
+                error("'" + name + "' sayiminda '" + member.value() +
+                      "' uyesi yinelendi / duplicate enum member '" + member.value() + "' in '" +
+                      name + "'");
+        const size_t idx = decl.members.size();
+        std::vector<Parameter> params;
+        if (match(TOKEN_LPAREN)) {
+            if (check(TOKEN_RPAREN))
+                error("'" + member.value() + "'" +
+                      tr_en(": bos yuk listesi; veri tasimayan uyeyi parantezsiz yaz",
+                            ": empty payload; write a member without data without parentheses"));
+            do {
+                std::optional<std::string> custom;
+                if (check(TOKEN_IDENTIFIER)) custom = current().value();
+                const DataType t = parse_type();
+                if (last_type_qualified_ && t == TYPE_CUSTOM) custom = last_type_custom_name_;
+                if (t != TYPE_CUSTOM) custom.reset();
+                if (!check(TOKEN_IDENTIFIER))
+                    error("'" + member.value() + "'" +
+                          tr_en(": her yuk alani ad ister, or. `Daire(float r)`",
+                                ": every payload field needs a name, e.g. `Circle(float r)`"));
+                Parameter par(current().value(), t);
+                advance();
+                par.custom_type = std::move(custom);
+                par.enum_type = last_type_enum_name_;
+                par.elem_custom_type = is_array_type(t) ? last_type_custom_name_ : std::nullopt;
+                for (const auto& q : params)
+                    if (q.name == par.name)
+                        error("'" + member.value() + "': '" + par.name + "'" +
+                              tr_en(" alani yinelendi", " is declared twice"));
+                params.push_back(std::move(par));
+            } while (match(TOKEN_COMMA));
+            expect(TOKEN_RPAREN, "Expected ')' after enum payload");
+        }
+        if (check(TOKEN_ASSIGN))
+            error("'" + name + "'" +
+                  tr_en(" veri tasiyan bir enum; uyelerine sayi atanamaz",
+                        " carries data; its members cannot be given numbers"));
+        if (idx >= info.payloads.size() || info.payloads[idx].size() != params.size())
+            error(tr_en("enum yuku anlasilamadi", "could not understand the enum payload"));
+
+        // func Sekil.Daire(float r): Sekil { Sekil $e = {tag: 0, $float0: r}; return $e; }
+        std::vector<std::pair<std::string, std::unique_ptr<ASTNode>>> fields;
+        fields.emplace_back(tag, std::make_unique<ASTNode>(IntLiteral((long long)idx, mloc)));
+        for (size_t i = 0; i < params.size(); i++) {
+            const std::string& slot = info.payloads[idx][i].slot;
+            const DataType t = params[i].type;
+            const bool scalar =
+                t == TYPE_INT || t == TYPE_FLOAT || t == TYPE_BOOL || t == TYPE_STRING;
+            if (std::find(td.field_names.begin(), td.field_names.end(), slot) ==
+                td.field_names.end())
+                add_field(slot, scalar ? t : TYPE_JSON);
+            fields.emplace_back(slot, std::make_unique<ASTNode>(Identifier(params[i].name, mloc)));
+        }
+        VariableDecl vd("$e", TYPE_CUSTOM,
+                        std::make_unique<ASTNode>(ObjectLiteral(std::move(fields), mloc)), mloc);
+        vd.custom_type = name;
+        std::vector<std::unique_ptr<ASTNode>> body;
+        body.push_back(std::make_unique<ASTNode>(std::move(vd)));
+        body.push_back(std::make_unique<ASTNode>(
+            ReturnStatement(std::make_unique<ASTNode>(Identifier("$e", mloc)), mloc)));
+        FunctionDecl fn(name + "." + member.value(), std::move(params), TYPE_CUSTOM,
+                        std::make_unique<ASTNode>(Block(std::move(body), mloc)), mloc);
+        fn.return_custom_type = name;
+        ctors.push_back(std::make_unique<ASTNode>(std::move(fn)));
+
+        decl.members.emplace_back(member.value(), (long long)idx);
+        if (!match(TOKEN_COMMA)) break;
+    }
+    expect(TOKEN_RBRACE, "enum govdesinden sonra '}' bekleniyordu / Expected '}' after enum body");
+    match(TOKEN_SEMICOLON);
+    enums_[name].decl_token = decl_tok;
+    pending_after_.push_back(std::make_unique<ASTNode>(std::move(td)));
+    for (auto& c : ctors) pending_after_.push_back(std::move(c));
+    return std::make_unique<ASTNode>(std::move(decl));
+}
+
+// `Sekil.Daire` okundu, imlec sonrasinda.
+std::unique_ptr<ASTNode> Parser::parse_enum_constructor(const std::string& name,
+                                                        const EnumInfo& info, const Token& member,
+                                                        SourceLocation loc) {
+    using tulpar::i18n::tr_en;
+    const size_t idx = enum_member_index(info, member.value());
+    if (idx >= info.members.size())
+        error("'" + name + "' sayiminda '" + member.value() + "' adli uye yok / enum '" + name +
+              "' has no member '" + member.value() + "'");
+    const auto& payload = info.payloads[idx];
+    const std::string shape = enum_variant_text(name, member.value(), payload);
+    std::vector<std::unique_ptr<ASTNode>> args;
+    if (payload.empty()) {
+        if (check(TOKEN_LPAREN))
+            error("'" + shape + "'" + tr_en(" veri tasimiyor; parantezsiz yaz",
+                                            " carries no data; write it without parentheses"));
+    } else {
+        if (!match(TOKEN_LPAREN))
+            error("'" + name + "." + member.value() + "'" +
+                  tr_en(" veri ister: ", " needs its data: ") + shape);
+        if (!check(TOKEN_RPAREN))
+            do args.push_back(parse_expression()); while (match(TOKEN_COMMA));
+        expect(TOKEN_RPAREN, "Expected ')' after arguments");
+        if (args.size() != payload.size())
+            error(shape + ": " + std::to_string(payload.size()) +
+                  tr_en(" deger bekleniyordu, ", " value(s) expected, got ") +
+                  std::to_string(args.size()) + tr_en(" verildi", "") + " at line " +
+                  std::to_string(loc.line));
+    }
+    return std::make_unique<ASTNode>(
+        FunctionCall(name + "." + member.value(), std::move(args), loc));
+}
+
+bool Parser::enum_pattern_ahead() const {
+    return current().type() == TOKEN_IDENTIFIER && data_enum(current().value()) &&
+           peek(1).type() == TOKEN_DOT;
+}
+
+// Alt desenler KATI: taninmayan bir ifade kodgen'de "hepsine uyar" sayilirdi.
+std::unique_ptr<ASTNode> Parser::parse_enum_pattern(
+    const std::function<std::unique_ptr<ASTNode>()>& sub_pattern, std::string* enum_name,
+    std::string* member_name, bool* irrefutable) {
+    using tulpar::i18n::tr_en;
+    const SourceLocation loc(current().line(), current().column());
+    const std::string name = current().value();
+    const EnumInfo& info = *data_enum(name);
+    advance();  // Sekil
+    advance();  // .
+    Token member = expect(TOKEN_IDENTIFIER, "Expected enum member name");
+    const size_t idx = enum_member_index(info, member.value());
+    if (idx >= info.members.size())
+        error("'" + name + "' sayiminda '" + member.value() + "' adli uye yok / enum '" + name +
+              "' has no member '" + member.value() + "'");
+    const auto& payload = info.payloads[idx];
+    const std::string shape = enum_variant_text(name, member.value(), payload);
+    bool all = true;
+    std::vector<std::pair<std::string, std::unique_ptr<ASTNode>>> fields;
+    fields.emplace_back(enum_tag_field(name, info),
+                        std::make_unique<ASTNode>(IntLiteral((long long)idx, loc)));
+    if (payload.empty()) {
+        if (check(TOKEN_LPAREN))
+            error("'" + shape + "'" + tr_en(" veri tasimiyor; parantezsiz yaz",
+                                            " carries no data; write it without parentheses"));
+    } else {
+        if (!match(TOKEN_LPAREN))
+            error("'" + name + "." + member.value() + "'" +
+                  tr_en(" deseni alanlarini ister (kullanmayacagini `_` ile gec): ",
+                        " pattern needs its fields (use `_` for the ones you skip): ") + shape);
+        size_t n = 0;
+        do {
+            const SourceLocation ploc(current().line(), current().column());
+            std::unique_ptr<ASTNode> sub;
+            const TulparTokenType t = current().type();
+            const TulparTokenType next = peek(1).type();
+            if (t == TOKEN_LBRACKET || t == TOKEN_LBRACE ||
+                (t == TOKEN_IDENTIFIER && next == TOKEN_LBRACE)) {
+                sub = sub_pattern();
+                all = false;
+            } else if (enum_pattern_ahead()) {
+                sub = sub_pattern();
+                all = false;
+            } else if (t == TOKEN_IDENTIFIER && (next == TOKEN_COMMA || next == TOKEN_RPAREN)) {
+                const std::string bind = current().value();
+                if (bind != "_")
+                    for (const auto& f : fields)
+                        if (const auto* id = std::get_if<Identifier>(&f.second->value))
+                            if (id->name == bind)
+                                error("'" + bind + "'" +
+                                      tr_en(" ayni desende iki kez baglandi",
+                                            " is bound twice in the same pattern"));
+                sub = std::make_unique<ASTNode>(Identifier(bind, ploc));
+                advance();
+            } else if (!check(TOKEN_RPAREN)) {
+                const bool neg = match(TOKEN_MINUS);
+                sub = parse_expression(kPrecBitOr);
+                if (auto* il = std::get_if<IntLiteral>(&sub->value)) {
+                    if (neg) il->value = -il->value;
+                } else if (auto* fl = std::get_if<FloatLiteral>(&sub->value)) {
+                    if (neg) fl->value = -fl->value;
+                } else if (neg || !(std::holds_alternative<StringLiteral>(sub->value) ||
+                                    std::holds_alternative<BoolLiteral>(sub->value) ||
+                                    std::holds_alternative<NullLiteral>(sub->value))) {
+                    error(shape + tr_en(" deseninde yalniz ad, `_`, sabit ya da ic desen olabilir",
+                                        " pattern: only a name, `_`, a constant or a nested "
+                                        "pattern is allowed"));
+                }
+                all = false;
+            }
+            if (sub) {
+                if (n < payload.size()) fields.emplace_back(payload[n].slot, std::move(sub));
+                n++;
+            }
+        } while (match(TOKEN_COMMA));
+        expect(TOKEN_RPAREN, "Expected ')' after enum pattern");
+        if (n != payload.size())
+            error(shape + tr_en(" deseni ", " pattern needs ") + std::to_string(payload.size()) +
+                  tr_en(" alan ister, ", " field(s), got ") + std::to_string(n) +
+                  tr_en(" verildi (kullanmayacagini `_` ile gec)",
+                        " (use `_` for the ones you skip)") +
+                  " at line " + std::to_string(loc.line));
+    }
+    if (enum_name) *enum_name = name;
+    if (member_name) *member_name = member.value();
+    if (irrefutable) *irrefutable = all;
+    ObjectLiteral obj(std::move(fields), loc);
+    obj.type_name = name;
+    return std::make_unique<ASTNode>(std::move(obj));
 }
 
 // ---- JENERIK (2026-11-26) ---------------------------------------------------
@@ -1907,8 +2240,13 @@ std::unique_ptr<ASTNode> Parser::parse_enum_decl() {
               "' redeclared");
     }
 
+    if (check(TOKEN_LESS))
+        error("'" + name + "'" +
+              tulpar::i18n::tr_en(": jenerik enum henuz yok; yuk alanini `json` yaz",
+                                  ": generic enums are not supported yet; use a `json` payload"));
     EnumDecl decl(name, loc);
     expect(TOKEN_LBRACE, "enum adindan sonra '{' bekleniyordu / Expected '{' after enum name");
+    if (data_enum(name)) return parse_data_enum_body(name, loc, decl_tok);
 
     long long next = 0;
     while (!check(TOKEN_RBRACE) && !is_at_end()) {
@@ -2625,6 +2963,8 @@ std::unique_ptr<ASTNode> Parser::parse_primary() {
         std::function<std::unique_ptr<ASTNode>()> parse_pattern =
             [&]() -> std::unique_ptr<ASTNode> {
             SourceLocation ploc(current().line(), current().column());
+            if (enum_pattern_ahead())
+                return parse_enum_pattern(parse_pattern, nullptr, nullptr, nullptr);
             // Array pattern: [p0, p1, ..rest]
             if (check(TOKEN_LBRACKET)) {
                 advance();
@@ -2679,6 +3019,11 @@ std::unique_ptr<ASTNode> Parser::parse_primary() {
         };
 
         std::vector<MatchArm> arms;
+        // Veri tasiyan enum kollari: tamlik AYRISTIRMADA ve HATA olarak
+        // denetlenir (duz enum'da uyari — orada eski kod kirilirdi).
+        std::string match_enum;
+        std::vector<std::string> covered;
+        bool has_wildcard = false, has_other = false;
         while (!check(TOKEN_RBRACE) && !check(TOKEN_EOF)) {
             MatchArm arm;
             // `_` wildcard (lexes as an identifier), or one-or-more pattern
@@ -2692,10 +3037,32 @@ std::unique_ptr<ASTNode> Parser::parse_primary() {
             if (check(TOKEN_IDENTIFIER) && current().value() == "_") {
                 advance();
                 arm.pattern = nullptr;
+                has_wildcard = true;
+            } else if (enum_pattern_ahead()) {
+                std::string en, member;
+                bool irrefutable = false;
+                arm.pattern = parse_enum_pattern(parse_pattern, &en, &member, &irrefutable);
+                if (check(TOKEN_PIPE))
+                    error(tulpar::i18n::tr_en(
+                        "veri tasiyan enum deseninde `|` henuz yok; her uye icin ayri kol yaz",
+                        "`|` is not supported between data-carrying enum patterns yet; write "
+                        "one arm per member"));
+                if (!match_enum.empty() && match_enum != en)
+                    error("'" + match_enum + "' / '" + en + "'" +
+                          tulpar::i18n::tr_en(": bir match iki ayri enum'un desenlerini karistiramaz",
+                                              ": a match cannot mix patterns of two enums"));
+                match_enum = en;
+                if (std::find(covered.begin(), covered.end(), member) != covered.end())
+                    error("'" + en + "." + member + "'" +
+                          tulpar::i18n::tr_en(" kolu ulasilamaz: onceki bir kol hepsini karsiliyor",
+                                              " arm is unreachable: an earlier arm covers it"));
+                if (irrefutable) covered.push_back(member);
             } else if (is_destructure) {
+                has_other = true;
                 // Array / struct / object destructuring pattern (no `|`).
                 arm.pattern = parse_pattern();
             } else {
+                has_other = true;
                 std::vector<std::unique_ptr<ASTNode>> atoms;
                 do {
                     SourceLocation aloc(current().line(), current().column());
@@ -2732,6 +3099,24 @@ std::unique_ptr<ASTNode> Parser::parse_primary() {
             match(TOKEN_COMMA); // optional separator/trailing comma
         }
         expect(TOKEN_RBRACE, "Expected '}' to close match");
+        if (!match_enum.empty()) {
+            const std::string at = " at line " + std::to_string(loc.line);
+            if (has_other)
+                error("'" + match_enum + "'" +
+                      tulpar::i18n::tr_en(" match'inde yalniz bu enum'un desenleri ve `_` olabilir",
+                                          " match: only patterns of this enum and `_` are allowed") +
+                      at);
+            std::string missing;
+            for (const auto& m : data_enum(match_enum)->members)
+                if (std::find(covered.begin(), covered.end(), m.first) == covered.end())
+                    missing += (missing.empty() ? "" : ", ") + m.first;
+            if (!missing.empty() && !has_wildcard)
+                error(std::string(tulpar::i18n::tr_en("match eksik: '", "match is not exhaustive: '")) +
+                      match_enum + "'" +
+                      tulpar::i18n::tr_en(" uyeleri karsilanmiyor: ", " members not covered: ") +
+                      missing +
+                      tulpar::i18n::tr_en(" (kol ya da `_ =>` ekle)", " (add an arm or `_ =>`)") + at);
+        }
         return std::make_unique<ASTNode>(MatchExpr(std::move(subject), std::move(arms), loc));
     }
 
@@ -2984,6 +3369,11 @@ std::unique_ptr<ASTNode> Parser::parse_postfix(std::unique_ptr<ASTNode> expr) {
             // satirla birlikte hata (`Ekran.MENUU` sessizce `Ekran["MENUU"]`
             // olup calisma zamaninda 0 dondurmesin diye).
             if (const auto* head = std::get_if<Identifier>(&expr->value)) {
+                if (const EnumInfo* de = data_enum(head->name)) {
+                    const std::string ename = head->name;
+                    expr = parse_enum_constructor(ename, *de, field, dot_loc);
+                    continue;
+                }
                 if (is_enum_name(head->name)) {
                     const long long* v = enum_member_value(head->name, field.value());
                     if (!v) {

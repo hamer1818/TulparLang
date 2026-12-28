@@ -209,6 +209,8 @@ static bool struct_method_exists(TypeInferContext *ctx, const std::string &name)
 static std::string resolve_call_name(TypeInferContext *ctx, const FunctionCall *call,
                                      DataType receiver_type, bool *is_method);
 
+static void check_data_enum_match(TypeInferContext *ctx, const MatchExpr *mt);
+
 static std::string enum_name_of_call(TypeInferContext *ctx, const FunctionCall *call) {
   if (call->callee) return "";
   bool is_method = false;
@@ -501,6 +503,14 @@ static void check_field_exists(TypeInferContext *ctx, const std::string &sname,
   const auto &names = st->second.field_names;
   if (std::find(names.begin(), names.end(), field) != names.end()) return;
   if (ctx->silent || !ctx->field_reported.insert(node).second) return;
+  if (!names.empty() && names[0][0] == '$') {   // veri tasiyan enum
+    report_error(ctx,
+                 tulpar::i18n::tr_en(
+                     "'%s' bir enum; '%s' alani dogrudan okunamaz, `match` ile ac (satir %d)",
+                     "'%s' is an enum; field '%s' cannot be read directly, use `match` at line %d"),
+                 sname.c_str(), field.c_str(), line);
+    return;
+  }
   std::string list;
   for (const auto &n : names) list += (list.empty() ? "" : ", ") + n;
   report_error(ctx,
@@ -522,6 +532,47 @@ static std::string struct_name_of(TypeInferContext *ctx, const ASTNode *expr) {
         info.field_custom_types[i])
       return *info.field_custom_types[i];
   return "";
+}
+
+// Veri tasiyan enum: oznenin statik tipi ile desenler ayni enum'dan olmali.
+// (Tamlik ayristiricida; dinamik/json ozne calisma zamaninda denetlenir.)
+static void check_data_enum_match(TypeInferContext *ctx, const MatchExpr *mt) {
+  auto is_data_enum = [&](const std::string &n) {
+    auto st = ctx->struct_types.find(n);
+    return st != ctx->struct_types.end() && !st->second.field_names.empty() &&
+           st->second.field_names[0][0] == '$';
+  };
+  const std::string sname = struct_name_of(ctx, mt->subject.get());
+  for (const auto &arm : mt->arms) {
+    if (!arm.pattern) continue;
+    const auto *obj = as_node<ObjectLiteral>(arm.pattern.get());
+    const std::string pname = obj ? obj->type_name : "";
+    std::string got;
+    if (is_data_enum(pname)) {
+      if (sname == pname) continue;
+      const DataType t = infer_expr(ctx, mt->subject.get());
+      if (!sname.empty()) got = sname;
+      else if (t == TYPE_INT || t == TYPE_FLOAT || t == TYPE_BOOL || t == TYPE_STRING ||
+               t == TYPE_ARRAY || t == TYPE_ARRAY_INT || t == TYPE_ARRAY_FLOAT ||
+               t == TYPE_ARRAY_STR || t == TYPE_ARRAY_BOOL)
+        got = datatype_to_string(t);
+      if (got.empty()) continue;
+      report_error(ctx,
+                   tulpar::i18n::tr_en("match: ozne %s, desen '%s' enum'undan — hic eslesmez (satir %d)",
+                                       "match: subject is %s but the pattern is of enum '%s' - "
+                                       "it can never match at line %d"),
+                   got.c_str(), pname.c_str(), mt->loc.line);
+    } else if (is_data_enum(sname)) {
+      report_error(ctx,
+                   tulpar::i18n::tr_en("match: ozne '%s' enum'u; desen `%s.Uye(...)` olmali (satir %d)",
+                                       "match: subject is enum '%s'; patterns must be `%s.Member(...)` "
+                                       "at line %d"),
+                   sname.c_str(), sname.c_str(), mt->loc.line);
+    } else {
+      continue;
+    }
+    return;
+  }
 }
 
 // `p.zz` — yalniz struct adi statik olarak bilinen alicida.
@@ -975,6 +1026,7 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
   // Kollar ve govdeler BURADA gezilmiyor: match eskiden de denetlenmiyordu,
   // bu degisiklik yeni tip tanisi dogurmasin (korpus tabani).
   if (const auto *mt = as_node<MatchExpr>(expr)) {
+    check_data_enum_match(ctx, mt);
     const std::string en = enum_name_of(ctx, mt->subject.get());
     auto members = ctx->enum_members.find(en);
     if (!en.empty() && members != ctx->enum_members.end()) {
@@ -3043,7 +3095,10 @@ static void register_module_exports(TypeInferContext *ctx,
       // `import "m" as a` mangles the module's top-level functions to
       // `a__<name>` (src/parser/import_alias.cpp); mirror that here or the
       // aliased call sites would look undefined.
-      std::string name = alias.empty() ? func->name : alias + "__" + func->name;
+      // Noktali ad (`Tip.ad` yontemi, `Enum.Uye` kurucusu) yeniden adlandirilmaz.
+      std::string name = alias.empty() || func->name.find('.') != std::string::npos
+                             ? func->name
+                             : alias + "__" + func->name;
       ctx->user_functions.insert(name);
       ctx->fn_decls.emplace(name, func);   // K041 (yerel tanim once kaydedildi, kazanir)
       // K043: iki FARKLI modul ayni ust duzey adi tanimliyor. AOT de tipler

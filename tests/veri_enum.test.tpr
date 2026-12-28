@@ -1,0 +1,159 @@
+// VERI TASIYAN ENUM (2026-12-28): `enum Sekil { Daire(float r), Nokta }`.
+// Hata yollari: tests/enum_hatalari.sh.
+import "test";
+import "moduller/veri_enum_modul";
+
+// Bildirimden once kullanim.
+func alan(Sekil s): float {
+    return match s {
+        Sekil.Daire(r) => 3.0 * r * r,
+        Sekil.Dik(en, boy) => en * boy,
+        Sekil.Nokta => 0.0
+    };
+}
+enum Sekil { Daire(float r), Dik(float en, float boy), Nokta }
+
+// Kendini iceren + dizgi/dizi yuk: kutulu bicim.
+enum Ifade { Sayi(int v), Topla(Ifade sol, Ifade sag), Ad(str ad), Liste(int[] xs) }
+func deger(Ifade e): int {
+    return match e {
+        Ifade.Sayi(v) => v,
+        Ifade.Topla(Ifade.Sayi(0), b) => deger(b),
+        Ifade.Topla(a, b) => deger(a) + deger(b),
+        Ifade.Ad(s) => len(s),
+        Ifade.Liste(xs) => len(xs) * 100
+    };
+}
+
+enum Durum { Bos, Dolu(float x, bool acik) }
+func Durum.ad(): str {
+    return match self {
+        Durum.Bos => "bos",
+        Durum.Dolu(-1.5, _) => "eksi",
+        Durum.Dolu(_, true) => "acik",
+        Durum.Dolu(x, _) => "kapali " + toString(x)
+    };
+}
+struct Kutu { Durum d; int k; }
+
+func run_kutusuz() {
+    Sekil g = Sekil.Dik(2.0, 5.0);
+    assert_eq_float(alan(g), 10.0);
+    assert_eq_float(alan(Sekil.Daire(2)), 12.0);
+    assert_eq_float(alan(Sekil.Nokta), 0.0);
+    Sekil[] a = [Sekil.Daire(1.0), g];
+    push(a, Sekil.Nokta);
+    a[0] = Sekil.Daire(2.0);
+    float t = 0.0;
+    for (s in a) { t = t + alan(s); }
+    assert_eq_float(t, 22.0);
+    assert_eq_float(alan(a[1]), 10.0);
+    g = Sekil.Nokta;
+    assert_eq_float(alan(g), 0.0);
+}
+
+func run_ozyineli() {
+    Ifade x = Ifade.Topla(Ifade.Sayi(0), Ifade.Topla(Ifade.Ad("abc"), Ifade.Liste([4, 5])));
+    assert_eq_int(deger(x), 203);
+    assert_eq_int(deger(Ifade.Topla(Ifade.Sayi(3), Ifade.Sayi(4))), 7);
+}
+
+func run_metin() {
+    Ifade x = Ifade.Topla(Ifade.Sayi(1), Ifade.Ad("z"));
+    assert_eq_str(toString(x), "Ifade.Topla(Ifade.Sayi(1), Ifade.Ad(\"z\"))");
+    assert_eq_str(toJson(x), "{\"Topla\":{\"sol\":{\"Sayi\":{\"v\":1}},\"sag\":{\"Ad\":{\"ad\":\"z\"}}}}");
+    Durum d = Durum.Dolu(2.5, true);
+    assert_eq_str("" + d, "Durum.Dolu(2.5, true)");
+    Durum[] ds = [Durum.Bos, d];
+    assert_eq_str(toString(ds), "[Durum.Bos, Durum.Dolu(2.5, true)]");
+    assert_eq_str(toJson(ds), "[\"Bos\",{\"Dolu\":{\"x\":2.5,\"acik\":true}}]");
+    array karisik = [Durum.Bos, d, Ifade.Sayi(3)];
+    assert_eq_str(toString(karisik), "[Durum.Bos, Durum.Dolu(2.5, true), Ifade.Sayi(3)]");
+}
+
+func run_desenler() {
+    Durum e = Durum.Dolu(-1.5, true);
+    assert_eq_str(e.ad(), "eksi");
+    e = Durum.Dolu(1.0, true);
+    assert_eq_str(e.ad(), "acik");
+    e = Durum.Dolu(4.5, false);
+    assert_eq_str(e.ad(), "kapali 4.5");
+    str iz = "";
+    match e { Durum.Dolu(x, _) => { iz = iz + toString(x); } _ => { iz = "yanlis"; } }
+    assert_eq_str(iz, "4.5");
+}
+
+func run_kaplar() {
+    array l = [Durum.Bos, Durum.Dolu(1.0, true)];
+    str iz = "";
+    for (e in l) { iz = iz + match e { Durum.Bos => "b", Durum.Dolu(_, _) => "d" }; }
+    assert_eq_str(iz, "bd");
+    Kutu k = { d: Durum.Dolu(7.0, false), k: 1 };
+    assert_eq_float(match k.d { Durum.Bos => 0.0, Durum.Dolu(x, _) => x }, 7.0);
+    json j = { "ic": Ifade.Sayi(9) };
+    assert_eq_int(match j["ic"] { Ifade.Sayi(v) => v, _ => -1 }, 9);
+}
+
+func run_esitlik() {
+    assert(Sekil.Daire(1.0) == Sekil.Daire(1.0), "ayni kutusuz");
+    assert(Sekil.Daire(1.0) != Sekil.Daire(2.0), "farkli yuk");
+    assert(Ifade.Topla(Ifade.Sayi(1), Ifade.Ad("a")) == Ifade.Topla(Ifade.Sayi(1), Ifade.Ad("a")), "ayni kutulu");
+    assert(Ifade.Sayi(1) != Ifade.Ad("a"), "farkli uye");
+}
+
+// Baska tipten dinamik ozne sessizce 0 donmez, ilk uyeyle de karismaz.
+func run_yabanci_ozne() {
+    str iz = "";
+    json j = { "a": 1 };
+    try { iz = match j { Durum.Bos => "bos", Durum.Dolu(_, _) => "dolu" }; }
+    catch (e) { iz = "hata"; }
+    assert_eq_str(iz, "hata");
+    json f = Ifade.Sayi(1);
+    assert_eq_str(match f { Durum.Bos => "bos", _ => "baska" }, "baska");
+}
+
+// Dongude kurulan degerler tur sonunda birakilir; saklanan yasar.
+func run_dongu_bellegi() {
+    array sakla = [];
+    int t = 0;
+    for (int i = 0; i < 200000; i++) {
+        Ifade e = Ifade.Topla(Ifade.Sayi(i % 7), Ifade.Ad("ab"));
+        t = t + deger(e);
+        if (i % 50000 == 3) { push(sakla, e); }
+    }
+    int beklenen = 0;
+    for (int i = 0; i < 200000; i++) { beklenen = beklenen + i % 7 + 2; }
+    assert_eq_int(t, beklenen);
+    assert_eq_int(len(sakla), 4);
+    int s = 0;
+    for (e in sakla) { s = s + deger(e); }
+    assert_eq_int(s, 8 + (3 % 7) + (50003 % 7) + (100003 % 7) + (150003 % 7));
+}
+
+func run_modul() {
+    assert_eq_str(olay_adi(Olay.Tus("a", 3)), "a3");
+    Olay o = Olay.Boya(Boya_rengi.YESIL);
+    assert_eq_str(olay_adi(o), "boya 1");
+    assert_eq_str(match o { Olay.Boya(r) => toString(r), _ => "?" }, "1");
+    assert_eq_str(olay_adi(Olay.Tik), "tik");
+}
+
+// Duzeltme: str/json alanli struct donduren cagri dogrudan arguman olunca
+// parametre 0 okunuyordu.
+struct Kayit { int n; str ad; }
+func kayit(int n): Kayit { Kayit k = { n: n, ad: "k" }; return k; }
+func oku(Kayit k): str { return k.ad + toString(k.n); }
+func run_kutulu_arguman() { assert_eq_str(oku(kayit(4)), "k4"); }
+
+print("=== veri tasiyan enum ===");
+test("kutusuz: parametre, dizi, atama", "run_kutusuz");
+test("kendini iceren enum", "run_ozyineli");
+test("print / toString / toJson", "run_metin");
+test("sabit ve _ alt desenleri, yontem", "run_desenler");
+test("dizi, struct alani, json", "run_kaplar");
+test("esitlik", "run_esitlik");
+test("yabanci ozne", "run_yabanci_ozne");
+test("dongu bellegi", "run_dongu_bellegi");
+test("modulden enum", "run_modul");
+test("kutulu struct donduren cagri arguman", "run_kutulu_arguman");
+test_summary();

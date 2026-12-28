@@ -1,0 +1,10 @@
+// tests/veri_enum.test.tpr'nin modulu: veri tasiyan enum ice aktarilir.
+enum Boya_rengi { KIRMIZI, YESIL }
+enum Olay { Tik, Tus(str ad, int kod), Boya(Boya_rengi r) }
+func olay_adi(Olay o): str {
+    return match o {
+        Olay.Tik => "tik",
+        Olay.Tus(a, k) => a + toString(k),
+        Olay.Boya(r) => "boya " + toString(r)
+    };
+}

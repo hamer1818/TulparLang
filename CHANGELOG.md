@@ -25,6 +25,24 @@ tag still works;
 - Hiç fonksiyonu olmayan bir program gömülü modül import edince derleyici çökebiliyordu (`import "orm"`).
 - `push` dizi olmayan değerde sessizce kayboluyordu; eksik argüman (`carp(3)`) uyarı vermiyordu.
 
+### Hızlandı — Wings yanıtları toplu gönderiyor
+
+- Linux'ta `listen_evented` keep-alive yanıtlarını tur sonunda tek `io_uring` çağrısıyla gönderiyor: `/ping`
+  234k → 297k RPS, p99,9 1,08 → 0,88 ms, Node cluster'ın 1,34 → 1,70 katı (4 vCPU, log kapalı).
+- io_uring kapalıysa (Docker'ın varsayılan profili, eski çekirdek) ve macOS/Windows'ta davranış eskisi gibi.
+  Kapatma: `TULPAR_HTTP_URING=0`. Kapı: `tests/wings_toplu_gonderim_smoke.py`.
+
+### Eklendi — veri taşıyan enum
+
+- `enum Sekil { Daire(float r), Dik(float en, float boy), Nokta }`: `Sekil.Daire(2.0)` ile kurulur, `match` ile açılır.
+  Kendini içeren enum, iç içe desen, modülden kullanım, `print` (`Sekil.Daire(2)`) ve `toJson` dahil.
+- Karşılanmayan üye derleme hatası. Eski (tamsayı) enum'lar aynen çalışıyor.
+- `match` artık struct öznesini belleğe kopyalamıyor (bütün kollar o struct'ın deseniyse).
+
+### Düzeltildi — kutulu struct döndüren çağrı argüman olunca
+
+- `str`/`json` alanlı struct için `f(mk())` parametreyi sessizce 0 okuyordu.
+
 ### Hızlandı — büyük sözlükler
 
 - Büyük `json` sözlüğünün tabloları Linux'ta 2 MB'lık sayfalar istiyor, anahtar karşılaştırması satır içi. 1 milyon
@@ -40,6 +58,7 @@ tag still works;
 
 - 1 milyon `int`, `(a, b) => a - b`: 243 → 74 ms (C `qsort` 101 ms); adlı tipli işlevle 267 → 66 ms.
 - 1 milyon struct, `P[]` üzerinde `(a, b) => a.x - b.x`: 3000 → 96 ms (C 161 ms).
+- Aynı yol adlı karşılaştırıcıda da: `sort(ps, yasa_gore)`.
 
 ### Eklendi — döngüde kendiliğinden bellek geri alma
 

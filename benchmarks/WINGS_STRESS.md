@@ -61,7 +61,18 @@ oynuyor. Eski, yeni ve Node'u **aynı turda** sırayla ölçen koşu (`/ping`, 5
 | log kapalı — yeni | **232 554** (+%5) | **9,9 µs** | 4,2 ms |
 | node cluster | 180–190k | 13,9–14,4 µs | 3,2 ms |
 
-2× hâlâ yok ve bu düzenekte zor: istemci çekirdekleri paylaşıyor, isteğin
+**2026-12-28, toplu gönderim (io_uring), aynı düzenek, log kapalı, üçü aynı turda, ortanca:**
+
+| yol, bağlantı, tur | önce | sonra | node cluster | oran |
+|---|---:|---:|---:|---:|
+| `/ping`, 50, 12 | 233 994 | **297 340** | 175 260 | 1,34× → **1,70×** |
+| `/users`, 50, 5 | 224 928 | **290 947** | 166 058 | 1,35× → **1,75×** |
+| `/ping`, 200, 5 | 244 900 | **325 147** | 172 804 | 1,42× → **1,88×** |
+
+p99,9 (`/ping`, 50): 1,08 → 0,88 ms, Node 1,14 ms. Log açık: 217k → 249k RPS, p99,9 1,5 → 1,8 ms. 4 bağlantıda
+turlar 68k–350k oynadığı için sonuç yok. io_uring kapalıysa (Docker varsayılanı) "önce" sütunu geçerli.
+
+2026-12-27 yorumu: 2× hâlâ yok ve bu düzenekte zor: istemci çekirdekleri paylaşıyor, isteğin
 sunucu CPU'sunun ~üçte ikisi çekirdeğin TCP yolunda ve o kısım iki tarafta aynı.
 
 **`listen_pool` ↔ `cluster` adil bir çift değil.** Pool işçisi bağlantı
