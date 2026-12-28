@@ -738,6 +738,38 @@ varsa sınırda yakalanır, C'ye hata kodu döner ve C fonksiyonu dönünce **ye
 Bildirimde `"on_throw": "exit"` (kökte ya da fonksiyonda) bu ikinci yolu kapatır: istisna C
 çerçevesini aşacaksa süreç her durumda mesajla 1'le biter.
 
+## 11. Dosya sistemi
+
+Yollar UTF-8; `/` her platformda ayraçtır. İşlevler istisna fırlatmaz: başarısızlık `false`, `-1`
+(`file_size`, `file_mtime`) ya da `null` (`read_file`, `list_dir`) döner. NUL içeren yol reddedilir.
+
+| İşlev | Anlamı |
+|---|---|
+| `delete_file(yol)` | Dosyayı siler; sembolik bağda bağın kendisini. Dizinde `false` |
+| `delete_dir(yol)` | Yalnız **boş** dizini siler |
+| `delete_tree(yol)` | Dizini içindekilerle siler; bağları izlemez. Kök, `.` ve `..` reddedilir |
+| `move_file(a, b)` | Dosya ya da dizini taşır / yeniden adlandırır. Var olan dosyanın yerine geçer, var olan dizinin yerine geçmez. Başka diske yalnız dosya taşınır |
+| `copy_file(a, b)` | Dosyayı kopyalar, hedefin üzerine yazar |
+| `make_dirs(yol)` | Dizini üst dizinleriyle kurar; zaten varsa `true` |
+| `list_dir(yol)` | Dizindeki **adlar** (yol değil), bayt sırasında |
+| `is_dir`, `is_file`, `file_exists` | Bağ izlenir |
+| `file_size`, `file_mtime` | Bayt; Unix saniyesi |
+| `current_dir()`, `temp_dir()` | Windows'ta da `/` ile, sonda `/` olmadan |
+
+```tpr
+str d = temp_dir() + "/tulpar_ornek_" + uuid_v4();
+make_dirs(d + "/alt");
+write_file(d + "/a.txt", "merhaba");
+move_file(d + "/a.txt", d + "/alt/b.txt");
+print(list_dir(d), file_size(d + "/alt/b.txt"));
+print(delete_dir(d));
+print(delete_tree(d), file_exists(d));
+// cikti:
+// ["alt"] 7
+// false
+// true false
+```
+
 ## Ek A — Bu sürümde tanımlanmamış
 
 Dizgi indekslemenin bayt/karakter anlamı, `float` biçimlendirme kuralları, sayısal taşma
