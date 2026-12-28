@@ -26,7 +26,9 @@ tag still works;
   1 milyon satırdan 10 binini saklayan döngü: 525 → 13 MB, 313 → 127 ms (C 155 ms).
 - `push(liste, p)` sonrası `p` üzerindeki değişiklik, `p` `fromJson` / `split` / `keys` sonucuysa listede görünmüyordu;
   artık `{...}` ile kurulan nesne gibi paylaşılıyor.
-- Dışarıdaki dizgiyi büyüten döngü eskisi gibi. Kapatma: `TULPAR_NO_DONGU_GERI=1`.
+- Döngüde `s = s + x` / `s += x` ile büyüyen metin yerinde büyüyor; her eklemede baştan kopyalanmıyor.
+  20 bin satır ekleyen program: 2132 → 1,4 ms (C 1,6 ms), 6,4 GB → 13 MB'ın altı.
+- Kapatma: `TULPAR_NO_DONGU_GERI=1`, metin için `TULPAR_NO_METIN_TAMPON=1`.
 
 ### Düzeltildi — bozuk JSON, uzun girdi satırı
 

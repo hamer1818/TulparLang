@@ -82,8 +82,8 @@ print(toString(toplam) + " " + toString(rss_kb()));
 EOF
     sed 's/^@frame$//' "$TMP/bellek.tpr" > "$TMP/bellek_duz.tpr"
     a=$(cd "$TMP" && "$TUL" build bellek.tpr b1.out >/dev/null 2>&1 && ./b1.out)
-    # Kontrol eski (biriken) davranis: derleyicinin dongu geri almasi kapali.
-    b=$(cd "$TMP" && TULPAR_NO_DONGU_GERI=1 "$TUL" build bellek_duz.tpr b2.out >/dev/null 2>&1 && ./b2.out)
+    # Kontrol eski (biriken) davranis: derleyicinin dongu geri almasi ve metin tamponu kapali.
+    b=$(cd "$TMP" && TULPAR_NO_DONGU_GERI=1 TULPAR_NO_METIN_TAMPON=1 "$TUL" build bellek_duz.tpr b2.out >/dev/null 2>&1 && ./b2.out)
     ra=${a##* }; rb=${b##* }
     if [ "${rb:-x}" = "-1" ] || [ "${ra:-x}" = "-1" ]; then
         echo "  ATLANDI: program /proc/self/status okuyamiyor — bellek kapisi olculmuyor"
