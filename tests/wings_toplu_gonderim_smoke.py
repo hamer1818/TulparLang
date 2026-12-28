@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""listen_evented TOPLU GONDERIM (2026-12-28): yanitlar tur sonunda birlikte gider.
+"""listen_evented TOPLU OKUMA/GONDERIM (2026-12-28): bir turun istekleri ve yanitlari birlikte.
 
 Linux'ta keep-alive yanitlari biriktirilip tek io_uring_enter ile gonderilir
 (src/common/platform_batch_send.h). Biriktirme sessizce bozulabilir: yanit
@@ -14,7 +14,9 @@ halka acik ve kapali (TULPAR_HTTP_URING=0) kosar:
   3. Okumayan iki istemci x 300 pipelined 15 KB yanit: soket dolunca kalan
      kuyruga gecer; sonra okununca hepsi SIRAYLA ve eksiksiz.
   4. Yavas handler'dan once hazir olan yanit onu BEKLEMEZ.
-  5. Handler exit() cagirirsa ayni turda hazirlanmis yanit yine gider.
+  5. Ayni turda 4 KB'lik on okuma tamponunu asan POST govdeleri (biri yarim
+     gelir, sonra tamamlanir) ve temiz kapanis: govde kaybolmaz, karismaz.
+  6. Handler exit() cagirirsa ayni turda hazirlanmis yanit yine gider.
 """
 import os
 import re
@@ -41,6 +43,8 @@ get("/yanki/:n", yanki);
 get("/dolu/:n", dolu);
 get("/yavas", yavas);
 get("/cik", cik);
+func govde(req) { str b = req["body"]; return text(toString(length(b)) + ":" + substring(b, 0, 1) + substring(b, length(b) - 1, length(b))); }
+post("/govde", govde);
 listen_evented(toInt(env("SMOKE_PORT")));
 '''
 fails = []
@@ -181,6 +185,26 @@ def olc(exe, uring):
                     break
             c.kapat()
         check("%s: 600 buyuk yanit sirali ve eksiksiz" % ad, bozuk == 0, "(%d istemcide bozuk)" % bozuk)
+
+        govdeler = [b"a" * 20000 + b"A", b"b" * 3000 + b"B", b"c" * 4096 + b"C", b"d" * 9000 + b"D"]
+        ps = [Istemci(port) for _ in range(5)]
+        for c in ps:
+            c.gonder("/yanki/p")   # on okuma yalniz daha once istek gelmis fd'de
+            c.oku()
+
+        def posta():
+            for i, (c, g) in enumerate(zip(ps, govdeler)):
+                tam = b"POST /govde HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % len(g) + g
+                c.s.sendall(tam[:5000] if i == 3 else tam)
+                if i == 3:
+                    ps[i].kalan = tam[5000:]
+            ps[4].kapat()
+        ayni_turda(p, posta)
+        time.sleep(0.05)
+        ps[3].s.sendall(ps[3].kalan)
+        yan = [c.oku() for c in ps[:4]]
+        check("%s: ayni turda buyuk/yarim govdeler dogru" % ad,
+              yan == ["%d:%s%s" % (len(g), chr(g[0]), chr(g[-1])) for g in govdeler], str(yan))
 
         # Listede once cs[0], sonra cs[1]: hazir yanit 200 ms'lik handler'i
         # beklerse ~200 ms, beklemezse hemen gelir. Isitma: `soguma` dolsun.

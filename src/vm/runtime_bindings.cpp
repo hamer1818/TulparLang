@@ -11563,6 +11563,56 @@ static bool http_toplu_ekle(int64_t fd, const char *p, size_t len) {
   return true;
 }
 
+// ---- TOPLU OKUMA (2026-12-28) -------------------------------------------------
+// http_poll'un hazir dedigi baglantilarin istekleri tek cekirdek gecisiyle
+// okunur; http_recv_ready soketten once buraya bakar. Yalniz bu iplikte
+// http_recv_ready ile okunmus ve yarim istegi olmayan fd'ler: http_poll'u kendi
+// okuyucusuyla kullanan bir dongunun bayti alinmaz, yarim istekte sinir
+// denetimi (Content-Length) eski yolda kalir. Okunan bayt tur bitmeden islenir.
+#define HTTP_ONOKU_BAYT 4096
+struct HttpOnOku {
+  std::unordered_map<int64_t, int> yuva;  // fd -> yuva; -1: bu turda okunmadi
+  TulparSendItem it[TULPAR_BATCH_MAX];
+  std::vector<char> tampon = std::vector<char>((size_t)TULPAR_BATCH_MAX * HTTP_ONOKU_BAYT);
+};
+static thread_local HttpOnOku *g_http_onoku = nullptr;
+
+static void http_onoku_doldur(const int64_t *fds, int n) {
+  HttpOnOku *o = g_http_onoku;
+  if (!o || n < 2) return;
+  int k = 0;
+  int *yerler[TULPAR_BATCH_MAX];
+  for (int i = 0; i < n && k < TULPAR_BATCH_MAX; i++) {
+    auto y = o->yuva.find(fds[i]);
+    if (y == o->yuva.end() || y->second >= 0 ||
+        (g_http_pending && g_http_pending->count(fds[i])))
+      continue;
+    o->it[k].fd = fds[i];
+    o->it[k].buf = o->tampon.data() + (size_t)k * HTTP_ONOKU_BAYT;
+    o->it[k].len = HTTP_ONOKU_BAYT;
+    o->it[k].sent = 0;
+    yerler[k++] = &y->second;
+  }
+  if (k < 2 || !tulpar_socket_recv_batch(o->it, (size_t)k)) return;
+  for (int i = 0; i < k; i++) *yerler[i] = i;
+}
+
+// tulpar_socket_recv_nb; varsa once on okunan baytlar. cap >= HTTP_ONOKU_BAYT
+// yarim istegi olmayan fd'de her zaman saglanir.
+static long http_onoku_al(int64_t fd, char *buf, size_t cap) {
+  HttpOnOku *o = g_http_onoku;
+  if (o) {
+    auto y = o->yuva.emplace(fd, -1).first;
+    if (y->second >= 0) {
+      const TulparSendItem &it = o->it[y->second];
+      y->second = -1;
+      if (it.sent > 0 && (size_t)it.sent <= cap) memcpy(buf, it.buf, (size_t)it.sent);
+      return it.sent;
+    }
+  }
+  return tulpar_socket_recv_nb((tulpar_socket)fd, buf, cap);
+}
+
 // http_poll donen iplik biriktirebilir; ilk cagrida halka denenir.
 static void http_toplu_baslat() {
   static thread_local bool denendi = false;
@@ -11570,12 +11620,14 @@ static void http_toplu_baslat() {
   denendi = true;
   if (!tulpar_socket_batch_available()) return;
   g_http_toplu = new HttpToplu();
+  g_http_onoku = new HttpOnOku();
   // Handler exit() cagirirsa ayni turda hazirlanmis yanitlar kaybolmasin.
   static std::once_flag once;
   std::call_once(once, [] { atexit(http_toplu_bosalt); });
 }
 
 static void http_out_forget(int64_t fd) {
+  if (g_http_onoku) g_http_onoku->yuva.erase(fd);
   if (g_http_toplu)
     for (const auto &o : g_http_toplu->ogeler)
       if (o.fd == fd) {
@@ -11836,7 +11888,18 @@ VMValue aot_http_poll_ptr(VMValue *fdsv, VMValue *msv) {
     g_log_dirty = false;
     fflush(stdout);
   }
-  return aot_http_poll(fdsv ? *fdsv : VM_VOID(), msv ? *msv : VM_INT(0));
+  VMValue hazir = aot_http_poll(fdsv ? *fdsv : VM_VOID(), msv ? *msv : VM_INT(0));
+  if (g_http_onoku && fdsv && IS_ARRAY(*fdsv) && IS_ARRAY(hazir)) {
+    ObjArray *h = AS_ARRAY(hazir), *f = AS_ARRAY(*fdsv);
+    int64_t fds[TULPAR_BATCH_MAX];
+    int n = 0;
+    for (int i = 0; i < (int)h->count && n < TULPAR_BATCH_MAX; i++) {
+      VMValue fd = arr_get(f, (int)AS_INT(arr_get(h, i)));
+      if (IS_INT(fd)) fds[n++] = AS_INT(fd);
+    }
+    http_onoku_doldur(fds, n);
+  }
+  return hazir;
 }
 static bool http_has_leftover(int64_t fd);
 static VMValue aot_http_poll(VMValue fdsVal, VMValue timeoutVal) {
@@ -11910,7 +11973,6 @@ VMValue aot_http_recv_ready_ptr(VMValue *fdv, VMValue *maxv) {
   if (!fdv || !IS_INT(*fdv))
     return VM_OBJ((Obj *)aot_allocate_string("", 0));
   int64_t key = AS_INT(*fdv);
-  tulpar_socket fd = (tulpar_socket)key;
   HttpRecvLimits lim = http_recv_limits(maxv ? *maxv : VM_VOID());
 
   auto &map = http_pending_map();
@@ -11941,7 +12003,7 @@ VMValue aot_http_recv_ready_ptr(VMValue *fdv, VMValue *maxv) {
       if (room <= 0) break;
       if (room < want) want = room;
     }
-    long n = tulpar_socket_recv_nb(fd, tmp, (size_t)want);
+    long n = http_onoku_al(key, tmp, (size_t)want);
     if (n == 0) break; // simdilik bu kadar
     if (n < 0) {
       map.erase(it);
