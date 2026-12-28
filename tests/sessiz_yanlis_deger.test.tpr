@@ -68,6 +68,9 @@ func aralik() {
 func push_dizi_disi() {
     var_mi(() => { json j = 0; push(j, 1); return j; }, "push() expects an array");
 }
+func dizi_toplami() {
+    var_mi(() => kayit["l"] + kayit["l"], "'+'");
+}
 func dizi_alani() {
     var_mi(() => kayit["l"].length, "len(x)");
 }
@@ -79,5 +82,6 @@ test("adli fonksiyon degeri cagrisi", adli_fonksiyon_degeri);
 test("bos str / struct alani", bos_varsayilanlar);
 test("range(bas, son, adim)", aralik);
 test("push dizi disina", push_dizi_disi);
+test("dizi + dizi", dizi_toplami);
 test("dizinin olmayan alani", dizi_alani);
 test_summary();

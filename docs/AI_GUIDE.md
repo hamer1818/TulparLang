@@ -55,7 +55,7 @@ Control flow: `if / else if / else`, `while`, `for (int i = 0; i < n; i++)`, `fo
 `break`, `continue`.
 
 ```tpr
-for (i in range(3)) { print(i); }
+for (i in range(3)) { print(i); }      // also range(start, end) and range(start, end, step)
 int n = 5;
 str size = match n {
     1 | 2 => "small",
@@ -89,6 +89,9 @@ print(toInt("42") + 1, toFloat("1.5"), toString(5) + "!");
 // bc a/b x ABC
 // 43 1.5 5!
 ```
+
+`xs.length` does not exist: use `len(xs)`. Arithmetic on a string throws (`"5" * 2`), so convert values that
+come from JSON or input with `toInt`/`toFloat`. `[1] + [2]` throws too: use `push`.
 
 An out-of-range index throws (there is no `a[-1]`). `len` and indexing on strings count
 **bytes**, not characters: `len("ş")` is 2.

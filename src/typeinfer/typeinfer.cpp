@@ -1618,7 +1618,8 @@ DataType infer_expr(TypeInferContext *ctx, const ASTNode *expr) {
     DataType arr_type = infer_expr(ctx, access->object.get());
     check_field_access(ctx, access);
     // `xs.length` / `s.length` (2026-12-28): alan yok, calisma zamaninda hata.
-    if (is_text_or_array(arr_type)) {
+    // `arrayJson` eskiden beri json nesnesi yerine de yaziliyor (lib/async): haric.
+    if (is_text_or_array(arr_type) && arr_type != TYPE_ARRAY_JSON) {
       if (const auto *key = as_node<StringLiteral>(access->index.get())) {
         report_error(ctx,
                      tulpar::i18n::tr_en("'%s' degerinin '%s' adli alani yok; uzunluk icin len(x) "

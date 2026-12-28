@@ -221,7 +221,7 @@ func _orm_clause(json opts) {
 }
 
 // all(m[, opts]) → array<json> (cast'li). opts: {"order": "id DESC", "limit": 20}.
-func all(json m, json opts) {
+func all(json m, json opts = {}) {
     str sql = "SELECT * FROM " + _orm_quote_ident(m["table"]) + _orm_clause(opts);
     array rows = db_query(m["db"], sql, []);
     return _orm_cast_rows(m, rows);

@@ -1,7 +1,24 @@
 tests/async_struct.test.tpr :: Type Error: function 'donussuz' returns Dort but not every path ends with `return`; such a path yields 0 - declared at line 127
+tests/async_struct.test.tpr :: Type Error: Function 'iki' expects at least 2 argument(s), got 1 at line 187
+tests/boxed_value_abi.test.tpr :: Type Error: Function 'varsayilanli' expects at least 3 argument(s), got 1 at line 98
+tests/call_fnref.test.tpr :: Type Error: Function 'ikili' expects at least 2 argument(s), got 1 at line 75
+tests/call_fnref.test.tpr :: Type Error: Function 'uclu' expects at least 3 argument(s), got 2 at line 76
+tests/defaultargs.test.tpr :: Type Error: Function 'one' expects at least 1 argument(s), got 0 at line 17
+tests/defaultargs.test.tpr :: Type Error: Function 'two' expects at least 2 argument(s), got 1 at line 23
+tests/defaultargs.test.tpr :: Type Error: Function 'two' expects at least 2 argument(s), got 0 at line 24
+tests/defaultargs.test.tpr :: Type Error: Function 'resolve_port' expects at least 1 argument(s), got 0 at line 29
 tests/native_sayilar.test.tpr :: Type Error: function 'dusen' returns float but not every path ends with `return`; such a path yields 0 - declared at line 8
 tests/native_sayilar.test.tpr :: Type Error: Type mismatch in assignment to 'g_dizi': expected arrayFloat, got arrayInt at line 127
 tests/native_sayilar.test.tpr :: Type Error: Argument 1 of 'topla': expected arrayFloat, got arrayInt at line 170
 tests/native_sayilar.test.tpr :: Type Error: Argument 1 of 'doldur': expected arrayFloat, got arrayInt at line 172
 tests/native_sayilar.test.tpr :: Type Error: Argument 1 of 'topla': expected arrayFloat, got arrayInt at line 173
 tests/native_sayilar.test.tpr :: Type Error: Element type mismatch: array holds float, assigned str at line 207
+tests/native_sayilar.test.tpr :: Type Error: Function 'nat_topla' expects at least 2 argument(s), got 1 at line 220
+tests/native_sayilar.test.tpr :: Type Error: Function 'nat_topla' expects at least 2 argument(s), got 1 at line 221
+tests/object_index.test.tpr :: Type Error: Function 'fark' expects at least 2 argument(s), got 1 at line 109
+tests/object_index.test.tpr :: Type Error: Function 'fark' expects at least 2 argument(s), got 0 at line 110
+tests/object_index.test.tpr :: Type Error: Function 'fark' expects at least 2 argument(s), got 1 at line 111
+tests/struct_esitlik.test.tpr :: Type Error: Function 'dort' expects at least 2 argument(s), got 1 at line 101
+tests/struct_esitlik.test.tpr :: Type Error: Function 'iki_struct' expects at least 2 argument(s), got 1 at line 104
+tests/struct_esitlik.test.tpr :: Type Error: Function 'iki_struct' expects at least 2 argument(s), got 0 at line 105
+tests/struct_esitlik.test.tpr :: Type Error: Function 'dort' expects at least 2 argument(s), got 1 at line 106
