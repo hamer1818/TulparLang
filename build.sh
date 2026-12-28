@@ -985,6 +985,7 @@ if [ "$ACTION" = "suites" ]; then
     # Dongu turunda kurulan gecicilerin geri alinmasi (sarkan deger + pozitif kontrol).
     kapi_kuyruk "Dongu geri almasi basarisiz!" bash tests/dongu_geri.sh ./tulpar
     kapi_kuyruk "Dongu geri almasi anlami degistirdi!" python3 tests/dongu_geri_rastgele.py ./tulpar
+    kapi_kuyruk "Metin tamponu anlami degistirdi!" python3 tests/metin_tampon_rastgele.py ./tulpar
 
     # Yapay zeka yazim olcumunun gorevleri ve denetleyicisi (ucretsiz ayak, API yok).
     kapi_kuyruk "Yapay zeka olcum gorevleri basarisiz!" python3 benchmarks/ai/olc.py --dogrula
