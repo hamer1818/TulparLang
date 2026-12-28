@@ -283,8 +283,11 @@ def olc(exe, uring):
               yan == ["%d:%s%s" % (len(g), chr(g[0]), chr(g[-1])) for g in govdeler], str(yan))
 
         c = Istemci(port)
-        c.s.sendall(b"".join(b"POST /govde HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % n
-                             + b"z" * n for n in (5, 200000)))
+        # Buyuk govde YOLLANMIYOR: sunucu Content-Length'e bakip okumadan reddeder ve
+        # kapatir; govdeyi yollayan istemci macOS'ta ECONNRESET yiyordu (#561 CI).
+        # Sinir denetlenmezse sunucu govdeyi bekler, 413 gelmez.
+        c.s.sendall(b"".join(b"POST /govde HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % n + g
+                             for n, g in ((5, b"z" * 5), (200000, b""))))
         ilk_y = c.oku()
         try:
             durum = c.f.readline()
