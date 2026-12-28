@@ -19,6 +19,11 @@ tag still works;
   `file_size`, `file_mtime`, `current_dir`, `temp_dir`. Linux, macOS ve Windows'ta aynı sözleşme: hata `false` / `-1` / `null`.
 - Başka dillerin adları (`unlink`, `rename`, `mkdir`, `listdir`, …) derleme hatasında Tulpar karşılığını söylüyor.
 
+### Hızlandı — karşılaştırıcılı `sort`
+
+- 1 milyon `int`, `(a, b) => a - b`: 243 → 74 ms (C `qsort` 101 ms); adlı tipli işlevle 267 → 66 ms.
+- 1 milyon struct, `P[]` üzerinde `(a, b) => a.x - b.x`: 3000 → 96 ms (C 161 ms).
+
 ### Eklendi — döngüde kendiliğinden bellek geri alma
 
 - Turda kurulan geçici dizgi, dizi ve nesneler her turda bırakılıyor; `@frame` yazmak gerekmiyor.
