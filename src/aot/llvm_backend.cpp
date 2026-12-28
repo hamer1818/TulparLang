@@ -4176,7 +4176,7 @@ static LLVMValueRef sarr_new_value(LLVMBackend *backend, StructTypeEntry *st) {
   return llvm_call_vmvalue_func(backend, backend->func_aot_sarr_new, args, 4, "sarr.new");
 }
 
-// `sort(ps, (a, b) => a.x - b.x)`, ps statik tipi `P[]`: karsilastirici ikinci
+// `sort(ps, (a, b) => a.x - b.x)`, ps statik tipi `P[]` (adli islev de olur): karsilastirici ikinci
 // kez, parametreleri HAM eleman isaretcisi olan bir islev olarak uretilir.
 // Kutulu yol her elemani dizgi anahtarli nesneye cevirip alanlari adla
 // ariyordu (1M eleman: 3000 ms, C qsort 160 ms). Runtime dizinin gercekten bu
@@ -4187,7 +4187,16 @@ struct SortHamCtx {
   bool tipli[2];
   int borc[2];  // parametrenin alan okumasi OLMAYAN anilislari
   bool uygun;
+  LLVMBackend *adli;  // adli islev govdesi: cagri yerinin yerelini anmamali
 };
+// Kok disi bir kapsamda bu adda yerel var mi. get_local olmaz: global'e de
+// duser ve yerel sayi yuvasini (deger bos) yok sayar.
+static bool kok_disi_yerel(LLVMBackend *backend, const char *ad) {
+  for (Scope *s = backend->current_scope; s && s->parent; s = s->parent)
+    for (int i = 0; i < s->count; i++)
+      if (strcmp(s->vars[i].name, ad) == 0) return true;
+  return false;
+}
 static int sort_ham_gez(ASTNode_C *n, void *p) {
   auto *c = static_cast<SortHamCtx *>(p);
   if (n->type == AST_LAMBDA || n->type == AST_FUNCTION_DECL || n->type == AST_AWAIT) {
@@ -4212,6 +4221,13 @@ static int sort_ham_gez(ASTNode_C *n, void *p) {
   if (n->name)
     for (int k = 0; k < 2; k++)
       if (strcmp(n->name, c->ad[k]) == 0) c->borc[k]++;
+  // Govde cagri yerinin kapsaminda uretilir: oradaki bir yerel, islevin
+  // kastettigi global'i (ya da baska bir adi) golgelerdi.
+  if (c->adli && n->name && strcmp(n->name, c->ad[0]) != 0 && strcmp(n->name, c->ad[1]) != 0 &&
+      kok_disi_yerel(c->adli, n->name)) {
+    c->uygun = false;
+    return 0;
+  }
   return 1;
 }
 
@@ -4219,10 +4235,26 @@ static LLVMValueRef codegen_struct_sort(LLVMBackend *backend, ASTNode_C *node) {
   if (node->argument_count != 2) return nullptr;
   ASTNode_C *lam = node->arguments[1];
   const char *en = sarr_elem_of_ident(backend, node->arguments[0]);
-  if (!en || !lam || lam->type != AST_LAMBDA || lam->param_count != 2 || !lam->body) return nullptr;
+  if (!en || !lam) return nullptr;
+  // Adli karsilastirici (`sort(ps, yasa_gore)`): bildirimin lambda kopyasi.
+  ASTNode_C kopya;
+  const bool adli = lam->type == AST_IDENTIFIER && lam->name && !get_local(backend, lam->name);
+  if (adli) {
+    const FunctionEntry *fe = nullptr;
+    for (int i = 0; i < backend->function_count && !fe; i++)
+      if (backend->functions[i].name && strcmp(backend->functions[i].name, lam->name) == 0)
+        fe = &backend->functions[i];
+    if (!fe || !fe->bildirim || fe->is_async || fe->return_struct_name) return nullptr;
+    const DataType dt = fe->bildirim->return_type;
+    if (dt != TYPE_UNSPECIFIED && dt != TYPE_INT && dt != TYPE_BOOL) return nullptr;
+    kopya = *fe->bildirim;
+    kopya.type = AST_LAMBDA;
+    lam = &kopya;
+  }
+  if (lam->type != AST_LAMBDA || lam->param_count != 2 || !lam->body) return nullptr;
   StructTypeEntry *st = find_struct_type(backend, en);
   if (!st || !struct_is_trivially_unboxable(st)) return nullptr;
-  SortHamCtx c{{nullptr, nullptr}, st, {false, false}, {0, 0}, true};
+  SortHamCtx c{{nullptr, nullptr}, st, {false, false}, {0, 0}, true, adli ? backend : nullptr};
   for (int i = 0; i < 2; i++) {
     ASTNode_C *pr = lam->parameters[i];
     if (!pr || !pr->name || pr->init) return nullptr;
@@ -4241,7 +4273,9 @@ static LLVMValueRef codegen_struct_sort(LLVMBackend *backend, ASTNode_C *node) {
     LLVMBuildStore(backend->builder, codegen_expression(backend, node->arguments[i]), args[i]);
   }
   backend->sort_ham_st = st;
+  backend->sort_ham_adli = adli ? lam : nullptr;
   codegen_expression(backend, lam);
+  backend->sort_ham_adli = nullptr;
   args[2] = backend->sort_ham_fn;
   args[3] = struct_name_const(backend, st->name);
   LLVMValueRef fn = LLVMGetNamedFunction(backend->module, "aot_sort_struct_ptr");
@@ -20164,7 +20198,8 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
     // etiketi cevrilir; obur etiketler (typecheck'in yakaladigi uyumsuzluklar)
     // eskisi gibi gecer.
     if (ret && node->return_value && backend->current_function_node &&
-        backend->current_function_node->type == AST_FUNCTION_DECL &&
+        (backend->current_function_node->type == AST_FUNCTION_DECL ||
+         backend->current_function_node == backend->sort_ham_adli) &&
         backend->current_function_node->return_type == TYPE_INT &&
         !backend->current_function_returns_struct) {
       LLVMValueRef vtag = LLVMBuildExtractValue(backend->builder, ret, 0, "ret.tag");
