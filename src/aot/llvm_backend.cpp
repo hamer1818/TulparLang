@@ -4170,6 +4170,14 @@ struct SortHamCtx {
   bool uygun;
   LLVMBackend *adli;  // adli islev govdesi: cagri yerinin yerelini anmamali
 };
+// Kok disi bir kapsamda bu adda yerel var mi. get_local olmaz: global'e de
+// duser ve yerel sayi yuvasini (deger bos) yok sayar.
+static bool kok_disi_yerel(LLVMBackend *backend, const char *ad) {
+  for (Scope *s = backend->current_scope; s && s->parent; s = s->parent)
+    for (int i = 0; i < s->count; i++)
+      if (strcmp(s->vars[i].name, ad) == 0) return true;
+  return false;
+}
 static int sort_ham_gez(ASTNode_C *n, void *p) {
   auto *c = static_cast<SortHamCtx *>(p);
   if (n->type == AST_LAMBDA || n->type == AST_FUNCTION_DECL || n->type == AST_AWAIT) {
@@ -4197,7 +4205,7 @@ static int sort_ham_gez(ASTNode_C *n, void *p) {
   // Govde cagri yerinin kapsaminda uretilir: oradaki bir yerel, islevin
   // kastettigi global'i (ya da baska bir adi) golgelerdi.
   if (c->adli && n->name && strcmp(n->name, c->ad[0]) != 0 && strcmp(n->name, c->ad[1]) != 0 &&
-      get_local(c->adli, n->name)) {
+      kok_disi_yerel(c->adli, n->name)) {
     c->uygun = false;
     return 0;
   }
