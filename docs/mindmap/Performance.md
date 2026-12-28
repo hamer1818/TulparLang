@@ -1805,6 +1805,45 @@ Kalan: aramanın yarısı hâlâ yuva ıskası + anahtar dizgisi ıskası — C 
 aynı yapı (C de `keys[h]` → dizgi). Anahtar kurma (`aot_itoa` + arena
 birleştirme, ~7 ns) C'nin elle `kfmt`inden pahalı.
 
+## hashmap: 2 MB'lık sayfa + satır içi anahtar karşılaştırması — C'nin 1,18 katından 0,79 katına (2026-12-28)
+
+`perf` (bulut, Xeon VM): `obj_find_h` %63, bunun %84'ü TEK komutta — indeks
+yuvasının yüklenmesi. Tablo 16 MB, 4 KB'lık sayfalarda her arama önbellekle
+birlikte TLB'yi de ıskalıyor (sanal makinede iki katlı sayfa yürüyüşü).
+
+- 4 MB ve üstü indeks ile `keys`/`values` dizileri `MADV_HUGEPAGE` istiyor
+  (`src/common/platform_memory.h`). Linux dışında hiçbir şey yapmaz; Linux'ta
+  `transparent_hugepage=never` ise etkisiz.
+- `strcmp` çağrısı yerine 8'er baytlık satır içi karşılaştırma; anahtar boyu
+  hash döngüsünden bedava geliyor.
+
+| en iyi / 20 tur, dönüşümlü | süre | C'ye oran | sayfa hatası | tepe bellek |
+|---|---:|---:|---:|---:|
+| C (gcc -O2) | 236,5 ms | 1,00 | 20 344 | 65,7 MB |
+| önce | 279,8 ms | 1,18 | 25 668 | 65,9 MB |
+| sonra | 186,6 ms | 0,79 | 12 632 | 66,2 MB |
+
+C kıyası büyük sayfa istemiyor; isteseydi (`GLIBC_TUNABLES=glibc.malloc.hugetlb=1`)
+aynı makinede ~185 → ~145 ms olurdu. Yani kazancın çoğu bellek yerleşiminden.
+
+**Tuzak:** önce yalnız içteki 2 MB hizalı parça işaretlendi. Bu, mmap'li tamponu
+üç bölgeye bölüyor; `mremap` birden çok bölgeyi taşıyamadığı için `realloc`
+kopyalamaya düştü (sayfa hatası 17 bin, büyük sayfa kapalıyken 25,7 → 29,9 bin).
+Aralık sayfa sınırına dışarı yuvarlanınca düzeldi.
+
+`gerileme.py` (13 program, 6 yerleşim): `hashmap` 261,6 → 179,1 ms, öteki 12'de
+gerileme yok. **Denetimin kör noktası:** derleyici runtime arşivini çalışma
+dizinindeki `build/` altında da arayıp daha yeniyse onu seçiyor; depo kökünden
+koşan denetimde TABAN da yeni runtime'a bağlanıyordu, yani 2026-12-28'e kadar
+runtime'daki bir gerileme bu denetimde görünemezdi. Kurulum artık geçici dizinde.
+
+**Denendi, alınmadı:** FNV'nin son çarpmasını atıp ardışık anahtarları yan yana
+koymak. 1M `k<i>` anahtarında yoklama 1,44 → 5,52, en uzunu 34 → 301 (benzetim).
+
+Kapı: `tests/sozluk_indeksi.sh` 4. ayak (sayfa hatası; aynı ikili
+`PR_SET_THP_DISABLE` ile pozitif kontrol) ve `tests/json_hash_indeksi.test.tpr`
+"ayni hash, farkli anahtar" (karşılaştırma hep doğru dönünce kırmızı).
+
 ## `ObjString` karakterleri nesnenin içinde — parse 261,7 → 223,4 MB, 76,0 → 72,5 ms (2026-10-02)
 
 #449'un "kalan" listesindeki iki temsil adımı kıyaslandı (parse'ta parça =

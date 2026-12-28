@@ -4,6 +4,7 @@
 #include "../common/localization.hpp"
 #include "../common/platform_dl.h"
 #include "../common/platform.h"
+#include "../common/platform_memory.h"
 #include "../common/platform_sockets.h"
 #include "../common/platform_threads.h"
 #include "../pkg/sha256.hpp"
@@ -4306,10 +4307,37 @@ struct ObjIndex {
 static const int kObjIndexMin = 16;
 static const int32_t kObjIndexBig = 1 << 20; // yuva (8 MB): ustunde x2 buyume
 
-static inline uint32_t obj_key_hash(const char *s) {
+static inline uint32_t obj_key_hash(const char *s, size_t *len_out = nullptr) {
   uint32_t h = 2166136261u;
-  for (; *s; s++) { h ^= (unsigned char)*s; h *= 16777619u; }
+  const char *p = s;
+  for (; *p; p++) { h ^= (unsigned char)*p; h *= 16777619u; }
+  if (len_out) *len_out = (size_t)(p - s);
   return h;
+}
+
+// strcmp(k->chars, key) == 0 ile AYNI sonuc; `len` = strlen(key), hash
+// dongusunden bedava geliyor. NUL dahil len + 1 bayt karsilastirilir, yani
+// gomulu NUL'lu sakli anahtar da strcmp'teki gibi ilk NUL'a kadar eslesir.
+// Kisa anahtarda kutuphane cagrisi karsilastirmanin kendisinden pahali.
+static inline bool obj_key_eq(const ObjString *k, const char *key, size_t len) {
+  if ((size_t)k->length < len) return false;
+  const char *a = k->chars;
+  const size_t n = len + 1;
+  if (n < 8) {
+    for (size_t i = 0; i < n; i++)
+      if (a[i] != key[i]) return false;
+    return true;
+  }
+  if (n > 32) return memcmp(a, key, n) == 0;
+  uint64_t x, y;
+  for (size_t i = 0; i + 8 < n; i += 8) {
+    memcpy(&x, a + i, 8);
+    memcpy(&y, key + i, 8);
+    if (x != y) return false;
+  }
+  memcpy(&x, a + n - 8, 8); // son 8 bayt (oncekiyle ortusebilir)
+  memcpy(&y, key + n - 8, 8);
+  return x == y;
 }
 
 void obj_index_release(ObjObject *o) {
@@ -4332,6 +4360,7 @@ static ObjIndex *obj_index_alloc(ObjObject *o, int32_t cap) {
     heap = 0;
   } else {
     ix = (ObjIndex *)calloc(1, bytes);
+    tulpar_buyuk_sayfa_iste(ix, bytes);
     heap = 1;
   }
   if (!ix) return nullptr;
@@ -4462,13 +4491,14 @@ static int obj_find_h(const ObjObject *o, const char *key, uint32_t *h_out,
   const ObjIndex *ix = o->index;
   int start = 0;
   if (ix && ix->owner == o && ix->covered <= o->count) {
-    uint32_t h = obj_key_hash(key);
+    size_t len;
+    uint32_t h = obj_key_hash(key, &len);
     if (h_out) { *h_out = h; *h_ok = true; }
     uint32_t m = (uint32_t)ix->cap - 1;
     for (uint32_t i = h & m;; i = (i + 1) & m) {
       const ObjIndex::Slot &sl = ix->slots[i];
       if (sl.pos1 == 0) break;
-      if (sl.hash == h && strcmp(o->keys[sl.pos1 - 1]->chars, key) == 0)
+      if (sl.hash == h && obj_key_eq(o->keys[sl.pos1 - 1], key, len))
         return sl.pos1 - 1;
     }
     start = ix->covered; // indeksin gormedigi kuyruk
@@ -4569,6 +4599,8 @@ static void obj_append(ObjObject *obj, ObjString *keyObj, VMValue value,
           (ObjString **)realloc(obj->keys, sizeof(ObjString *) * obj->capacity);
       obj->values =
           static_cast<VMValue*>(realloc(obj->values, sizeof(VMValue) * obj->capacity));
+      tulpar_buyuk_sayfa_iste(obj->keys, sizeof(ObjString *) * (size_t)obj->capacity);
+      tulpar_buyuk_sayfa_iste(obj->values, sizeof(VMValue) * (size_t)obj->capacity);
     }
   }
 
