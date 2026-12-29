@@ -992,7 +992,9 @@ static void aot_arena_init(void) {
 
 // Bellek yetmedi. Kucuk bir istek bile karsilanamiyorsa hata metni icin de yer
 // yoktur: basip cik.
+static void kalici_hedef_sifirla();
 static void __attribute__((noinline, cold)) bellek_hatasi(size_t istenen) {
+  kalici_hedef_sifirla();
   const char *m = tulpar::i18n::tr_en("Calisma Zamani Hatasi: bellek yetmedi",
                                       "Runtime Error: out of memory");
   if (istenen < 4096) {
@@ -2890,7 +2892,10 @@ static inline ObjString *tek_karakter_dizgisi(unsigned char c) {
 // aot_persist'in butun ayirmalari buradan: kalici kopya bayti sayilir (mem_stats).
 static inline void *persist_malloc(size_t n) {
   void *p = malloc(n);
-  if (p) g_mem_persist_bytes += n;
+  // Eskiden null doner, cagiran KAYNAGI (gecici degeri) kalici kaba koyardi:
+  // geri sarmadan sonra serbest bellege bakan deger ya da hemen SIGSEGV.
+  if (__builtin_expect(!p, 0)) { bellek_hatasi(n); return p; }
+  g_mem_persist_bytes += n;
   return p;
 }
 
@@ -2905,6 +2910,13 @@ static thread_local std::vector<Obj *> *g_persist_toplayici = nullptr;
 // D3: > 0 ise hedef bir NOKTA derinligi — kopya o derinlikte bolgeye girer
 // (g_region_ek), o derinlik geri sarilinca birakilir.
 static thread_local int g_persist_derin = 0;
+// Kopya yarida hata firlatirsa (longjmp) hedefi eski haline getiren satirlar
+// kosmaz; ic ice hedef yok, en distaki hal hep bu.
+static void kalici_hedef_sifirla() {
+  g_persist_derin = 0;
+  g_persist_thread_hedef = false;
+  g_persist_toplayici = nullptr;
+}
 static inline void derinlige_kaydet(Obj *o, int d) {
   g_region_set[o] = d;
   g_region_ek.push_back(DerinEk{o, d, 0, true});
@@ -3000,32 +3012,82 @@ struct KaliciCerceve {
   int i, n;
   bool ortam;        // kapanis ortami: yalniz kisa omurlu yuva kopyalanir
 };
-// Sig ve kapanissiz deger (kap_derin false) haritasiz ve ozyineli kopyalanir
-// (KaliciIs null): her ic kapta bir harita islemi buyuk json'un kopyasini 2,8
-// kat yavaslatiyordu.
+// Paylasim KORUNUR (`[x, x]`in kopyasinda iki oge yine ayni nesne; yerel deger
+// ve clone gibi): her gorundugu yerde yeniden kopyalamak 40 kez `a = [a, a]`
+// icin 2^40 kopya demekti. Harita yalniz gerektiginde (kap_haritali).
 struct KaliciIs {
-  static const int kSigDerinlik = 64;
   std::vector<KaliciCerceve> yigin;
   KlonHarita harita;
 };
-// 64 kattan derin (ya da kendini iceren) mi, kapanis tasiyor mu?
-static bool kap_derin(const Obj *o, int d) {
-  if (d > KaliciIs::kSigDerinlik) return true;
-  const VMValue *y = nullptr;
+// Harita gerekli mi? Kapanis, 64 kattan derin deger ya da iki kez gorulen kap
+// (paylasim, dongu) varsa evet. Agacta duz ozyineli kopya yeter: nesne basina
+// harita kaydi buyuk json'un kopyasini 2,5-3 kat yavaslatiyordu. Gorulen kaplar
+// ilk 16'da dogrudan, sonrasinda adres bit kumesinde: 4 KB'lik dilim basina
+// tek kayit, art arda ayrilmis nesneler ayni kayda duser.
+struct KapSayim {
+  static const int kIlk = 16, kSigDerinlik = 64;
+  struct Dilim { uint64_t no, bit[8]; };  // no 0: bos
+  const Obj *ilk[kIlk];
   int n = 0;
-  if (o->type == OBJ_OBJECT) {
-    y = ((const ObjObject *)o)->values;
-    n = ((const ObjObject *)o)->count;
-  } else if (o->type == OBJ_ARRAY && !((const ObjArray *)o)->idata) {
-    y = ((const ObjArray *)o)->items_;
-    n = ((const ObjArray *)o)->count;
-  } else if (o->type == OBJ_CLOSURE) {
+  std::vector<Dilim> t;
+  size_t dolu = 0;
+  Dilim *son = nullptr;
+
+  Dilim *bul(uint64_t no) {
+    const size_t m = t.size() - 1;
+    size_t i = (size_t)((no * 0x9E3779B97F4A7C15ull) >> 32) & m;
+    while (t[i].no && t[i].no != no) i = (i + 1) & m;
+    return &t[i];
+  }
+  bool kumeye(const Obj *o) {
+    const uint64_t a = (uint64_t)(uintptr_t)o, no = (a >> 12) + 1, bit = 1ull << (a >> 3 & 63);
+    if (!son || son->no != no) {
+      if ((dolu + 1) * 2 > t.size()) {
+        std::vector<Dilim> eski(t.empty() ? 16 : t.size() * 2);
+        eski.swap(t);
+        for (const Dilim &d : eski)
+          if (d.no) *bul(d.no) = d;
+      }
+      son = bul(no);
+      if (!son->no) { son->no = no; dolu++; }
+    }
+    uint64_t &w = son->bit[a >> 9 & 7];
+    if (w & bit) return false;
+    w |= bit;
     return true;
   }
-  for (int i = 0; i < n; i++)
-    if (IS_OBJ(y[i]) && AS_OBJ(y[i]) && AS_OBJ(y[i])->type != OBJ_STRING &&
-        kap_derin(AS_OBJ(y[i]), d + 1))
+  // false: bu kap daha once goruldu.
+  bool ekle(const Obj *o) {
+    if (n < kIlk) {
+      for (int i = 0; i < n; i++)
+        if (ilk[i] == o) return false;
+      ilk[n++] = o;
       return true;
+    }
+    if (t.empty())
+      for (const Obj *g : ilk) kumeye(g);
+    return kumeye(o);
+  }
+};
+// Kabin kutulu yuvalari (kutusuz depo, struct dizisi: 0).
+static inline int kap_yuvalari(const Obj *o, const VMValue *&y) {
+  if (o->type == OBJ_OBJECT) {
+    y = ((const ObjObject *)o)->values;
+    return ((const ObjObject *)o)->count;
+  }
+  if (o->type != OBJ_ARRAY || ((const ObjArray *)o)->idata) return 0;
+  y = ((const ObjArray *)o)->items_;
+  return ((const ObjArray *)o)->count;
+}
+static inline bool kap_mi(VMValue v) {
+  return IS_OBJ(v) && AS_OBJ(v) && AS_OBJ(v)->type != OBJ_STRING;
+}
+static bool kap_haritali(const Obj *o, KapSayim &s, int d) {
+  if (o->type == OBJ_CLOSURE || d > KapSayim::kSigDerinlik || !s.ekle(o)) return true;
+  const VMValue *y = nullptr;
+  const int n = kap_yuvalari(o, y);
+  for (int i = 0; i < n; i++)
+    if (kap_mi(y[i]) && kap_haritali(AS_OBJ(y[i]), s, d + 1)) return true;
   return false;
 }
 
@@ -3264,7 +3326,16 @@ static inline bool ortam_yuvasi_kisa(Obj *o) {
 }
 
 TULPAR_NOINLINE static VMValue persist_kap(VMValue v) {
-  if (!kap_derin(AS_OBJ(v), 0)) return persist_kat(nullptr, v);
+  const VMValue *y = nullptr;
+  const int n = kap_yuvalari(AS_OBJ(v), y);
+  bool haritali = AS_OBJ(v)->type == OBJ_CLOSURE;
+  for (int i = 0; i < n; i++)
+    if (kap_mi(y[i])) {
+      KapSayim sayim;  // kopyadan once birakilir
+      haritali = kap_haritali(AS_OBJ(v), sayim, 0);
+      break;
+    }
+  if (!haritali) return persist_kat(nullptr, v);
   KaliciIs is;
   const VMValue sonuc = persist_kat(&is, v);
   while (!is.yigin.empty()) {

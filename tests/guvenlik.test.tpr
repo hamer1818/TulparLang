@@ -165,6 +165,50 @@ func test_sb_boylari() {
     assert_eq_bool(ayni, true);
 }
 
+// ---- Paylasilan parca: persist her gorundugu yerde yeniden kopyalamaz.
+// Haritasiz kopya 2^40 dugum gezerdi (bellek bitip SIGSEGV).
+json g_pay = null;
+func paylasimli(int kat, int en): json {
+    json a = [1];
+    for (int i = 0; i < kat; i++) {
+        json b = [];
+        for (int k = 0; k < en; k++) { push(b, a); }
+        a = b;
+    }
+    return a;
+}
+func test_paylasimli_deger() {
+    int an = arena_save();
+    g_pay = paylasimli(40, 2);
+    arena_restore(an);
+    json p = g_pay;
+    int kat = 0;
+    while (length(p) == 2) { p = p[1]; kat++; }
+    assert_eq_int(kat, 40);
+    assert_eq_int(p[0], 1);
+    g_pay = paylasimli(5, 1000);
+    assert_eq_int(g_pay[999][0][999][0][999][0], 1);
+    int[] buyuk = array_fill(1000000, 7);
+    json cok = [];
+    for (int i = 0; i < 20000; i++) { push(cok, buyuk); }
+    g_pay = cok;
+    assert_eq_int(g_pay[19999][999999], 7);
+    // Paylasim her boyda korunur (yerel deger ve clone gibi), ayri ayri kalir.
+    for (int boy = 2; boy < 5000; boy = boy * 7) {
+        int an2 = arena_save();
+        json x = {"n": 1};
+        json l = [];
+        for (int i = 0; i < boy; i++) { push(l, {"n": i}); }
+        push(l, x); push(l, x);
+        g_pay = l;
+        arena_restore(an2);
+        g_pay[boy]["n"] = 5;
+        assert_eq_int(g_pay[boy + 1]["n"], 5);
+        assert_eq_int(g_pay[boy - 1]["n"], boy - 1);
+    }
+    g_pay = null;
+}
+
 // ---- call() yalniz Tulpar fonksiyonu bulur -----------------------------------
 
 // Ad VERIDEN gelir (istek govdesi gibi); sabit ad zaten derlemede uyari alir.
@@ -228,6 +272,7 @@ test("randint uclari", "test_randint");
 test("gecersiz tutamaclar yakalanabilir hata", "test_tutamaclar");
 test("birakilan tutamac yeni kaynagi gostermez", "test_tutamac_yeniden_kullanim");
 test("sb_append her boyda dogru", "test_sb_boylari");
+test("paylasilan parca bir kez kopyalanir", "test_paylasimli_deger");
 test("call() C fonksiyonu bulmaz", "test_call_c_fonksiyonu_bulmaz");
 test("toJson derin ve dongulu deger", "test_tojson_derin");
 test("NUL baytli dizgi", "test_nul_bayti");

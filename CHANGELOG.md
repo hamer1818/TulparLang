@@ -41,6 +41,9 @@ veriyor (SPEC 8.2).
   da bütün değerler gelebilir.
 - `async` fonksiyonda derin özyineleme komşu belleği eziyordu. Yığın taşması artık her yerde (ana akış, thread, `async`)
   mesajla bitiyor; Linux ve macOS.
+- Aynı parçayı çok kez içeren değer (40 kez `a = [a, a]`): global'e atama / `persist` parçayı göründüğü her yerde yeniden
+  kopyalıyor, bellek bitince çöküyordu. Kopyada bellek yetmezliği de artık yakalanabilir hata. **Davranış değişikliği:**
+  `g = [x, x]` kopyasında iki öğe artık aynı nesne (yerel değer ve `clone` gibi); eskiden ayrılıyorlardı.
 
 **Davranış değişikliği:** `toJson` 20 kattan derin değerin içine sessizce `"<max_depth>"` yazıyordu; artık 512 kata kadar
 yazıyor, fazlası ve kendini içeren değer hata.

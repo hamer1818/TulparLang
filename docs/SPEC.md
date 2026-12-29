@@ -585,7 +585,8 @@ print(biriktir());
   parametre, dönüş değeri ve bir kaba koyma (`push`, `k[i] = x`) **aynı nesneyi** gösterir;
   biri değiştirince öbürü görür.
 - **İstisna, kalıcıya kaçış:** global bir değişkene atama (`g = x`, `g += x`; kaynak yerel de
-  global de olsa) değerin **derin kopyasını** saklar. Thread ve async argümanı/sonucu da kopyadır
+  global de olsa) değerin **derin kopyasını** saklar; aynı iç değer iki yerden görünüyorsa kopyada da tek değerdir
+  (`clone` gibi, 2026-12-29). Thread ve async argümanı/sonucu da kopyadır
   (bölüm 9). **Bildirimdeki ilk değer atama sayılmaz:** üst düzey `int[] h = g;` takma addır
   (`g`'yi paylaşır); yalnız geçici bir değer (kontrol noktası içinde kurulmuş) kopyalanır.
 - **Tanımsız:** global bir kabın elemanına/alanına yazdıktan (`g[i] = x`, `g["k"] = x`) sonra

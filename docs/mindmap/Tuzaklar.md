@@ -2906,5 +2906,7 @@ Ortak kökler ve **kurallar**:
 (5) `longjmp` üstünden atladığı `std::string`'i sızdırır: dev sonucu önce sına, sonra kur.
 **Ölçüm tuzağı:** eski derleyiciyi yeni ağacın kökünden çalıştırmak yeni `libtulpar_runtime.a`'yı bağlar, test "eskide de
 yeşil" görünür. Karşılaştırmayı başka dizinden yap.
-**Hız:** `persist` her iç kapta harita tutunca büyük `json`'da 2,8 kat yavaşladı; harita yalnız derin/döngülü/kapanışlı
-değerde açılıyor (`kap_derin`). Kapılar: `tests/guvenlik.test.tpr`, `tests/libc_adlari.test.tpr`, `tests/yigin_tasmasi.sh`.
+**Hız:** `persist` her iç kapta harita tutunca büyük `json`'da 2,8 kat yavaşladı; harita yalnız derin, kapanışlı ya da
+bir kabı iki kez içeren değerde açılıyor. Paylaşımı ön geçişte bir adres bit kümesi saptıyor (`kap_haritali`; 300 bin
+nesnede ~+%26, küçük değerde ~+%6). Ön geçişe yalnız derinlik sınırı koymak YETMEZ: 40 kat `[a, a]` sığdır ama 2^40 yol
+içerir; adım bütçesi de yetmedi, bütçenin altında şişen ağaç sonraki her atamada yeniden kopyalandı. Kapılar: `tests/guvenlik.test.tpr`, `tests/libc_adlari.test.tpr`, `tests/yigin_tasmasi.sh`.
