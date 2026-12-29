@@ -165,6 +165,14 @@ $BAS
 $BIT
 if (len(g) != 302) { print("KAYIP", len(g)); exit(3); }
 T
+yaz kapanis_ortami <<T
+func kur() { array yerel = []; return (int i) => { push(yerel, i); return len(yerel); }; }
+var f = kur();
+func is(var g) { int s = 0; for (int i = 0; i < 20000; i++) { s = g(i); } return s; }
+int[] ts = []; for (int i = 0; i < 4; i++) { push(ts, thread_create(is, f)); }
+$BIT
+if (f(1) != 80001) { print("KAYIP"); exit(3); }
+T
 yaz stringbuilder <<T
 var g = StringBuilder();
 func isci(int id) { for (int i = 0; i < 20000; i++) { sb_append(g, "abcde"); } return 0; }
