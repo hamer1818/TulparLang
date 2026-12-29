@@ -2922,38 +2922,40 @@ iki sabotaj). Kapatma: `TULPAR_NO_BOOL_DIZI=1` (derlerken satır içi yolları, 
 
 ## Gündelik kalıplar — `benchmarks/genis` (2026-12-29)
 
-(Xeon sanal makine, 4 çekirdek, LLVM 18, `gcc -O2`, `rustc -O`, Go; ms, 5 koşunun ortancası, ilk koşu sayılmaz. `oran` =
-yeni Tulpar / en hızlı rakip. "Önce" sütunu ayrı bir eski/yeni oturumundan: iki sütunu oranlarken
-%10 altını fark sayma. Yayılımlar çoğunda %3'ün altında; `cizge`, `kayit`, `sozlukint`, `paralel` ±%15.)
+(Xeon sanal makine, 4 çekirdek, LLVM 18, `gcc -O2`, `rustc -O`, Go; ms, 5–7 koşunun ortancası, ilk koşu sayılmaz. `oran` =
+yeni Tulpar / en hızlı rakip. "Önce" = 1. turun sonu, **ayrı oturum**. Bu oturum gürültülüydü: `cizge`, `sozlukint`,
+`paralel`, `kelimesay`, `agacenum` ±%30. Aynı oturumda dönüşümlü eski/yeni: `cizge` 0,80, `agacenum` 0,90,
+`sozlukint` 0,95, `kelimesay` 1,00, `metinislem` 1,02, `nesnekur` 1,01. Geometrik ortalama C'ye 2,25 → 1,81, Rust'a 2,27 → 1,83,
+Go'ya 1,47 → 1,11; 26 kalıbın 6'sında Rust'tan hızlıyız.)
 
 | kalıp | Tulpar önce | Tulpar | C | Rust | Go | bellek MB (T/C/R/G) | oran |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| sozlukint | 530,1 | **555,5** | 30,5 | 68,7 | 79,9 | 35/18/15/15 | 18,21 |
-| duzenleme | 786,1 | **601,7** | 44,4 | 48,1 | 84,3 | 3/2/2/8 | 13,55 |
-| mapfilter | 729,1 | **426,4** | 124,3 | 36,2 | 450,8 | 143/24/10/66 | 11,78 |
-| kayit | 280,8 | **338,1** | 64,8 | 46,5 | 139,2 | 39/17/23/28 | 7,27 |
-| agacenum | 374,5 | **359,9** | 53,3 | 76,1 | 93,8 | 28/6/6/7 | 6,75 |
-| nesnekur | 113,7 | **114,1** | 17,0 | 305,2 | 166,9 | 140/28/399/192 | 6,71 |
-| matris2b | 234,5 | **116,3** | 17,4 | 20,1 | 32,9 | 7/4/4/4 | 6,68 |
-| cizge | 982,4 | **800,2** | 171,2 | 195,7 | 218,8 | 46/29/32/57 | 4,67 |
-| histogram | 215,2 | **31,9** | 18,0 | 8,7 | 19,9 | 3/2/2/2 | 3,67 |
-| harfgez | 3041,5 | **454,4** | 150,0 | 129,7 | 174,2 | 4/2/3/5 | 3,50 |
-| metinislem | 113,0 | **110,8** | 31,9 | 40,4 | 79,2 | 3/2/2/8 | 3,47 |
-| lcs | 486,8 | **194,1** | 65,2 | 79,7 | 87,5 | 99/97/98/101 | 2,98 |
-| agac | 297,4 | **290,1** | 105,3 | 120,7 | 179,2 | 28/10/10/12 | 2,75 |
-| kelimesay | 224,6 | **167,9** | 145,5 | 99,1 | 63,6 | 3/2/2/2 | 2,64 |
-| dosya | 163,1 | **164,9** | 89,2 | 63,0 | 73,8 | 109/2/16/7 | 2,62 |
-| yigin | 196,5 | **192,6** | 106,4 | 89,0 | 150,0 | 6/7/7/20 | 2,16 |
-| sirala | 171,2 | **163,5** | 142,3 | 80,3 | 206,9 | 32/20/29/31 | 2,04 |
-| metinekle | bellek bitti | **109,6** | 85,5 | 58,1 | 388,6 | 32/22/23/71 | 1,89 |
-| fannkuch | 318,9 | **315,4** | 183,9 | 208,8 | 184,7 | 3/2/2/2 | 1,72 |
-| bitkarma | 49,3 | **49,3** | 49,8 | 48,4 | 36,9 | 3/2/2/2 | 1,34 |
-| spektral | 32,1 | **28,8** | 21,8 | 22,0 | 22,4 | 3/2/2/2 | 1,32 |
-| grupla | 85,2 | **83,5** | 74,1 | 87,2 | 96,7 | 32/14/14/21 | 1,13 |
-| jsonoku | 102,5 | **106,3** | 98,8 | 120,1 | 121,7 | 19/16/23/14 | 1,08 |
-| paralel | 96,8 | **100,6** | 149,7 | 117,0 | 137,9 | 3/2/2/2 | 0,86 |
-| jsongidis | 224,1 | **110,6** | 225,9 | 154,0 | 801,8 | 3/2/2/9 | 0,72 |
-| sayimetin | 1352,3 | **75,0** | 254,7 | 122,8 | 110,4 | 3/2/2/7 | 0,68 |
+| sozlukint | 555,5 | **761,2** | 31,8 | 78,6 | 87,9 | 34/18/15/15 | 23,94 |
+| duzenleme | 601,7 | **516,3** | 45,0 | 49,6 | 96,0 | 3/2/2/8 | 11,47 |
+| nesnekur | 114,1 | **128,0** | 18,9 | 344,7 | 202,3 | 140/28/399/190 | 6,77 |
+| agacenum | 359,9 | **331,2** | 54,1 | 77,9 | 96,4 | 28/6/6/8 | 6,12 |
+| cizge | 800,2 | **977,0** | 193,9 | 271,0 | 303,1 | 46/29/32/57 | 5,04 |
+| mapfilter | 426,4 | **176,2** | 140,6 | 37,9 | 522,8 | 143/24/10/70 | 4,65 |
+| histogram | 31,9 | **33,8** | 18,1 | 8,8 | 20,5 | 3/2/2/2 | 3,84 |
+| metinislem | 110,8 | **120,9** | 33,9 | 41,5 | 90,0 | 6/2/2/7 | 3,57 |
+| matris2b | 116,3 | **57,3** | 19,0 | 20,4 | 33,4 | 5/4/4/4 | 3,02 |
+| dosya | 164,9 | **176,6** | 90,7 | 65,5 | 78,1 | 111/2/16/7 | 2,70 |
+| kelimesay | 167,9 | **173,7** | 146,3 | 100,2 | 65,9 | 3/2/2/2 | 2,64 |
+| agac | 290,1 | **254,1** | 105,0 | 122,8 | 189,2 | 28/10/10/12 | 2,42 |
+| harfgez | 454,4 | **300,7** | 151,4 | 130,3 | 181,2 | 4/2/3/5 | 2,31 |
+| yigin | 192,6 | **193,0** | 108,6 | 91,1 | 172,4 | 6/7/7/23 | 2,12 |
+| metinekle | 109,6 | **112,6** | 87,6 | 59,5 | 459,4 | 32/22/23/71 | 1,89 |
+| lcs | 194,1 | **137,3** | 72,8 | 82,2 | 111,1 | 99/97/98/101 | 1,89 |
+| fannkuch | 315,4 | **304,5** | 186,5 | 213,6 | 223,0 | 3/2/2/2 | 1,63 |
+| kayit | 338,1 | **69,4** | 68,4 | 49,3 | 159,9 | 38/17/24/32 | 1,41 |
+| bitkarma | 49,3 | **50,0** | 49,8 | 48,5 | 37,0 | 3/2/2/2 | 1,35 |
+| spektral | 28,8 | **29,0** | 22,0 | 22,2 | 22,4 | 3/2/2/2 | 1,32 |
+| grupla | 83,5 | **92,9** | 84,2 | 93,5 | 109,8 | 33/14/14/20 | 1,10 |
+| paralel | 100,6 | **116,3** | 176,4 | 111,8 | 170,4 | 4/2/2/2 | 1,04 |
+| jsonoku | 106,3 | **97,3** | 103,7 | 120,3 | 129,1 | 19/16/23/14 | 0,94 |
+| jsongidis | 110,6 | **108,6** | 229,4 | 155,7 | 845,5 | 3/2/2/9 | 0,70 |
+| sayimetin | 75 | **75,9** | 258,9 | 125,3 | 115,0 | 3/2/2/8 | 0,66 |
+| sirala | 163,5 | **47,8** | 145,1 | 80,4 | 230,8 | 23/20/29/32 | 0,59 |
 
 `benchmarks/fair`'de öndeyiz; burada çoğunda **gerideyiz**. Kapatılanlar:
 
@@ -2991,7 +2993,8 @@ yeni Tulpar / en hızlı rakip. "Önce" sütunu ayrı bir eski/yeni oturumundan:
   listesinde bekler. Ömür kuralı değişmedi, yalnız `malloc`/`free` çifti kalktı. `TULPAR_NO_HAVUZ=1`.
 
 Derleme süresi: sıradan programlarda %0–3 (gürültü); `histogram` 165 → 262 ms (döngüler artık sürümleniyor),
-`lcs` 167 → 137 ms.
+`lcs` 167 → 137 ms. 2. turun döngü kopyaları iç içe dizili programda bunu geri aldı: `lcs` 180 → 306 ms, beş kat iç içe
+döngülü deneme programı 0,42 → 1,13 sn; öteki yedi programda %−6…+11 (gürültü).
 
 Denenip bırakılanlar: **sözlük yuvasında kısa anahtarın kendisi** (≤ 7 bayt, dizgi okunmaz): `sozlukint` 0,74 kat süre, ama yuva
 8 → 12 bayt; `hashmap` eklemesi 1M anahtarda 125 → 150 ms (`fair` toplamı %5–12), `kelimesay` %6–11 yavaş, bellek +%12. 16 baytlık
