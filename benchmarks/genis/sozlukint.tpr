@@ -1,0 +1,13 @@
+// Tamsayi anahtarli sozluk (iki sayi toplami): dilde int anahtar yok, toString ile.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 1000000; }
+json gorulen = {};
+int x = 99; int cift = 0; int s = 0;
+for (int i = 0; i < n; i++) {
+    x = (x * 1103515245 + 12345) % 2147483648;
+    int v = (x >> 8) % 500000;
+    str eksik = toString(500000 - v);
+    if (contains(gorulen, eksik)) { cift++; s += gorulen[eksik] % 100; }
+    gorulen[toString(v)] = i;
+}
+print(len(gorulen), cift, s);

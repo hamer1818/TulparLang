@@ -1,0 +1,10 @@
+// map / filter / reduce zinciri, yakalayan kapanislarla.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 20; }
+int[] xs = range(0, 1000000);
+int s = 0;
+for (int k = 0; k < n; k++) {
+    int carp = k + 3;
+    s = (s + reduce(xs.map((x) => x * carp + 1).filter((x) => x % 3 != 0), (t, x) => t + x % 1000, 0)) % 1000000007;
+}
+print(s);

@@ -1,0 +1,18 @@
+// Dort OS thread'inde paralel toplama (asal sayma), sonuclari birlestirme.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 2000000; }
+func asal_say(json is_): int {
+    int a = is_["bas"]; int b = is_["son"]; int c = 0;
+    for (int i = a; i < b; i++) {
+        if (i < 2) { continue; }
+        bool asal = true;
+        for (int d = 2; d * d <= i; d++) { if (i % d == 0) { asal = false; break; } }
+        if (asal) { c++; }
+    }
+    return c;
+}
+int[] ts = [];
+for (int k = 0; k < 16; k++) { push(ts, thread_create(asal_say, { "bas": n / 16 * k, "son": n / 16 * (k + 1) })); }
+int toplam = 0;
+for (t in ts) { toplam += thread_join(t); }
+print(toplam);

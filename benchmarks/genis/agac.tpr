@@ -1,0 +1,19 @@
+// Ikili agac kurma + gezme (binary-trees); dugum `json` nesnesi.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 16; }
+func kur(int d): json {
+    if (d == 0) { return { "sol": null, "sag": null }; }
+    return { "sol": kur(d - 1), "sag": kur(d - 1) };
+}
+func say(json t): int {
+    if (t["sol"] == null) { return 1; }
+    return 1 + say(t["sol"]) + say(t["sag"]);
+}
+@frame func tur(int d): int { return say(kur(d)); }
+json uzun = kur(n);
+int s = 0;
+for (int d = 4; d <= n; d += 4) {
+    int tekrar_say = 1 << (n - d + 4);
+    for (int i = 0; i < tekrar_say; i++) { s += tur(d); }
+}
+print(s, say(uzun));

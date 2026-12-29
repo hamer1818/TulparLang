@@ -2919,3 +2919,76 @@ kırpılır; elemana yazarak karışan (`a[0] = 5`) dizide kapasite korunur (`ar
 
 **Kapılar:** `tests/bool_dizisi.test.tpr` (anlam), `tests/bool_dizisi.sh` (depo bayt/eleman, IR, kapatma anahtarı,
 iki sabotaj). Kapatma: `TULPAR_NO_BOOL_DIZI=1` (derlerken satır içi yolları, çalışırken depoyu).
+
+## Gündelik kalıplar — `benchmarks/genis` (2026-12-29)
+
+(Xeon sanal makine, 4 çekirdek, LLVM 18, `gcc -O2`, `rustc -O`, Go; ms, 5 koşunun ortancası, ilk koşu sayılmaz. `oran` =
+yeni Tulpar / en hızlı rakip. "Önce" sütunu ayrı bir eski/yeni oturumundan: iki sütunu oranlarken
+%10 altını fark sayma. Yayılımlar çoğunda %3'ün altında; `cizge`, `kayit`, `sozlukint`, `paralel` ±%15.)
+
+| kalıp | Tulpar önce | Tulpar | C | Rust | Go | bellek MB (T/C/R/G) | oran |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| sozlukint | 530,1 | **555,5** | 30,5 | 68,7 | 79,9 | 35/18/15/15 | 18,21 |
+| duzenleme | 786,1 | **601,7** | 44,4 | 48,1 | 84,3 | 3/2/2/8 | 13,55 |
+| mapfilter | 729,1 | **426,4** | 124,3 | 36,2 | 450,8 | 143/24/10/66 | 11,78 |
+| kayit | 280,8 | **338,1** | 64,8 | 46,5 | 139,2 | 39/17/23/28 | 7,27 |
+| agacenum | 374,5 | **359,9** | 53,3 | 76,1 | 93,8 | 28/6/6/7 | 6,75 |
+| nesnekur | 113,7 | **114,1** | 17,0 | 305,2 | 166,9 | 140/28/399/192 | 6,71 |
+| matris2b | 234,5 | **116,3** | 17,4 | 20,1 | 32,9 | 7/4/4/4 | 6,68 |
+| cizge | 982,4 | **800,2** | 171,2 | 195,7 | 218,8 | 46/29/32/57 | 4,67 |
+| histogram | 215,2 | **31,9** | 18,0 | 8,7 | 19,9 | 3/2/2/2 | 3,67 |
+| harfgez | 3041,5 | **454,4** | 150,0 | 129,7 | 174,2 | 4/2/3/5 | 3,50 |
+| metinislem | 113,0 | **110,8** | 31,9 | 40,4 | 79,2 | 3/2/2/8 | 3,47 |
+| lcs | 486,8 | **194,1** | 65,2 | 79,7 | 87,5 | 99/97/98/101 | 2,98 |
+| agac | 297,4 | **290,1** | 105,3 | 120,7 | 179,2 | 28/10/10/12 | 2,75 |
+| kelimesay | 224,6 | **167,9** | 145,5 | 99,1 | 63,6 | 3/2/2/2 | 2,64 |
+| dosya | 163,1 | **164,9** | 89,2 | 63,0 | 73,8 | 109/2/16/7 | 2,62 |
+| yigin | 196,5 | **192,6** | 106,4 | 89,0 | 150,0 | 6/7/7/20 | 2,16 |
+| sirala | 171,2 | **163,5** | 142,3 | 80,3 | 206,9 | 32/20/29/31 | 2,04 |
+| metinekle | bellek bitti | **109,6** | 85,5 | 58,1 | 388,6 | 32/22/23/71 | 1,89 |
+| fannkuch | 318,9 | **315,4** | 183,9 | 208,8 | 184,7 | 3/2/2/2 | 1,72 |
+| bitkarma | 49,3 | **49,3** | 49,8 | 48,4 | 36,9 | 3/2/2/2 | 1,34 |
+| spektral | 32,1 | **28,8** | 21,8 | 22,0 | 22,4 | 3/2/2/2 | 1,32 |
+| grupla | 85,2 | **83,5** | 74,1 | 87,2 | 96,7 | 32/14/14/21 | 1,13 |
+| jsonoku | 102,5 | **106,3** | 98,8 | 120,1 | 121,7 | 19/16/23/14 | 1,08 |
+| paralel | 96,8 | **100,6** | 149,7 | 117,0 | 137,9 | 3/2/2/2 | 0,86 |
+| jsongidis | 224,1 | **110,6** | 225,9 | 154,0 | 801,8 | 3/2/2/9 | 0,72 |
+| sayimetin | 1352,3 | **75,0** | 254,7 | 122,8 | 110,4 | 3/2/2/7 | 0,68 |
+
+`benchmarks/fair`'de öndeyiz; burada çoğunda **gerideyiz**. Kapatılanlar:
+
+- **Metin ekleme program düzeyinde.** Yerinde büyüme yalnız fonksiyon yerellerinde ve `str` bildiriminde açıktı;
+  program düzeyi, `var` ve aynı adla gölgelenen değişken her eklemede kopyalıyordu (karesel, `metinekle` 13,6 GB).
+- **ELEMAN AÇILIMI** (`llvm_backend.cpp`). `a[i] += e` / `a[i]++` çözümlemelerden önce `a[i] = a[i] + e`ye çevrilir;
+  böylece döngü sürümlemesinin bütün kanıtlarını kullanır (50M `a[i] += 1`: 967 → 40 ms). Yalnız bütün bildirimleri
+  `int[]` (ya da hepsi `float[]`) olan adda ve saf indeks/sağ tarafta. İki yazım dizgi elemanda ayrışıyor
+  (`a[i]++` hata, `a[i] + 1` birleştirme): düğüm işaretlenir. `TULPAR_NO_ELEMAN_ACILIM=1` kapatır.
+- **SATIR İPUCU.** `int[][]` ayrıştırıcıda `TYPE_ARRAY`'e düzleşiyordu, okuma altı depo türüne de dal üretiyordu. Satır türü
+  artık AST'de (`row_type`) ve yalnız ilk bakılacak depoyu seçer; tutmazsa `vm_get_element` aynı değeri/hatayı verir.
+  `TULPAR_NO_SATIR_IPUCU=1` kapatır.
+- **`t += a[i][k]`:** int→float etiket dönüşümü `select` idi; birikimi tamsayı yazmacından geçirip döngü gecikmesine
+  ekliyordu. Dala çevrilince `matris2b` 128 → 115 ms.
+- **float ↔ metin.** 1..17 hanenin her biri `snprintf` + `strtod` ile deneniyordu. ≤ 15 haneli sayılar tamsayı
+  aritmetiğiyle; okuma Clinger yolu. **Tuzak:** "15 hane tekildir" normal altı sayılarda tutmaz (`5e-324`).
+- **Sözlük karması** 8 baytlık adım + son yuva ipucu (iş parçacığı yereli; nesneye yazılmaz). **map/filter/reduce**
+  hedefi bir kez çözer, int/float sonucu satır içi ekler. **`t[i] op u[j]`** ayırmasız.
+
+Derleme süresi: sıradan programlarda %0–3 (gürültü); `histogram` 165 → 262 ms (döngüler artık sürümleniyor),
+`lcs` 167 → 137 ms.
+
+Denenip bırakılanlar: 64-bit çarpımı `h >> 32` ile katlamak (5–8. harfler tablo indeksine girmiyor, yoklama uzuyor);
+son harfi de karıştırmak (1M ardışık anahtarda arama %10 yavaş, TLB); `aot_dongu_geri`'nin boş tur sınavını ayırmak
+%8 komut azalttı, `cizge` süresinde gürültü içinde kaldı (kod duruyor).
+
+Açık kalanlar ve olası çözüm:
+
+- `sozlukint`: anahtar metni ayrı nesnede, arama başına 2–3 önbellek ıskası. Yuvada anahtar ön eki ya da dilde `int` anahtar.
+- `duzenleme`, `nesnekur`: küçük dizi/nesne başına `malloc` + kayıt. Kaçmayan küçük kaplar için arena tamponu.
+- `mapfilter`: ara diziler + eleman başına iki dolaylı kutulu çağrı. Lambda'yı çağrı yerine açmak.
+- `kayit`: `a.ad < b.ad` alan araması + `vm_binary_op`. `str` alanlı struct'ı kutusuz yerleştirmek.
+- `agacenum`: enum düğümü genel nesne. Sabit yerleşimli düğüm.
+- `matris2b`, `lcs`, `cizge`: döngüde değişmeyen satırı (`d[i]`) dışarı almak; elle yapılınca `matris2b` 16 ms, `lcs` 131 ms.
+- Fonksiyonlardan da kullanılan global `str` ve `r["m"] = r["m"] + x` hâlâ her eklemede kopyalıyor.
+
+Kapılar: `tests/gundelik_kaliplar.test.tpr`, `tests/gundelik_rastgele.py`, `tests/eleman_acilim_rastgele.py` (420 tohum),
+`tests/float_metin.sh` (13M sınama), genişletilmiş `tests/metin_tampon_rastgele.py`.

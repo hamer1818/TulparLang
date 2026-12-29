@@ -1,0 +1,16 @@
+// Dosya yaz, oku, satir satir ayristir (gunluk/CSV raporu).
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 500000; }
+str yol = env("BENCH_TMP") + "/genis_dosya_tpr.txt";
+str[] yaz = [];
+for (int i = 0; i < n; i++) { push(yaz, "2026-01-" + (10 + i % 20) + " GET /urun/" + i % 500 + " " + i % 900); }
+write_file(yol, join("\n", yaz));
+int hatali = 0; int sure = 0; int satir_say = 0;
+for (satir in split(read_file(yol), "\n")) {
+    str[] p = split(satir, " ");
+    satir_say++;
+    sure += toInt(p[3]);
+    if (startsWith(p[2], "/urun/4")) { hatali++; }
+}
+delete_file(yol);
+print(satir_say, sure, hatali);

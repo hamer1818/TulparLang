@@ -1,0 +1,15 @@
+// Satir isleme: trim, split, upper, replace, startsWith, join.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 400000; }
+str[] ornek = [" ali veli, 34, ankara ", "ayse yilmaz, 27, izmir", " mehmet can, 41, bursa  ", "zeynep kaya, 19, antalya"];
+int toplam = 0;
+for (int i = 0; i < n; i++) {
+    str s = trim(ornek[i % 4]);
+    str[] p = split(s, ", ");
+    str ad = upper(replace(p[0], " ", "_"));
+    str cikti = join(";", [ad, p[2], p[1]]);
+    if (startsWith(cikti, "A")) { toplam += 3; }
+    if (contains(cikti, "KAYA")) { toplam += 5; }
+    toplam += len(cikti) + toInt(p[1]);
+}
+print(toplam);

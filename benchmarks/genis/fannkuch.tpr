@@ -1,0 +1,34 @@
+// fannkuch-redux: kucuk int[] uzerinde permutasyon + ters cevirme.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 10; }
+func fannkuch(int n): int {
+    int[] p = array_fill(n, 0); int[] q = array_fill(n, 0); int[] say = array_fill(n, 0);
+    for (int i = 0; i < n; i++) { p[i] = i; }
+    int enb = 0; int top = 0; int sira = 0; int r = n;
+    while (true) {
+        while (r > 1) { say[r - 1] = r; r--; }
+        for (int i = 0; i < n; i++) { q[i] = p[i]; }
+        int c = 0;
+        int k = q[0];
+        while (k != 0) {
+            int a = 0; int b = k;
+            while (a < b) { int t = q[a]; q[a] = q[b]; q[b] = t; a++; b--; }
+            c++;
+            k = q[0];
+        }
+        if (c > enb) { enb = c; }
+        if (sira % 2 == 0) { top += c; } else { top -= c; }
+        while (true) {
+            if (r == n) { return top * 1000 + enb; }
+            int ilk = p[0];
+            for (int i = 0; i < r; i++) { p[i] = p[i + 1]; }
+            p[r] = ilk;
+            say[r] = say[r] - 1;
+            if (say[r] > 0) { break; }
+            r++;
+        }
+        sira++;
+    }
+    return 0;
+}
+print(fannkuch(n));

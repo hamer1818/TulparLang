@@ -1,0 +1,39 @@
+// Ikili yigin (oncelik kuyrugu): karisik ekle / en kucugu cikar.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 1000000; }
+func ekle(int[] h, int v) {
+    push(h, v);
+    int i = len(h) - 1;
+    while (i > 0) {
+        int u = (i - 1) / 2;
+        if (h[u] <= h[i]) { return; }
+        int t = h[u]; h[u] = h[i]; h[i] = t;
+        i = u;
+    }
+}
+func cikar(int[] h): int {
+    int enk = h[0];
+    int son = pop(h);
+    int n = len(h);
+    if (n == 0) { return enk; }
+    h[0] = son;
+    int i = 0;
+    while (true) {
+        int k = 2 * i + 1;
+        if (k >= n) { break; }
+        if (k + 1 < n && h[k + 1] < h[k]) { k++; }
+        if (h[i] <= h[k]) { break; }
+        int t = h[k]; h[k] = h[i]; h[i] = t;
+        i = k;
+    }
+    return enk;
+}
+int[] h = [];
+int x = 11; int s = 0;
+for (int i = 0; i < n; i++) {
+    x = (x * 1103515245 + 12345) % 2147483648;
+    ekle(h, (x >> 8) % 1000000);
+    if (i % 3 == 2) { s = (s * 31 + cikar(h)) % 1000000007; }
+}
+while (len(h) > 0) { s = (s * 31 + cikar(h)) % 1000000007; }
+print(s);

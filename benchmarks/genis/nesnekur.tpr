@@ -1,0 +1,15 @@
+// `{}` ile baslayip alan alan doldurulan nesneler, listede tutulur, sonra okunur.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 500000; }
+json liste = [];
+for (int i = 0; i < n; i++) {
+    json o = {};
+    o["id"] = i;
+    o["ad"] = "urun";
+    o["fiyat"] = i % 1000;
+    o["adet"] = i % 7;
+    push(liste, o);
+}
+int toplam = 0;
+for (o in liste) { toplam += o["fiyat"] * o["adet"] + o["id"] % 3; }
+print(len(liste), toplam);

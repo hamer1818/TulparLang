@@ -1,0 +1,23 @@
+// Sayma ve biriktirme: h[k] += 1, h[k]++, float[] kova toplami.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 5000000; }
+func say(int n): int {
+    int[] h = array_fill(1024, 0);
+    int[] g = array_fill(1024, 0);
+    float[] f = array_fill(64, 0.0);
+    int x = 7;
+    for (int i = 0; i < n; i++) {
+        x = (x * 1103515245 + 12345) % 2147483648;
+        int k = (x >> 8) % 1024;
+        h[k] += 1;
+        g[h[k] % 1024]++;
+        f[k % 64] += k * 0.5;
+    }
+    int s = 0;
+    for (int i = 0; i < 1024; i++) { s = (s * 31 + h[i] * 7 + g[i]) % 1000003; }
+    float t = 0.0;
+    for (int i = 0; i < 64; i++) { t += f[i]; }
+    print(toInt(t));
+    return s;
+}
+print(say(n));

@@ -1,0 +1,16 @@
+// `str` alanli struct listesi: ada gore siralama, yasa gore suzme, toplam.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 200000; }
+struct Kisi { str ad; int yas; float maas; }
+json kisiler = [];
+int x = 5;
+for (int i = 0; i < n; i++) {
+    x = (x * 1103515245 + 12345) % 2147483648;
+    Kisi k = { ad: "kisi" + (x >> 8) % 1000000, yas: 18 + (x >> 5) % 50, maas: toFloat(x % 10000) };
+    push(kisiler, k);
+}
+sort(kisiler, (a, b) => a.ad < b.ad);
+json genc = filter(kisiler, (k) => k.yas < 30);
+float toplam = 0.0;
+for (k in genc) { toplam += k.maas; }
+print(len(genc), toplam, kisiler[0].ad, kisiler[n - 1].ad);

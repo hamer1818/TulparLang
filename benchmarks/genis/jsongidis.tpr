@@ -1,0 +1,11 @@
+// fromJson + kucuk degisiklik + toJson, art arda (API govdesi kalibi).
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 100000; }
+str govde = "{\"id\":7,\"ad\":\"Ada Lovelace\",\"aktif\":true,\"bakiye\":1250.75,\"etiketler\":[\"admin\",\"editor\",\"kurucu\"],\"adres\":{\"sehir\":\"Ankara\",\"posta\":\"06100\",\"kat\":4},\"notlar\":[1,2,3,4,5,6,7,8]}";
+int toplam = 0;
+for (int i = 0; i < n; i++) {
+    json o = fromJson(govde);
+    o["id"] = i;
+    toplam += len(toJson(o)) + len(o["etiketler"]) + o["adres"]["kat"];
+}
+print(toplam);
