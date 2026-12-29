@@ -2694,6 +2694,10 @@ template <class T> static inline T yayin_oku(T *p) { return __atomic_load_n(p, _
 template <class T, class V> static inline void yayinla(T *p, V v) {
   __atomic_store_n(p, (T)v, __ATOMIC_RELEASE);
 }
+// Nesnenin i. degeri (i, daha once okunan uzunluktan kucuk).
+static inline VMValue nesne_deger(const ObjObject *o, int i) {
+  return deger_oku(yayin_oku(&o->values) + i);
+}
 }  // extern "C++"
 
 // Ham malloc tamponunu, sahibi olan dizi bir noktanin bolgesindeyse o nokta
@@ -5136,7 +5140,7 @@ VMValue aot_array_get_fast(VMValue arr_val, int64_t index) {
     return VM_INT(0);
   }
   ObjArray *arr = AS_ARRAY(arr_val);
-  if (index < 0 || index >= arr->count) {
+  if (index < 0 || index >= yayin_oku(&arr->count)) {
     return VM_INT(0);
   }
   return arr_get(arr, index);
@@ -5564,12 +5568,12 @@ static inline int obj_find_str(const ObjObject *o, const ObjString *key) {
 
 // obj_find'in, nesne baska bir thread'de BUYURKEN de guvenli bicimi: once
 // uzunluk / yuva, sonra anahtar tablosu ("PAYLASILAN KAPLAR").
-static int obj_find_paylasimli(const ObjObject *o, const char *key) {
+static int obj_find_paylasimli(const ObjObject *o, const char *key, size_t boy) {
   const int n = yayin_oku(&o->count);
   int i = 0;
   const ObjIndex *ix = yayin_oku(&o->index);
   if (ix && (ix->owner == o || ix->owner == (const void *)yayin_oku(&o->keys))) {
-    size_t len;
+    size_t len = boy == kBoyYok ? strlen(key) : boy;
     const uint32_t h = obj_key_hash(key, &len), m = (uint32_t)ix->cap - 1;
     i = yayin_oku(&ix->covered);
     for (uint32_t j = h & m;; j = (j + 1) & m) {
@@ -5582,6 +5586,12 @@ static int obj_find_paylasimli(const ObjObject *o, const char *key) {
   for (; i < n; i++)
     if (ks[i] && (ks[i]->chars == key || strcmp(ks[i]->chars, key) == 0)) return i;
   return -1;
+}
+static inline int obj_ara(const ObjObject *o, const char *key) {
+  return isci_var() ? obj_find_paylasimli(o, key, kBoyYok) : obj_find(o, key);
+}
+static inline int obj_ara_str(const ObjObject *o, const ObjString *k) {
+  return isci_var() ? obj_find_paylasimli(o, k->chars, (size_t)k->length) : obj_find_str(o, k);
 }
 
 // Object Wrappers
@@ -6246,13 +6256,13 @@ static bool enum_uye_bul(const char *betim, long long sira, EnumUye *u) {
 }
 // Kutulu enum nesnesi mi (struct etiketli, ilk alani betimleme)?
 static bool enum_nesne_uye(const ObjObject *o, EnumUye *u) {
-  return o->obj.struct_tag && o->count > 0 && o->keys[0] && IS_INT(o->values[0]) &&
-         enum_uye_bul(o->keys[0]->chars, AS_INT(o->values[0]), u);
+  return o->obj.struct_tag && o->count > 0 && o->keys[0] && IS_INT(nesne_deger(o, 0)) &&
+         enum_uye_bul(o->keys[0]->chars, AS_INT(nesne_deger(o, 0)), u);
 }
 static VMValue enum_nesne_yuva(const ObjObject *o, const char *y, size_t yn) {
-  for (int i = 1; i < o->count; i++)
+  for (int i = 1; i < yayin_oku(&o->count); i++)
     if (o->keys[i] && (size_t)o->keys[i]->length == yn && memcmp(o->keys[i]->chars, y, yn) == 0)
-      return o->values[i];
+      return nesne_deger(o, i);
   return VM_INT(0);
 }
 static VMValue sarr_ad_deger(const ObjStructArray *a, const char *e, const char *y, size_t yn) {
@@ -6285,10 +6295,10 @@ static void repr_enum(ReprOut &out, const char *type_name, EnumUye u, Yuva yuva,
 extern "C" int64_t aot_enum_uye(const Obj *o, const char *betim) {
   if (!o || o->type != OBJ_OBJECT) return -1;
   const ObjObject *ob = (const ObjObject *)o;
-  if (ob->count < 1 || !ob->keys[0] || !IS_INT(ob->values[0]) ||
+  if (ob->count < 1 || !ob->keys[0] || !IS_INT(nesne_deger(ob, 0)) ||
       strcmp(ob->keys[0]->chars, betim) != 0)
     return -1;
-  return (int64_t)AS_INT(ob->values[0]);
+  return (int64_t)AS_INT(nesne_deger(ob, 0));
 }
 // Yuva okuma (aot_enum_uye tuttuktan sonra). Ad aranmaz: kutulu enum nesnesini
 // yalniz kurucu (yuvalar parametre sirasiyla) ve skaler enum'un kutulanmasi
@@ -6352,7 +6362,7 @@ static void repr_value(ReprOut &out, VMValue v, ReprCtx &cx, bool nested) {
   case OBJ_ARRAY: {
     const ObjArray *a = (const ObjArray *)o;
     out.put('[');
-    for (int i = 0; i < a->count; i++) {
+    for (int i = 0; i < yayin_oku(&a->count); i++) {
       if (i > 0) out.put(", ");
       repr_value(out, arr_get(a, i), cx, true);
     }
@@ -6377,25 +6387,25 @@ static void repr_value(ReprOut &out, VMValue v, ReprCtx &cx, bool nested) {
       }
       repr_struct_open(out, tn);
       int f = 0;
-      for (int i = 0; i < ob->count; i++) {
+      for (int i = 0; i < yayin_oku(&ob->count); i++) {
         const ObjString *k = ob->keys[i];
         if (!k) continue;
         repr_struct_field_head(out, tn, f++, k->chars);
-        repr_value(out, ob->values[i], cx, true);
+        repr_value(out, nesne_deger(ob, i), cx, true);
       }
       repr_struct_close(out, tn);
       break;
     }
     out.put('{');
     bool first = true;
-    for (int i = 0; i < ob->count; i++) {
+    for (int i = 0; i < yayin_oku(&ob->count); i++) {
       const ObjString *k = ob->keys[i];
       if (!k) continue;
       if (!first) out.put(", ");
       first = false;
       repr_quoted(out, k->chars, k->length);
       out.put(": ");
-      repr_value(out, ob->values[i], cx, true);
+      repr_value(out, nesne_deger(ob, i), cx, true);
     }
     out.put('}');
     break;
@@ -7328,9 +7338,9 @@ extern "C" VMValue aot_struct_from_json(VMValue *vp, const char *type_name, int 
     if (!fname) continue;
     VMValue fv = VM_VOID();
     bool found = false;
-    for (int k = 0; k < src->count; k++) {
+    for (int k = 0; k < yayin_oku(&src->count); k++) {
       if (strcmp(src->keys[k]->chars, fname) == 0) {
-        fv = src->values[k];
+        fv = nesne_deger(src, k);
         found = true;
         break;
       }
@@ -7674,7 +7684,7 @@ static void js_serialize(JSBuilder *b, VMValue v, int depth) {
   } else if (IS_ARRAY(v)) {
     ObjArray *arr = AS_ARRAY(v);
     js_append_char(b, '[');
-    for (int i = 0; i < arr->count; i++) {
+    for (int i = 0; i < yayin_oku(&arr->count); i++) {
       if (i > 0)
         js_append_char(b, ',');
       js_serialize(b, arr_get(arr, i), depth + 1);
@@ -7688,12 +7698,12 @@ static void js_serialize(JSBuilder *b, VMValue v, int depth) {
       return;
     }
     js_append_char(b, '{');
-    for (int i = 0; i < obj->count; i++) {
+    for (int i = 0; i < yayin_oku(&obj->count); i++) {
       if (i > 0)
         js_append_char(b, ',');
       js_escape_string(b, obj->keys[i]->chars, obj->keys[i]->length);
       js_append_char(b, ':');
-      js_serialize(b, obj->values[i], depth + 1);
+      js_serialize(b, nesne_deger(obj, i), depth + 1);
     }
     js_append_char(b, '}');
   } else if (IS_STRUCT_ARRAY(v)) {
@@ -7745,7 +7755,7 @@ static cJSON *vmvalue_to_cjson(VMValue v, int depth) {
   } else if (IS_ARRAY(v)) {
     ObjArray *arr = AS_ARRAY(v);
     cJSON *json_arr = cJSON_CreateArray();
-    for (int i = 0; i < arr->count; i++) {
+    for (int i = 0; i < yayin_oku(&arr->count); i++) {
       cJSON_AddItemToArray(json_arr,
                            vmvalue_to_cjson(arr_get(arr, i), depth + 1));
     }
@@ -7753,9 +7763,9 @@ static cJSON *vmvalue_to_cjson(VMValue v, int depth) {
   } else if (IS_OBJECT(v)) {
     ObjObject *obj = AS_OBJECT(v);
     cJSON *json_obj = cJSON_CreateObject();
-    for (int i = 0; i < obj->count; i++) {
+    for (int i = 0; i < yayin_oku(&obj->count); i++) {
       cJSON_AddItemToObject(json_obj, obj->keys[i]->chars,
-                            vmvalue_to_cjson(obj->values[i], depth + 1));
+                            vmvalue_to_cjson(nesne_deger(obj, i), depth + 1));
     }
     return json_obj;
   }
@@ -8563,12 +8573,12 @@ VMValue aot_values(VMValue objVal) {
         return VM_OBJ((Obj *)a);
     }
     ObjObject *o = (ObjObject *)AS_OBJECT(objVal);
-    int n = o->count;
+    int n = yayin_oku(&o->count);
     a->capacity = n;
     a->count = n;
     a->items_ = n ? (VMValue *)aot_arena_alloc(sizeof(VMValue) * n) : nullptr;
     for (int i = 0; i < n; i++) {
-        arr_items(a)[i] = o->values[i];
+        arr_items(a)[i] = nesne_deger(o, i);
     }
     return VM_OBJ((Obj *)a);
 }
@@ -12673,8 +12683,8 @@ VMValue aot_http_create_response_full(VMValue statusVal, VMValue contentTypeVal,
   if (headers) {
     for (int i = 0; i < headers->count; i++) {
       ObjString *k = headers->keys[i];
-      ObjString *v = (IS_STRING(headers->values[i]))
-                         ? AS_STRING(headers->values[i])
+      ObjString *v = (IS_STRING(nesne_deger(headers, i)))
+                         ? AS_STRING(nesne_deger(headers, i))
                          : nullptr;
       if (!k || !v) continue;
       const char *kn = k->chars;
@@ -12705,7 +12715,7 @@ VMValue aot_http_create_response_full(VMValue statusVal, VMValue contentTypeVal,
   if (headers) {
     for (int i = 0; i < headers->count; i++) {
       ObjString *k = headers->keys[i];
-      VMValue vv = headers->values[i];
+      VMValue vv = nesne_deger(headers, i);
       if (!k || !IS_STRING(vv)) continue;
       ObjString *v = AS_STRING(vv);
       const char *kn = k->chars;
@@ -12742,7 +12752,7 @@ VMValue aot_http_create_response_full(VMValue statusVal, VMValue contentTypeVal,
 static VMValue aot_http_obj_get_ci(ObjObject *o, const char *name,
                                    int name_len) {
   if (!o) return VM_INT(0);
-  for (int i = 0; i < o->count; i++) {
+  for (int i = 0; i < yayin_oku(&o->count); i++) {
     ObjString *k = o->keys[i];
     if (!k || k->length != name_len) continue;
     bool eq = true;
@@ -12753,7 +12763,7 @@ static VMValue aot_http_obj_get_ci(ObjObject *o, const char *name,
       if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
       if (a != b) { eq = false; break; }
     }
-    if (eq) return o->values[i];
+    if (eq) return nesne_deger(o, i);
   }
   return VM_INT(0);
 }
@@ -12771,7 +12781,7 @@ VMValue aot_http_header_ci_ptr(VMValue *headersv, VMValue *namev) {
     const int len = name->length;
     auto kucuk = [](char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; };
     int lower_at = -1, ci_at = -1;
-    for (int i = 0; i < o->count; i++) {
+    for (int i = 0; i < yayin_oku(&o->count); i++) {
       const ObjString *k = o->keys[i];
       if (!k || k->length != len) continue;
       bool ci = true, exact = true, lower = true;
@@ -12782,13 +12792,13 @@ VMValue aot_http_header_ci_ptr(VMValue *headersv, VMValue *namev) {
         ci = kucuk(a) == bl;
       }
       if (!ci) continue;
-      const bool dolu = IS_STRING(o->values[i]) && AS_STRING(o->values[i])->length > 0;
-      if (exact && dolu) return o->values[i];
+      const bool dolu = IS_STRING(nesne_deger(o, i)) && AS_STRING(nesne_deger(o, i))->length > 0;
+      if (exact && dolu) return nesne_deger(o, i);
       if (lower && dolu && lower_at < 0) lower_at = i;
       if (ci_at < 0) ci_at = i;
     }
     const int at = lower_at >= 0 ? lower_at : ci_at;
-    if (at >= 0 && IS_STRING(o->values[at])) return o->values[at];
+    if (at >= 0 && IS_STRING(nesne_deger(o, at))) return nesne_deger(o, at);
   }
   return VM_OBJ((Obj *)aot_allocate_string("", 0));
 }
@@ -14049,8 +14059,8 @@ VMValue aot_http_create_response_keepalive(VMValue statusVal,
   if (headers) {
     for (int i = 0; i < headers->count; i++) {
       ObjString *k = headers->keys[i];
-      ObjString *v = (IS_STRING(headers->values[i]))
-                         ? AS_STRING(headers->values[i]) : nullptr;
+      ObjString *v = (IS_STRING(nesne_deger(headers, i)))
+                         ? AS_STRING(nesne_deger(headers, i)) : nullptr;
       if (!k || !v) continue;
       if (eq_ci(k->chars, "Content-Type") ||
           eq_ci(k->chars, "Content-Length") ||
@@ -14099,7 +14109,7 @@ VMValue aot_http_create_response_keepalive(VMValue statusVal,
   if (headers) {
     for (int i = 0; i < headers->count; i++) {
       ObjString *k = headers->keys[i];
-      VMValue vv = headers->values[i];
+      VMValue vv = nesne_deger(headers, i);
       if (!k || !IS_STRING(vv)) continue;
       ObjString *v = AS_STRING(vv);
       if (eq_ci(k->chars, "Content-Type") ||
@@ -14226,7 +14236,7 @@ static VMValue aot_wings_strip_meta(VMValue v) {
   for (int i = 0; i < src->count; i++) {
     if (!src->keys[i] || wings_is_meta_key(src->keys[i]->chars))
       continue;
-    vm_object_set(nullptr, dst, src->keys[i]->chars, src->values[i]);
+    vm_object_set(nullptr, dst, src->keys[i]->chars, nesne_deger(src, i));
   }
   return VM_OBJ((Obj *)dst);
 }
@@ -14246,7 +14256,7 @@ VMValue aot_wings_build_response(VMValue resultVal, VMValue defaultHeadersVal,
       ObjString *k = obj->keys[i];
       if (!k) continue;
       const char *key = k->chars;
-      VMValue v = obj->values[i];
+      VMValue v = nesne_deger(obj, i);
       if (strcmp(key, "_status") == 0 && IS_INT(v)) {
         status = (int)AS_INT(v);
       } else if (strcmp(key, "_raw") == 0 && IS_STRING(v)) {
@@ -14296,13 +14306,13 @@ VMValue aot_wings_build_response(VMValue resultVal, VMValue defaultHeadersVal,
       ObjObject *dh = (ObjObject *)AS_OBJECT(defaultHeadersVal);
       for (int i = 0; i < dh->count; i++) {
         if (dh->keys[i])
-          vm_object_set(nullptr, merged, dh->keys[i]->chars, dh->values[i]);
+          vm_object_set(nullptr, merged, dh->keys[i]->chars, nesne_deger(dh, i));
       }
     }
     for (int i = 0; i < extra_headers->count; i++) {
       if (extra_headers->keys[i])
         vm_object_set(nullptr, merged, extra_headers->keys[i]->chars,
-                      extra_headers->values[i]);
+                      nesne_deger(extra_headers, i));
     }
     headers_val = VM_OBJ((Obj *)merged);
   }
@@ -14810,8 +14820,8 @@ static bool eq_goruldu(const Obj *a, const Obj *b, bool kok) {
 static VMValue eq_alan(const ObjObject *o, const char *ad, int tahmin) {
   int at = tahmin;
   if (at >= o->count || !o->keys[at] || strcmp(o->keys[at]->chars, ad) != 0)
-    at = obj_find(o, ad);
-  return at >= 0 ? o->values[at] : VM_INT(0);
+    at = obj_ara(o, ad);
+  return at >= 0 ? nesne_deger(o, at) : VM_INT(0);
 }
 
 static bool eq_nesne(const ObjObject *a, const ObjObject *b, const EqYolu *yol) {
@@ -14820,15 +14830,15 @@ static bool eq_nesne(const ObjObject *a, const ObjObject *b, const EqYolu *yol) 
   // Iki duz json nesnesinde (struct'in json alani) eksik anahtar "0" DEGIL.
   if (!a->obj.struct_tag && !b->obj.struct_tag) {
     if (a->count != b->count) return false;
-    for (int i = 0; i < a->count; i++)
-      if (a->keys[i] && obj_find_str(b, a->keys[i]) < 0) return false;
+    for (int i = 0; i < yayin_oku(&a->count); i++)
+      if (a->keys[i] && obj_ara_str(b, a->keys[i]) < 0) return false;
   }
-  for (int i = 0; i < a->count; i++)
-    if (a->keys[i] && !eq_icerik(a->values[i], eq_alan(b, a->keys[i]->chars, i), yol))
+  for (int i = 0; i < yayin_oku(&a->count); i++)
+    if (a->keys[i] && !eq_icerik(nesne_deger(a, i), eq_alan(b, a->keys[i]->chars, i), yol))
       return false;
-  for (int i = 0; i < b->count; i++)
-    if (b->keys[i] && obj_find_str(a, b->keys[i]) < 0 &&
-        !eq_icerik(b->values[i], VM_INT(0), yol))
+  for (int i = 0; i < yayin_oku(&b->count); i++)
+    if (b->keys[i] && obj_ara_str(a, b->keys[i]) < 0 &&
+        !eq_icerik(nesne_deger(b, i), VM_INT(0), yol))
       return false;
   return true;
 }
@@ -14844,11 +14854,11 @@ static bool eq_eleman_nesne(const ObjStructArray *a, int i, const ObjObject *o,
   for (int f = 0; f < a->field_count; f++)
     if (!eq_icerik(sarr_field_value(a, e, f), eq_alan(o, a->field_names[f], f), yol))
       return false;
-  for (int k = 0; k < o->count; k++) {
+  for (int k = 0; k < yayin_oku(&o->count); k++) {
     bool var = !o->keys[k];
     for (int f = 0; f < a->field_count && !var; f++)
       var = strcmp(a->field_names[f], o->keys[k]->chars) == 0;
-    if (!var && !eq_icerik(o->values[k], VM_INT(0), yol)) return false;
+    if (!var && !eq_icerik(nesne_deger(o, k), VM_INT(0), yol)) return false;
   }
   return true;
 }
@@ -14878,12 +14888,12 @@ static bool eq_icerik(VMValue a, VMValue b, const EqYolu *ust) {
         return memcmp(x->idata, y->idata, (size_t)x->count * arr_unboxed_esz(x)) == 0;
       if (x->elem_bits == ARR_ELEM_F64) {
         const double *p = (const double *)x->idata, *q = (const double *)y->idata;
-        for (int i = 0; i < x->count; i++)
+        for (int i = 0; i < yayin_oku(&x->count); i++)
           if (!(p[i] == q[i])) return false;
         return true;
       }
     }
-    for (int i = 0; i < x->count; i++)
+    for (int i = 0; i < yayin_oku(&x->count); i++)
       if (!eq_icerik(arr_get(x, i), arr_get(y, i), &yol)) return false;
     return true;
   }
@@ -14892,7 +14902,7 @@ static bool eq_icerik(VMValue a, VMValue b, const EqYolu *ust) {
     if (x->count != y->count || x->field_count != y->field_count || !x->type_name ||
         !y->type_name || strcmp(x->type_name, y->type_name) != 0)
       return false;
-    for (int i = 0; i < x->count; i++)
+    for (int i = 0; i < yayin_oku(&x->count); i++)
       for (int f = 0; f < x->field_count; f++)
         if (!eq_icerik(sarr_field_value(x, sarr_elem_at(x, i), f),
                        sarr_field_value(y, sarr_elem_at(y, i), f), &yol))
@@ -14904,7 +14914,7 @@ static bool eq_icerik(VMValue a, VMValue b, const EqYolu *ust) {
     const ObjStructArray *x = AS_STRUCT_ARRAY(a);
     ObjArray *y = AS_ARRAY(b);
     if (x->count != y->count) return false;
-    for (int i = 0; i < x->count; i++) {
+    for (int i = 0; i < yayin_oku(&x->count); i++) {
       VMValue v = arr_get(y, i);
       if (!IS_OBJECT(v) || !eq_eleman_nesne(x, i, AS_OBJECT(v), &yol)) return false;
     }
@@ -14925,7 +14935,7 @@ static bool __attribute__((noinline)) obj_values_equal(VMValue a, VMValue b) {
 // contains / indexOf: `P[]` icinde struct arama; yoksa -1.
 static int sarr_index_of(const ObjStructArray *a, VMValue igne) {
   if (IS_OBJECT(igne))
-    for (int i = 0; i < a->count; i++)
+    for (int i = 0; i < yayin_oku(&a->count); i++)
       if (eq_eleman_nesne(a, i, AS_OBJECT(igne), nullptr)) return i;
   return -1;
 }
@@ -14944,7 +14954,7 @@ VMValue aot_string_contains(VMValue haystack, VMValue needle) {
     return VM_BOOL(sarr_index_of(AS_STRUCT_ARRAY(haystack), needle) >= 0);
   // Nesnede "bu anahtar var mi". Eskiden sessizce hep false donuyordu.
   if (IS_OBJECT(haystack) && IS_STRING(needle))
-    return VM_BOOL(obj_find_str(AS_OBJECT(haystack), AS_STRING(needle)) >= 0);
+    return VM_BOOL(obj_ara_str(AS_OBJECT(haystack), AS_STRING(needle)) >= 0);
   if (!IS_STRING(haystack) || !IS_STRING(needle))
     return VM_BOOL(0);
   ObjString *h = AS_STRING(haystack);
@@ -15080,9 +15090,9 @@ VMValue aot_json_get(VMValue obj_val, VMValue key_val, VMValue def_val) {
   const char *k = AS_STRING(key_val)->chars;
   // `vm_object_get` eksik anahtarda VM_INT(0) donuyor ve bu GERCEK bir 0'dan
   // ayirt edilemiyor — bu yuzden varligi burada acikca sinamak zorundayiz.
-  for (int i = 0; i < o->count; i++)
+  for (int i = 0; i < yayin_oku(&o->count); i++)
     if (strcmp(o->keys[i]->chars, k) == 0)
-      return o->values[i];
+      return nesne_deger(o, i);
   return def_val;
 }
 
@@ -16310,7 +16320,7 @@ static VMValue sort_ic(VMValue *dizi, VMValue *fnp) {
   if (varsayilan) {
     bool sayi = true, dizgi = true, mantik = true;
     for (long long i = 0; i < n; i++) {
-      const VMValue v = a->items_[i];
+      const VMValue v = deger_oku(&a->items_[i]);
       sayi = sayi && (IS_INT(v) || IS_FLOAT(v));
       dizgi = dizgi && IS_STRING(v);
       mantik = mantik && IS_BOOL(v);

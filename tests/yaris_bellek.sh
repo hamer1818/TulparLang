@@ -147,6 +147,24 @@ func isci(int id) {
 $BAS
 $BIT
 T
+yaz butunu_okuyan <<T
+json g = {"x": 0, "y": 0};
+func isci(int id) {
+    int s = 0;
+    for (int i = 0; i < 60000; i++) {
+        if (id == 0) { g["y"] = i; g["x"] = "uzun metin"; }
+        else if (id == 1) { g["y"] = "metin"; g["x"] = i; if (i < 300) { g["n" + toString(i)] = [i]; } }
+        else if (i % 40 == 0) {
+            if (id == 2) { s = s + len(toString(g)) + len(values(g)); }
+            else { s = s + len(toJson(g)); if (g == {"x": 1}) { s++; } }
+        }
+    }
+    return s;
+}
+$BAS
+$BIT
+if (len(g) != 302) { print("KAYIP", len(g)); exit(3); }
+T
 yaz stringbuilder <<T
 var g = StringBuilder();
 func isci(int id) { for (int i = 0; i < 20000; i++) { sb_append(g, "abcde"); } return 0; }

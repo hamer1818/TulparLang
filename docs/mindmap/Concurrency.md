@@ -74,7 +74,13 @@ dizisi `Obj::is_moved = KAP_OZEL` ile işaretlenir; işaretsiz ilk deneme `push`
 kutusuz dizide satır içi eleman yazma, o anda büyüyen diziye denk gelirse eski tampona gider (güncelleme kaybı, bozulma
 değil); paylaşılan kabın büyümesi eski tamponu süreç sonuna kadar tutar; eklentinin (C) açtığı thread sayaca girmez;
 aynı TLS bağlantısında eşzamanlı okuma **ve** yazma OpenSSL'de yasaktır, korunmaz. Kapı: `tests/yaris_bellek.sh`
-(13 program; eski derleyicide 60 koşumun 49-60'ı düşüyordu, `sil_sirala` hariç).
+(14 program; eski derleyicide 60 koşumun 49-60'ı düşüyordu, `sil_sirala` ve `butunu_okuyan` hariç).
+
+**ThreadSanitizer** çalışıyor: runtime'ı `-fsanitize=thread` ile ayrı dizine kur (`cmake --target tulpar_runtime`),
+`tulpar` ikilisini o dizine kopyala (derleyici önce kendi dizinindeki arşivi bağlar, `TULPAR_RUNTIME_DIR` sonra gelir) ve
+`TULPAR_CC="g++ -fsanitize=thread"` ile derle. Üretilen kod işlenmez, yalnız runtime. Bulduğu gerçek kusur: `toString` /
+`toJson` / `==` json değerini iki parça okuyordu (200 koşumda ~%7 çökme). Kalan raporlar biçimsel: 16 baytlık vektör
+erişimini ve veri bağımlılığıyla sıralanan okumayı TSan atomik saymıyor.
 
 ### Yarış denetimi nasıl çalışıyor (2026-12-29)
 

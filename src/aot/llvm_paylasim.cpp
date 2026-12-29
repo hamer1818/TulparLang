@@ -10,7 +10,9 @@
 //   2. Kap basligi (uzunluk, tampon isaretcisi) acquire ile ve UZUNLUK ONCE
 //      okunur: tampon hicbir zaman okunan uzunluktan kisa olamaz.
 //   3. Paylasilan yere yazmadan once release: nesne isaretcisinden once govdesi
-//      gorunur (arm64).
+//      gorunur (arm64). Ilk kullanimda doldurulan dizgi sabiti yuvalari da:
+//      yazma release, okuma unordered (dongu disina alinabilir; arm64'te
+//      adres bagimliligi sirayi saglar).
 //
 // thread_create kullanmayan programin IR'i degismez.
 
@@ -56,6 +58,12 @@ static int kap_alani(const Value *p) {
   return c ? (int)c->getZExtValue() : -1;
 }
 
+// Isaretci tutan, thread'lerin ortak global'i (dizgi sabiti yuvasi gibi).
+static bool ortak_isaretci(const Type *t, const Value *p) {
+  const auto *g = dyn_cast<GlobalVariable>(p);
+  return g && t->isPointerTy() && !g->isThreadLocal() && !g->isConstant();
+}
+
 static void fonksiyon_isle(Function &f) {
   std::vector<LoadInst *> oku;
   std::vector<StoreInst *> yaz;
@@ -68,11 +76,16 @@ static void fonksiyon_isle(Function &f) {
       } else if ((l->getType()->isPointerTy() || l->getType()->isIntegerTy(32)) &&
                  kap_alani(l->getPointerOperand()) >= 0 && paylasilir(l->getPointerOperand())) {
         baslik.push_back(l);
+      } else if (ortak_isaretci(l->getType(), l->getPointerOperand())) {
+        l->setAtomic(AtomicOrdering::Unordered);
       }
     } else if (auto *s = dyn_cast<StoreInst>(&i)) {
       if (!s->isAtomic() && deger_tipi(s->getValueOperand()->getType()) &&
           paylasilir(s->getPointerOperand()))
         yaz.push_back(s);
+      else if (!s->isAtomic() &&
+               ortak_isaretci(s->getValueOperand()->getType(), s->getPointerOperand()))
+        s->setAtomic(AtomicOrdering::Release);
     }
   }
   LLVMContext &c = f.getContext();
