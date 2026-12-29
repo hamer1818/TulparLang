@@ -101,7 +101,14 @@
     
     // Thread creation wrapper for POSIX
     static inline int tulpar_thread_create(tulpar_thread_t *thread, tulpar_thread_func_t func, void *arg) {
-        return pthread_create(thread, NULL, func, arg);
+        // Koruma 64 KB (olagan 4 KB): buyuk yerel tamponlu bir fonksiyon
+        // yigin tasmasinda korumanin ustunden atlamasin.
+        pthread_attr_t attr;
+        if (pthread_attr_init(&attr) != 0) return pthread_create(thread, NULL, func, arg);
+        pthread_attr_setguardsize(&attr, 64 * 1024);
+        int r = pthread_create(thread, &attr, func, arg);
+        pthread_attr_destroy(&attr);
+        return r;
     }
     
     // Thread join

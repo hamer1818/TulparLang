@@ -75,6 +75,7 @@ extern "C" int aot_arena_checkpoint_depth(void);
 extern "C" void aot_region_track_obj(Obj *o);
 extern "C" void aot_free_untracked_container(Obj *o);
 #include <algorithm>
+#include <atomic>
 #include <unordered_map>
 #include <chrono> // steady_clock only (header-only; safe on all toolchains)
 
@@ -82,6 +83,9 @@ extern "C" void aot_free_untracked_container(Obj *o);
 // win32 threads model omits std::thread/std::this_thread, and this codebase
 // otherwise uses native threads (platform_threads.h), so <thread> here broke
 // the Windows (MSYS2) build. We sleep via the OS primitive instead.
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <sys/mman.h>
+#endif
 #if defined(_WIN32)
 #define TULPAR_ASYNC_FIBERS 1
 #include <windows.h>
@@ -712,12 +716,48 @@ void ctx_trampoline() {
 // eszamanli gorev) fazlasi serbest birakilir, havuz bellegi tutmaz.
 // Olculdu 2026-09-28 (Ryzen 7 9800X3D): bkz. CHANGELOG K112 girdisi.
 constexpr size_t kStackPoolMax = 32;
+// Yiginin altinda KORUMA SAYFASI (2026-12-29). malloc'lu yiginda coroutine
+// icindeki derin ozyineleme komsu yigin bellegine yaziyordu (sessiz bozulma ya
+// da rastgele SIGSEGV); simdi korumaya carpar ve runtime_bindings.cpp'nin
+// "YIGIN TASMASI" yakalayicisi bildirir. 64 KB: buyuk yerel tamponlu bir
+// runtime fonksiyonu korumanin ustunden atlamasin.
+#if TULPAR_ASYNC_EMFIBER
+char *yigin_ayir() { return static_cast<char *>(malloc(kCoroStackSize)); }
+void yigin_birak(char *st) { free(st); }
+#else
+constexpr size_t kKoruma = 64 * 1024;
+// Korumali yigin iki cekirdek eslemesi tutar (vm.max_map_count, olagan 65530):
+// ayni anda bundan cok gorev varsa fazlasi korumasiz acilir.
+constexpr long kKorumaliEnCok = 16000;
+std::atomic<long> g_canli_yigin{0};
+char *yigin_ayir() {
+#ifdef MAP_NORESERVE
+  const int bayrak = MAP_PRIVATE | MAP_ANON | MAP_NORESERVE;
+#else
+  const int bayrak = MAP_PRIVATE | MAP_ANON;
+#endif
+  void *p = mmap(nullptr, kKoruma + kCoroStackSize, PROT_READ | PROT_WRITE, bayrak, -1, 0);
+  if (p == MAP_FAILED) {
+    fprintf(stderr, "%s\n",
+            tulpar::i18n::tr_en("Calisma Zamani Hatasi: coroutine yigini icin bellek yetmedi",
+                                "Runtime Error: out of memory for a coroutine stack"));
+    _exit(70);
+  }
+  if (g_canli_yigin.fetch_add(1, std::memory_order_relaxed) < kKorumaliEnCok)
+    mprotect(p, kKoruma, PROT_NONE);
+  return static_cast<char *>(p) + kKoruma;
+}
+void yigin_birak(char *st) {
+  munmap(st - kKoruma, kKoruma + kCoroStackSize);
+  g_canli_yigin.fetch_sub(1, std::memory_order_relaxed);
+}
+#endif
 // Thread bitince havuzdaki yiginlar da birakilir (thread_create'in isci
 // thread'leri biter; havuz onlarla birlikte 8 MB'a kadar sizdirirdi).
 struct StackPool {
   std::vector<char *> v;
   ~StackPool() {
-    for (char *st : v) free(st);
+    for (char *st : v) yigin_birak(st);
   }
 };
 thread_local StackPool g_stack_pool;
@@ -727,12 +767,12 @@ char *stack_acquire() {
     g_stack_pool.v.pop_back();
     return st;
   }
-  return static_cast<char *>(malloc(kCoroStackSize));
+  return yigin_ayir();
 }
 void stack_release(char *st) {
   if (!st) return;
   if (g_stack_pool.v.size() < kStackPoolMax) g_stack_pool.v.push_back(st);
-  else free(st);
+  else yigin_birak(st);
 }
 #endif
 

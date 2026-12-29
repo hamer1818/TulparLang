@@ -26,6 +26,30 @@ tag still works;
   `tests/gundelik_kaliplar.test.tpr`, `tests/gundelik_rastgele.py`, `tests/eleman_acilim_rastgele.py`,
   `tests/float_metin.sh`.
 
+### Düzeltildi — bellek güvenliği
+
+Bunların hepsi eskiden programı çökertiyor ya da belleği sessizce bozuyordu; artık doğru sonuç ya da yakalanabilir hata
+veriyor (SPEC 8.2).
+
+- Kendini içeren (`a["ben"] = a`) ya da çok derin iç içe bir değeri global'e atamak, `persist` etmek veya thread'e geçirmek.
+- Adı C kitaplığındakiyle aynı olan `int` fonksiyonlar (`func malloc(int a, int b): int`, `strlen`, `strtod`, `printf` …).
+- `call(ad)`: ad veriden geliyorsa süreçteki herhangi bir C fonksiyonu çağrılabiliyordu (`call("abort")`). Artık yalnız
+  Tulpar fonksiyonu bulunur.
+- Dev boylar: `repeat`, `array_fill`, `range`, `replace`, `join`, `fit_width`, `sb_append` ve `+`.
+- Bırakılmış, uydurma ya da başka türden `StringBuilder` / mutex / thread / TLS tutamacı.
+- `randint(0, -1)`. **Davranış değişikliği:** `alt > ust` artık hata; eskiden aralık dışı sayı dönüyordu. Geniş aralıkta
+  da bütün değerler gelebilir.
+- `async` fonksiyonda derin özyineleme komşu belleği eziyordu. Yığın taşması artık her yerde (ana akış, thread, `async`)
+  mesajla bitiyor; Linux ve macOS.
+
+**Davranış değişikliği:** `toJson` 20 kattan derin değerin içine sessizce `"<max_depth>"` yazıyordu; artık 512 kata kadar
+yazıyor, fazlası ve kendini içeren değer hata.
+
+İçinde NUL baytı olan dizgilerde `==`, sıralama, `contains`, `indexOf`, `count`, `startsWith`, `endsWith` ve `replace` artık
+metnin tamamına bakıyor.
+
+Kapılar: `tests/guvenlik.test.tpr`, `tests/libc_adlari.test.tpr`, `tests/yigin_tasmasi.sh`.
+
 ### Düzeltildi — `clone` ve sayı olmayanda `++`
 
 - **Davranış değişikliği:** `clone(v)` artık her kattaki dizi, `json` nesnesi ve struct'ı kopyalıyor. Eskiden

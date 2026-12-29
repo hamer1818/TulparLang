@@ -761,6 +761,10 @@ if [ "$ACTION" = "suites" ]; then
         kapi_kuyruk "arguman gecisi basarisiz!" bash tests/args_gecis.sh ./tulpar
     fi
 
+    # YIGIN TASMASI. Sinirsiz ozyineleme mesajsiz SIGSEGV'ydi; async icinde
+    # koruma sayfasi olmadigi icin once komsu bellek eziliyordu (2026-12-29).
+    kapi_kuyruk "yigin tasmasi kapisi basarisiz!" bash tests/yigin_tasmasi.sh ./tulpar
+
     # ONDALIK AYRACI. Virgullu bolge ayarinda (Turkce Windows) literaller
     # sessizce kesiliyordu: 0.35 -> 0. Ayraci nokta olan makinede yalniz
     # ciktiyi sinar; virgullu olcum CI'nin kendi adiminda.
