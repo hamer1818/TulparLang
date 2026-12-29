@@ -47,7 +47,7 @@ float[] h_golge = array_fill(3, 0.0);
 float[] h_param = array_fill(3, 0.0);
 float[] h_lambda = array_fill(3, 0.0);
 float[] h_forin = array_fill(3, 0.0);
-float[] h_artir = array_fill(3, 0.0);
+float[] e_artir = array_fill(3, 0.0);
 float[] h_buyuk = array_fill(5000000, 0.0);
 func adim(float dt) {
     for (int i = 0; i < 5; i++) {
@@ -63,8 +63,8 @@ h_int[0] = 1; push(h_push, 1.0); al(h_arg); h_ata = [1.0]; var b = h_kacar; b[0]
 golge([1]); call("param", "z");
 var f = () => { h_lambda[0] = 1.0; }; f();
 for (v in h_forin) { g_top += v; }
-h_artir[0]++; h_buyuk[4999999] = 1.0; h_once[0] = 1.0;
-print(h_once, h_int, h_push, h_arg, h_ata, h_kacar, h_golge, h_param, h_lambda, h_artir, h_buyuk[4999999], g_top);
+e_artir[0]++; h_buyuk[4999999] = 1.0; h_once[0] = 1.0;
+print(h_once, h_int, h_push, h_arg, h_ata, h_kacar, h_golge, h_param, h_lambda, e_artir, h_buyuk[4999999], g_top);
 EOF
 # modul ust duzeyde ana dosyanin fonksiyonuna giriyor
 cat > "$TMP/geri.tpr" <<'EOF'
@@ -99,7 +99,7 @@ if [ ! -s "$LL" ]; then
   dustu "IR dokumu yok: $(tail -2 "$TMP/on.log")"
 else
   var=$(sed -n 's/^@tpr_sd_\([a-z_]*\) = .*/\1/p' "$LL" | sort | tr '\n' ' ')
-  if [ "$var" = "e_dolgu e_liste e_sifir " ]; then gecti "yalniz kanitlanan diziler sabit depoda (3; elenen 12)"
+  if [ "$var" = "e_artir e_dolgu e_liste e_sifir " ]; then gecti "yalniz kanitlanan diziler sabit depoda (4; elenen 11)"
   else dustu "sabit depodaki diziler beklenen gibi degil: $var"; fi
   g=$(sed -n '/^define .*@t_adim\.[nf](/,/^}/p' "$LL")
   if [ -n "$g" ] && grep -q "@tpr_sd_e_sifir" <<<"$g" && ! grep -q "call .*f64_probe" <<<"$g"; then
