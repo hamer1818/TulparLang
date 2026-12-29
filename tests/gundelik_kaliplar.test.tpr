@@ -81,6 +81,24 @@ func sozluk() {
     assert_eq_bool(contains(y, "a7"), true);
 }
 
+// Kisa anahtar (0..9 bayt), sinir boylari ve gomulu NUL: anahtar
+// ilk NUL'da biter.
+func kisa_anahtar() {
+    json d = {}; str z = chr(0);
+    for (int i = 0; i < 400; i++) { d["k" + toString(i * 37 % 211)] = i; d["uzunca_anahtar" + toString(i % 90)] = i; }
+    str[] a = ["", "a", "ab", "abc", "abcd", "abcde", "abcdef", "abcdefg", "abcdefgh", "abcdefghi",
+               "a" + z, "a" + z + "b", z, "ab" + z + "cdefghijk", "abcdefg" + z + "x", "abcdefgh" + z];
+    for (int i = 0; i < len(a); i++) { d[a[i]] = i; assert_eq_int(d[a[i]], i); }
+    assert_eq_int(len(d), 311);
+    for (int i = 0; i < 9000; i++) { d[toString(i * 31)] = i; }
+    int[] bek = [12, 11, 13, 3, 4, 5, 6, 14, 15, 9, 11, 11, 12, 13, 14, 15];
+    for (int i = 0; i < len(a); i++) { assert_eq_int(d[a[i]], bek[i]); }
+    int t = 0; for (k in keys(d)) { t = (t * 31 + d[k] + len(k)) % 1000003; }
+    assert_eq_int(t, 476195); assert_eq_int(len(d), 9311);
+    assert_eq_bool(contains(d, "k211") || contains(d, "279000"), false);
+    assert_eq_bool(contains(d, "278969"), true);
+}
+
 // --- map / filter / reduce ------------------------------------------------
 func iki_kat(int x): int { return x * 2; }
 func topla(int t, int x): int { return t + x; }
@@ -191,6 +209,7 @@ func sayi_metin() {
 
 test("metin ekleme", "metin_ekle");
 test("sozluk", "sozluk");
+test("kisa anahtar", "kisa_anahtar");
 test("map/filter/reduce", "dizi_islemleri");
 test("harf kiyasi", "harf_kiyas");
 test("eleman bilesik atama", "eleman");

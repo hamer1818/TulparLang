@@ -216,8 +216,12 @@ struct Gezgin {
       }
     }
     if (ad == "push" && !n->receiver && n->argument_count == 2) {
-      s.ayirir |= !kacmaz(n->arguments[1]);
-      return true;  // push hep calisma zamani bariyerinden gecer
+      // push hep calisma zamani bariyerinden gecer. Var olan bir degeri eklemek
+      // turda bir sey KURMAZ (`push(kuyruk, v)`): bariyerin kopyasi da, dizinin
+      // buyumesi de kabin omrunde. Taze degeri kuran ifade `gez`de isaretlendi.
+      const ASTNode_C *d = n->arguments[1];
+      s.ayirir |= !kacmaz(d) && d->type != AST_IDENTIFIER && d->type != AST_ARRAY_ACCESS;
+      return true;
     }
     auto it = yerlesikler().find(ad);
     if (it == yerlesikler().end()) return red();

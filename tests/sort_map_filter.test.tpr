@@ -61,7 +61,7 @@ func t_sort_kararli() {
     assert(tamam, "kararli ve sirali");
 }
 
-func t_sort_buyuk() {
+func t_sort_basamak() {
     int[] a = [];
     int x = 12345;
     int toplam = 0;
@@ -284,6 +284,39 @@ func t_struct() {
     assert_eq_str(ilk, "Can");
 }
 
+func artan(int a, int b): int { if (a < b) { return -1; } if (a > b) { return 1; } return 0; }
+func metin_artan(str a, str b): bool { return a < b; }
+// Buyuk dizi: basamak siralamasi / onekli dizgi siralamasi, karsilastiricili
+// yolla ayni sonucu vermeli (2026-12-29).
+func t_sort_buyuk() {
+    int x = 77;
+    for (int kip = 0; kip < 4; kip++) {
+        int[] a = []; int[] b = []; int[] c = []; int[] d = [];
+        for (int i = 0; i < 3000; i++) {
+            x = (x * 1103515245 + 12345) % 2147483648;
+            int v = x - 1073741824;
+            if (kip == 1) { v = x % 100; }
+            if (kip == 2) { v = v * 4294967296; }
+            if (kip == 3) { v = v * (x % 3) * 65536; }
+            push(a, v); push(b, v); push(c, v); push(d, v);
+        }
+        sort(a); sort(b, artan); sort(c, (p, q) => q < p); sort(d, azalan);
+        assert_eq_str(toString(a), toString(b));
+        assert_eq_str(toString(c), toString(d));
+        assert(a[0] <= a[1] && a[1500] <= a[1501] && c[0] == a[2999], "sira");
+    }
+    str[] s = []; str[] t = []; json j = [];
+    for (int i = 0; i < 2000; i++) {
+        x = (x * 1103515245 + 12345) % 2147483648;
+        str k = substring("ortak_on_ek", 0, x % 12) + toString((x >> 8) % 500);
+        if (x % 97 == 0) { k = "\u00e7" + k; }
+        push(s, k); push(t, k); push(j, k);
+    }
+    sort(s); sort(t, metin_artan); sort(j);
+    assert_eq_str(join(",", s), join(",", t));
+    assert_eq_str(join(",", j), join(",", t));
+}
+
 func t_map_filter_reduce() {
     int[] a = [1, 2, 3, 4];
     assert_eq_str(toString(map(a, (x) => x * 2)), "[2, 4, 6, 8]");
@@ -352,6 +385,23 @@ func t_frame() {
     assert_eq_str(toString(r), "[10, 20, 30]");
 }
 
+// NUL tasiyan anahtar: hizli yol (anahtar cikarma) ile lambda'li yol ayni
+// sirayi verir; `<` dizgide uzunlukla karsilastirir.
+func t_sort_nul() {
+    str n = chr(0);
+    str[] ad = ["a" + n + "z", "a", "a" + n, "ab", "a" + n + "b", "a" + n + "b", "", n,
+                "abcdefgh" + n + "2", "abcdefgh", "abcdefgh" + n + "1"];
+    json d = [];
+    for (int i = 0; i < len(ad); i++) { push(d, {"k": ad[i], "i": i}); }
+    json d2 = clone(d);
+    sort(d, (a, b) => a["k"] < b["k"]);
+    sort(d2, (a, b) => { int z = 1; return a["k"] < b["k"]; });
+    assert_eq_str(toString(map(d, (x) => x["i"])), "[6, 7, 1, 2, 4, 5, 0, 3, 9, 10, 8]");
+    assert_eq_str(toString(map(d2, (x) => x["i"])), "[6, 7, 1, 2, 4, 5, 0, 3, 9, 10, 8]");
+    sort(d, (a, b) => a["k"] > b["k"]);
+    assert_eq_str(toString(map(d, (x) => x["i"])), "[8, 10, 9, 3, 0, 4, 5, 2, 1, 7, 6]");
+}
+
 test("sort dogal", t_sort_dogal);
 test("sort karsilastirici", t_sort_karsilastirici);
 test("sort kararli", t_sort_kararli);
@@ -361,6 +411,8 @@ test("karsilastirici depoyu degistirirse", t_karsilastirici_depo);
 test("struct dizisi", t_struct);
 test("struct dizisi adli", t_struct_adli);
 test("struct dizisi boylari", t_struct_boylari);
+test("basamak ve onekli siralama", t_sort_basamak);
+test("NUL tasiyan anahtar", t_sort_nul);
 test("map filter reduce", t_map_filter_reduce);
 test("hatalar", t_hatalar);
 test("dongude", t_dongude);
