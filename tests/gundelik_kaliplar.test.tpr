@@ -81,8 +81,8 @@ func sozluk() {
     assert_eq_bool(contains(y, "a7"), true);
 }
 
-// Yuvada duran kisa anahtar (0..7 bayt), sinir boylari ve gomulu NUL: anahtar
-// ilk NUL'da biter. Beklenti onekten onceki derleyiciyle ayni.
+// Kisa anahtar (0..9 bayt), sinir boylari ve gomulu NUL: anahtar
+// ilk NUL'da biter.
 func kisa_anahtar() {
     json d = {}; str z = chr(0);
     for (int i = 0; i < 400; i++) { d["k" + toString(i * 37 % 211)] = i; d["uzunca_anahtar" + toString(i % 90)] = i; }
