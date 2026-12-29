@@ -32,9 +32,9 @@ func okuyucu(int id) {
 func run_eszamanli_json_okuma() {
     int i = 0;
     while (i < 200) { paylasilan["k" + toString(i)] = i; i = i + 1; }
-    int t = 0;
-    while (t < 8) { thread_create(okuyucu, t); t = t + 1; }
-    sleep(6000);
+    int[] ts = [];
+    for (int t = 0; t < 8; t++) { push(ts, thread_create(okuyucu, t)); }
+    for (int t = 0; t < 8; t++) { thread_join(ts[t]); }
     assert_eq_int(biten, 8);        // sekiz okuyucu da bitti
     assert_eq_int(hatali, 0);       // hicbiri bozuk toplam gormedi
 }

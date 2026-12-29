@@ -748,9 +748,12 @@ try { print(toJson(a)); } catch (e) { print("yakalandi"); }
   önbellek). Kopya olduğu için yazmadan sonra işçideki aslını değiştirmek globaldekine
   yansımaz (zaten §8.1'e göre tanımsız).
 - Paylaşılan değişebilir global'e `mutex_*` ya da `atomic_*` ile erişilir; korumasız erişim
-  tanımsızdır ve **bellek güvenliği kapsamı dışıdır**: aynı dizi, `json` ya da `StringBuilder`'a kilitsiz
-  eşzamanlı yazmak belleği bozar, programı çökertebilir. Tip denetimi yalnız işçide atanıp ana akışta kilitsiz okunan
-  global'i uyarır (`--strict` ile hata); iki işçinin aynı kaba yazmasını ve `push`'u görmez. `@thread_local` iş parçacığı başına global.
+  veri yarışıdır: hangi değerin görüleceği tanımsızdır (güncelleme kaybolabilir, bekleme döngüsü sonsuza kadar dönebilir).
+  `@thread_local` iş parçacığı başına global.
+- **Yarış denetimi:** derleyici, iki iş parçacığı bağlamının (aynı işçinin iki kopyası dahil) ortak bir mutex olmadan
+  eriştiği ve en az birinin yazdığı global'i uyarır (`DATA RACE`; `--strict` ile hata). Yazma: atama, `++`, eleman/alan
+  yazma, `push`/`pop`/`sort` gibi yerinde değiştiren yerleşikler ve bunları yapan bir fonksiyona argüman vermek. Emin
+  olamadığı yerde susar; `g[<işçinin parametresi>] = ..` her işçinin kendi elemanı sayılır.
 - `async func` + `await`: tek iş parçacığında kooperatif coroutine'ler (masaüstü, web ve Android).
 
 **Async bellek kuralları** (Async Bellek RFC, 2026-11-27):

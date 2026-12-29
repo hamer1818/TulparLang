@@ -307,7 +307,8 @@ print(thread_join(t));
 // 144
 ```
 
-Shared mutable globals need `mutex_create/lock/unlock` or `atomic_add`.
+Shared mutable globals need `mutex_create/lock/unlock` or `atomic_add`; the compiler warns otherwise (`DATA RACE`,
+an error with `--strict`).
 
 ## Files, HTTP, database, tests
 

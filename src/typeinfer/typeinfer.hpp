@@ -72,6 +72,8 @@ struct TypeInferContext {
   // isaretciler gecerli kalsin).
   std::unordered_map<std::string, const FunctionDecl *> fn_decls;
   std::vector<std::unique_ptr<ASTNode>> module_asts;
+  // module_asts ile ayni sirada: kaynak yolu ve `as` adi (yaris denetimi).
+  std::vector<std::pair<std::string, std::string>> module_asts_ad;
   std::unordered_map<std::string, DataType> future_symbols;
   bool current_is_async = false;
   // K043: takma adsiz ice aktarilan modullerin ust duzey fonksiyonlari

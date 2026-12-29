@@ -49,7 +49,18 @@ yerleşiklerle erişilmelidir:
 | `mutex_create/lock/unlock/destroy` | kritik bölge | `tests/muteks.test.tpr` (8 × 50 000 → 400 000; kilitler silinince ~70 000 — sabotaj kırmızı), mutex altında kaba yazma, bekleme döngüsü |
 | `atomic_load/store/add/sub/xchg/cas` | üst düzey `int` global; son argüman bellek sırası | `tests/atomik.test.tpr` (4 × 50 000 `atomic_add` → 200 000, release/acquire yayını), `tests/atomik_hatalari.sh` |
 | `@thread_local int x` | thread başına global (int/float/bool, üst düzey) | aynı test |
-| `thread_lint.cpp` | worker'da yazılıp senkronizasyonsuz okunan global | 2026-09-11'den beri |
+| `thread_lint.cpp` | iki bağlamdan ortak mutex'siz erişilen, en az bir yazmalı global (2026-12-29'dan beri; önce yalnız "işçi atıyor, ana okuyor") | `tests/yaris_denetimi.sh` (59 örnek: yakalanan, temiz ve bilinen kör nokta biçimleri) |
+
+### Yarış denetimi nasıl çalışıyor (2026-12-29)
+
+`thread_lint.cpp` programı soyut olarak koşar: önce modüllerin, sonra ana dosyanın üst düzeyi, çağrıların içine girerek.
+Her global erişimini bağlam (ana / hangi işçi), tutulan mutex kümesi ve o an canlı işçilerle kaydeder;
+`thread_create` canlı ekler, `thread_join` çıkarır. Kör noktaların listesi dosyanın başında, kapıda `K` örnekleri:
+`g[<parametre>]` ile kendi elemanına yazma, `if (<parametre>)` ile bölüşme, değişkende tutulan mutex, `atomic_load` ile
+okunan bayrak, bilinmeyen tutamaçla `thread_join`, değişkende duran fonksiyonun çağrısı, kapanışın yakaladıkları,
+eklentilerin açtığı thread'ler. `TULPAR_LINT_DEBUG=1` erişimleri döker, `TULPAR_LINT_HEPSI=1` iki ucu da modülde olan
+yarışı da basar. Denetimin ilk koşusu gerçek bir kitaplık yarışı buldu: `_wings_stream_started` işçiler arasında
+paylaşılıyordu, `@thread_local` oldu.
 
 > **Özet (2026-09-10'da DÜZELTİLDİ): dilde MUTEKS var ve çalışıyor.**
 > `thread_create` ile paylaşılan değişebilir durum korumasız kullanılırsa ne

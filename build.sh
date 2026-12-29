@@ -954,6 +954,16 @@ if [ "$ACTION" = "suites" ]; then
         kapi_kuyruk "float <-> metin kapisi basarisiz!" bash tests/float_metin.sh ./tulpar 100000
     fi
 
+    # Veri yarisi (2026-12-29). Denetim: hangi bicimler uyarilir, hangileri
+    # uyarilmaz (kor noktalar da yazili). Bellek: kilitsiz yarisan programlar
+    # cokmemeli, push / json ekleme kayipsiz; pozitif kontrol korumasiz kosar.
+    if [ -x tests/yaris_denetimi.sh ]; then
+        kapi_kuyruk "veri yarisi denetimi basarisiz!" bash tests/yaris_denetimi.sh ./tulpar
+    fi
+    if [ -x tests/yaris_bellek.sh ]; then
+        kapi_seri "yaris bellek guvenligi basarisiz!" bash tests/yaris_bellek.sh ./tulpar
+    fi
+
     # typeof() olumsuz dizgi: ayni isaretci, kalici, arena_drop sonrasi
     # saglam (pozitif kontrol: arenadan dizgi ayni duzenekte EZILMELI).
     if [ -x tests/typeof_sabit.sh ]; then

@@ -59,6 +59,15 @@ metnin tamamına bakıyor.
 
 Kapılar: `tests/guvenlik.test.tpr`, `tests/libc_adlari.test.tpr`, `tests/yigin_tasmasi.sh`.
 
+### Eklendi — veri yarışı denetimi
+
+- Derleyici, iki thread'in ortak bir mutex olmadan eriştiği ve en az birinin yazdığı global'i uyarıyor (`DATA RACE`;
+  `--strict` ile hata). Aynı işçinin iki kopyası, `push`/`pop`/`sort`, eleman ve alan yazma, iç içe çağrılar, modül
+  fonksiyonları ve `serve(port, n)` / `listen_pool` ile çok thread'de koşan Wings işleyicileri dahil. Eskiden yalnız işçide
+  atanıp ana akışta okunan global uyarılıyordu. SPEC 9; kapı `tests/yaris_denetimi.sh`.
+- Wings: `listen_pool` / `listen_async` altında bir isteğin başlaması, başka bir thread'in süren akış yanıtını hatalı
+  sonlandırabiliyordu.
+
 ### Düzeltildi — `clone` ve sayı olmayanda `++`
 
 - **Davranış değişikliği:** `clone(v)` artık her kattaki dizi, `json` nesnesi ve struct'ı kopyalıyor. Eskiden

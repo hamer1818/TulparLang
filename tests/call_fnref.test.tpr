@@ -152,10 +152,9 @@ func _okuyucu(int id) {
 }
 
 func run_eszamanli_okuma() {
-    int t = 0;
-    while (t < 4) { thread_create(_okuyucu, t); t = t + 1; }
-    int tur = 0;
-    while (g_biten < 4 && tur < 200) { sleep(25); tur = tur + 1; }
+    int[] ts = [];
+    for (int t = 0; t < 4; t++) { push(ts, thread_create(_okuyucu, t)); }
+    for (int t = 0; t < 4; t++) { thread_join(ts[t]); }
     assert_eq_int(g_biten, 4);
     assert_eq_int(g_hatali, 0);
 }
