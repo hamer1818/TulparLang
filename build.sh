@@ -997,6 +997,9 @@ if [ "$ACTION" = "suites" ]; then
     kapi_kuyruk "Metin tamponu anlami degistirdi!" python3 tests/metin_tampon_rastgele.py ./tulpar
     kapi_kuyruk "Eleman acilimi anlami degistirdi!" python3 tests/eleman_acilim_rastgele.py ./tulpar 1 16
     kapi_kuyruk "Gundelik kaliplarin hizli yolu anlami degistirdi!" python3 tests/gundelik_rastgele.py ./tulpar
+    # Ham matris dongusu, satiri disari alma, satir ici map/filter/reduce, anahtarla siralama.
+    kapi_kuyruk "Dongu/siralama surumu anlami degistirdi!" python3 tests/dongu_surum_rastgele.py ./tulpar 200 212
+    kapi_kuyruk "Kucuk blok havuzu yasayan degeri bozdu!" python3 tests/havuz_omru.py ./tulpar
 
     # Yapay zeka yazim olcumunun gorevleri ve denetleyicisi (ucretsiz ayak, API yok).
     kapi_kuyruk "Yapay zeka olcum gorevleri basarisiz!" python3 benchmarks/ai/olc.py --dogrula

@@ -1,0 +1,118 @@
+// Kucuk blok havuzu (2026-12-29): geri sarmanin biraktigi kap belleginin hemen
+// yeniden kullanilmasi, yasayan hicbir degeri bozmamali. Pozitif kontrol ve
+// havuzsuz kosu: tests/havuz_omru.py.
+import "test";
+
+int[] g_dizi = [];
+json g_nesne = {};
+json g_kap = [];
+struct Nokta { int x; str ad; }
+
+func cop(): int {                    // butun kucuk siniflardan al-birak
+    int t = 0;
+    for (int i = 0; i < 400; i++) {
+        json o = {"a": i, "b": [i, i + 1], "c": "x" + toString(i)};
+        int[] d = []; float[] f = []; str[] s = [];
+        for (int j = 0; j < i % 40; j++) { push(d, -7); push(f, 0.5); push(s, "cop"); }
+        json bos = {}; bos["k" + toString(i % 9)] = d;
+        t += len(d) + len(f) + len(s) + len(o["b"]) + len(bos);
+    }
+    return t;
+}
+func kur(int n): int[] { int[] d = []; for (int i = 0; i < n; i++) { push(d, i * i); } return d; }
+func topla(int[] d): int { int t = 0; for (x in d) { t += x; } return t; }
+
+func t_global() {
+    for (int i = 0; i < 60; i++) {
+        int[] y = kur(i % 50); json o = {"i": i, "y": y};
+        if (i == 33) { g_dizi = y; g_nesne = o; }
+        if (i % 10 == 0) { push(g_kap, o); }
+    }
+    cop();
+    assert_eq_int(topla(g_dizi), topla(kur(33)));
+    assert_eq_int(g_nesne["i"], 33); assert_eq_int(len(g_nesne["y"]), 33);
+    assert_eq_int(g_kap[4]["y"][39], 1521); assert_eq_int(g_kap[4]["i"], 40);
+}
+func t_donen() {
+    json l = [];
+    for (int n = 0; n < 45; n++) { int[] a = kur(n); push(a, 1000 + n); push(l, a); cop(); }
+    for (int n = 0; n < 45; n++) { assert_eq_int(l[n][n], 1000 + n); assert_eq_int(len(l[n]), n + 1); }
+}
+func t_persist() {
+    json p = null;
+    int w = arena_save();
+    for (int i = 0; i < 30; i++) { json o = {"n": i, "d": kur(i)}; if (i == 21) { p = persist(o); } }
+    arena_drop(w);
+    cop();
+    assert_eq_int(p["n"], 21); assert_eq_int(p["d"][20], 400);
+}
+func patla(int i): int { int[] y = kur(i % 30); json o = {"y": y}; if (i % 3 == 0) { throw "h" + toString(len(o["y"])); } return len(y); }
+func t_istisna() {
+    int t = 0; str son = ""; json kalan = [];
+    for (int i = 0; i < 200; i++) {
+        json dis = {"i": i, "d": kur(i % 12)};
+        try { t += patla(i); push(kalan, dis); } catch (e) { son = "" + e; if (i % 30 == 0) { push(kalan, dis); } }
+    }
+    cop();
+    assert_eq_str(son, "h18"); assert_eq_int(t, 1927); assert_eq_int(len(kalan), 140);
+    for (k in kalan) { assert_eq_int(len(k["d"]), k["i"] % 12); }
+}
+func t_kapanis() {
+    json fs = [];
+    for (int i = 0; i < 40; i++) { int[] d = kur(i % 20); json o = {"i": i}; push(fs, () => topla(d) * 100 + o["i"]); }
+    cop();
+    for (int i = 0; i < 40; i++) { assert_eq_int(call(fs[i]), topla(kur(i % 20)) * 100 + i); }
+}
+func t_struct() {
+    array d = []; json k = [];
+    for (int i = 0; i < 80; i++) { Nokta p = {x: i, ad: "n" + toString(i)}; push(d, p); if (i % 8 == 0) { push(k, p); } }
+    cop();
+    assert_eq_str(d[79]["ad"], "n79"); assert_eq_str(k[9]["ad"], "n72"); assert_eq_int(k[3]["x"], 24);
+}
+func isci(json arg) {
+    json l = [];
+    for (int i = 0; i < 300; i++) { json o = {"i": i, "d": kur(i % 33)}; if (i % 50 == 7) { push(l, o); } }
+    int t = cop();
+    for (o in l) { t += o["i"] + topla(o["d"]); }
+    shared_incr("havuz" + toString(arg), t);
+}
+func t_thread() {
+    json ts = [];
+    for (int n = 0; n < 8; n++) { push(ts, thread_create(isci, n)); cop(); }
+    for (t in ts) { thread_join(t); }
+    int ilk = shared_incr("havuz0", 0);
+    assert(ilk > 0, "isci kosmadi");
+    for (int n = 1; n < 8; n++) { assert_eq_int(shared_incr("havuz" + toString(n), 0), ilk); }
+}
+async func yavas(int n) {
+    int[] d = kur(n); json o = {"n": n, "d": d};
+    await sleep_async(1 + n % 3);
+    cop();
+    await sleep_async(1);
+    return {"t": topla(d), "n": o["n"], "uz": len(o["d"])};
+}
+func t_async() {
+    json ps = [];
+    for (int i = 0; i < 12; i++) { push(ps, yavas(i * 3)); }
+    for (int i = 0; i < 12; i++) {
+        json r = await ps[i]; cop();
+        assert_eq_int(r["t"], topla(kur(i * 3))); assert_eq_int(r["uz"], i * 3); assert_eq_int(r["n"], i * 3);
+    }
+}
+func t_silme() {                     // degerin ustune yazma
+    json m = {};
+    for (int i = 0; i < 900; i++) { m["a" + toString(i % 37)] = kur(i % 25); if (i % 3 == 0) { m["a" + toString((i * 7) % 37)] = []; } }
+    cop();
+    int t = 0; for (k in keys(m)) { t += topla(m[k]); }
+    assert_eq_int(t, 46241);
+}
+test("global'e atama", t_global);
+test("donen dizi", t_donen);
+test("persist", t_persist);
+test("try/catch", t_istisna);
+test("kapanis yakalama", t_kapanis);
+test("struct dizisi", t_struct);
+test("thread", t_thread);
+test("async", t_async);
+test("ustune yazma", t_silme);
+test_summary();

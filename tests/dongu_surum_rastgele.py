@@ -185,35 +185,37 @@ def kos(t, yol, **ek):
 
 
 def sina(is_):
-    aile, seed = is_
+    """bozuk None: (aile, tohum, hata). Degilse: bozuk kip yakalandi mi."""
+    aile, seed, bozuk = is_
     R = random.Random(f'{aile}{seed}')
     with tempfile.TemporaryDirectory() as d:
         y = os.path.join(d, 'p.tpr')
         with open(y, 'w') as f: f.write('\n'.join(globals()[aile](R)) + '\n')
         bek = kos(TABAN or T, y, **({} if TABAN else KAPALI))
-        if bek[0] != 0 or not bek[1]: return aile, seed, 'taban kosmadi', []
-        hata = '' if kos(T, y) == bek else 'cikti degisti'
-        return aile, seed, hata, [kos(T, y, **{k: v}) != bek for k, v in BOZUK[aile]]
+        if bozuk: return kos(T, y, **{bozuk[0]: bozuk[1]}) != bek
+        if bek[0] != 0 or not bek[1]: return aile, seed, 'taban kosmadi'
+        return aile, seed, '' if kos(T, y) == bek else 'cikti degisti'
 
 
 def main():
     ilk = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     son = int(sys.argv[3]) if len(sys.argv) > 3 else 20
-    isler = [(a, s) for a in BOZUK for s in range(ilk, son + 1)]
-    with ThreadPoolExecutor(os.cpu_count()) as h:
-        s = list(h.map(sina, isler))
-    kotu = [x for x in s if x[2]]
-    for a, t, k, _ in kotu: print(f'{a} tohum {t}: {k}')
-    if kotu: return 1
     ozet = []
-    for a in BOZUK:
-        for i, (k, v) in enumerate(BOZUK[a]):
-            y = sum(1 for x in s if x[0] == a and x[3][i])
-            ozet.append(f'{k}={v}: {y}')
-            if y == 0:
-                print(f'HATA: bozuk kip {k}={v} hic yakalanmadi — bu sinama olcmuyor')
-                return 1
-    print(f'dongu surumleri: {len(s)} program ayni; bozuk kipler {", ".join(ozet)}')
+    with ThreadPoolExecutor(os.cpu_count()) as h:
+        s = list(h.map(sina, [(a, t, None) for a in BOZUK for t in range(ilk, son + 1)]))
+        kotu = [x for x in s if x[2]]
+        for a, t, k in kotu: print(f'{a} tohum {t}: {k}')
+        if kotu: return 1
+        for a in BOZUK:
+            for b in BOZUK[a]:
+                for t in range(200, 296, 12):  # yakalanana kadar, sabit tohumlar
+                    y = sum(h.map(sina, [(a, u, b) for u in range(t, t + 12)]))
+                    if y: break
+                else:
+                    print(f'HATA: bozuk kip {b[0]}={b[1]} hic yakalanmadi — bu sinama olcmuyor')
+                    return 1
+                ozet.append(f'{b[0]}={b[1]}')
+    print(f'dongu surumleri: {len(s)} program ayni; yakalanan bozuk kipler: {", ".join(ozet)}')
     return 0
 
 

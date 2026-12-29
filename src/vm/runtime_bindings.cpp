@@ -1268,9 +1268,12 @@ static uint32_t havuz_tavani() {
 #if defined(__SANITIZE_ADDRESS__)
   return 0;
 #else
-  return getenv("TULPAR_NO_HAVUZ") ? 0 : 1u << 20;
+  return getenv("TULPAR_NO_HAVUZ") || getenv("TULPAR_HAVUZ_SINAMA") ? 0 : 1u << 20;
 #endif
 }
+// POZITIF KONTROL (tests/havuz_omru.py): birakilan blok listeden hic cikmaz,
+// yani iki kap ayni bellegi alir. Yalniz yavas dalda sorulur.
+static const bool g_havuz_bozuk = getenv("TULPAR_HAVUZ_SINAMA") != nullptr;
 static const uint32_t g_havuz_tavan = havuz_tavani();
 static inline size_t havuz_boyu(size_t n) { return n <= 24 ? 24 : ((n + 7) & ~(size_t)15) + 8; }
 static inline void *havuz_al(size_t n) {
@@ -1294,9 +1297,15 @@ static inline void havuz_ver(void *p, size_t n) {
     g_havuz.bayt[c] += (uint32_t)(c << 4) + 8;
     return;
   }
+  if (g_havuz_bozuk && c - 1 < (size_t)(Havuz::SINIF - 1)) {
+    memcpy(p, &p, sizeof(void *));
+    g_havuz.bas[c] = p;
+    return;
+  }
   free(p);
 }
 static void havuzu_bosalt(void) {  // thread biterken
+  if (g_havuz_bozuk) return;
   for (int c = 0; c < Havuz::SINIF; c++) {
     while (void *p = g_havuz.bas[c]) {
       memcpy(&g_havuz.bas[c], p, sizeof(void *));
@@ -4991,14 +5000,14 @@ struct ObjIndex {
   int32_t cap;      // 2'nin kuvveti
   int32_t covered;  // keys[0..covered) indekste
   uint8_t heap;     // 1: malloc, 0: arena
-  struct Slot {
-    uint32_t hash;
+  struct Slot {     // 12 bayt
+    uint32_t iz[2]; // en cok 7 baytlik anahtarin KENDISI (obj_onek); uzunsa {karma, 0}
     int32_t pos1;   // konum + 1; 0: bos (sifirli bellek = bos tablo, calloc)
-    uint64_t onek;  // en cok 7 baytlik anahtarin KENDISI (obj_onek); uzunsa 0
+    uint64_t oku() const { uint64_t x; memcpy(&x, iz, 8); return x; }
   } slots[1];
 };
 static const int kObjIndexMin = 16;
-static const int32_t kObjIndexBig = 1 << 20; // yuva (16 MB): ustunde x2 buyume
+static const int32_t kObjIndexBig = 1 << 20; // yuva (12 MB): ustunde x2 buyume
 
 // Anahtar karmasi: 8 baytlik adim (2026-12-29; eskiden bayt bayt FNV-1a, 11 harfli anahtarda
 // ~45 cevrim). `*len` girerken dizginin boyu, cikarken anahtarin boyu: gomulu NUL'dan sonrasi
@@ -5019,8 +5028,9 @@ static inline uint64_t obj_karistir(uint64_t a) {
 #endif
 }
 // Kisa anahtar (en cok 7 bayt) yuvanin icinde: baytlar + ust baytta boy + 1.
-// Iki sifir-disi onek esitse anahtarlar ESIT — `keys[]` ve dizgi okunmaz (buyuk
-// tabloda aramanin dort onbellek iskasindan ikisi oydu).
+// Iki kisa iz esitse anahtarlar ESIT — `keys[]` ve dizgi okunmaz (buyuk tabloda
+// aramanin dort onbellek iskasindan ikisi oydu). Uzun anahtarin izinde ust
+// bayt 0: kisayla karismaz, metin ayrica karsilastirilir.
 static inline uint64_t obj_onek(const char *s, size_t len) {
   if (len > 7) return 0;
   uint64_t x = 0;
@@ -5075,6 +5085,25 @@ static inline uint32_t obj_key_hash(const char *s, size_t *len) {
     if (__builtin_expect(sifir == 0, 1)) return ((uint32_t)h ^ son) * 16777619u;
     *len = strlen(s);  // gomulu NUL: anahtar orada biter
   }
+}
+
+// Sakli anahtarin oneki; gomulu NUL varsa anahtar orada biter (strcmp anlami).
+static inline uint64_t anahtar_oneki(const char *s, size_t len) {
+  const uint64_t BIR = 0x0101010101010101ull, UST = 0x8080808080808080ull;
+  uint64_t x, onek = 0;
+  if (len > 7) memcpy(&x, s, 8);
+  else x = (onek = obj_onek(s, len)) | ~0ull << (8 * len);
+  if (__builtin_expect(((x - BIR) & ~x & UST) == 0, 1)) return onek;
+  return obj_onek(s, strnlen(s, 8));
+}
+static inline bool iz_kisa(uint64_t iz) { return iz >> 56 != 0; }
+// Izden karma: kisa anahtarda obj_key_hash'in kisa daliyla AYNI hesap.
+static inline uint32_t iz_karma(uint64_t iz) {
+  const int boy = (int)(iz >> 56) - 1;
+  if (boy < 0) return (uint32_t)iz;
+  if (boy == 0) return 0;
+  const uint64_t son = iz >> (8 * (boy - 1)) & 255;
+  return ((uint32_t)obj_karistir(iz ^ son << (8 * (boy - 1))) ^ (uint32_t)son) * 16777619u;
 }
 
 static inline uint32_t obj_string_hash(const ObjString *k) {
@@ -5148,13 +5177,11 @@ static void obj_index_insert_h(ObjIndex *ix, const ObjObject *o, int32_t pos,
                                uint32_t h) {
   const char *kc = o->keys[pos]->chars;
   uint32_t m = (uint32_t)ix->cap - 1;
-  size_t kb = 0;  // strcmp boyu, en cok 8
-  while (kb < 8 && kc[kb]) kb++;
-  const uint64_t onek = obj_onek(kc, kb);
+  const uint64_t onek = anahtar_oneki(kc, (size_t)o->keys[pos]->length), iz = onek ? onek : h;
   for (uint32_t i = h & m;; i = (i + 1) & m) {
     ObjIndex::Slot &sl = ix->slots[i];
-    if (sl.pos1 == 0) { sl.hash = h; sl.pos1 = pos + 1; sl.onek = onek; return; }
-    if (sl.hash == h && strcmp(o->keys[sl.pos1 - 1]->chars, kc) == 0) return; // ilki kalir
+    if (sl.pos1 == 0) { memcpy(sl.iz, &iz, 8); sl.pos1 = pos + 1; return; }
+    if (sl.oku() == iz && (onek || strcmp(o->keys[sl.pos1 - 1]->chars, kc) == 0)) return; // ilki kalir
   }
 }
 
@@ -5168,14 +5195,14 @@ static void obj_index_insert_h(ObjIndex *ix, const ObjObject *o, int32_t pos,
 // (b) butun anahtarlari BASTAN hash'liyordu: her anahtar icin keys[p] ->
 // ObjString -> chars isaretci kovalamasi + FNV. Simdi:
 //   * kapasite = anahtarin en az 2 kati (doluluk <= 0,5; C kiyasindaki
-//     tabloyla ayni). Kucuk tabloda (kObjIndexBig = 1M yuva = 8 MB altinda)
+//     tabloyla ayni). Kucuk tabloda (kObjIndexBig = 1M yuva = 12 MB altinda)
 //     eskisi gibi 4 kat: orada bellek onemsiz, seyrek buyume onemli —
 //     her buyume taze bellek ister ve 300k anahtarda x2 buyume eklemeyi
 //     %26 YAVASLATTI (olculdu, sayfa hatalari + iki kat yeniden kurma).
 //   * eski indeksin yuvalari (hash'leriyle) yeni tabloya TASINIYOR: anahtar
 //     dizgisine dokunulmuyor, esitlik karsilastirmasi yok (eski indekste her
 //     anahtar zaten tekti, "ilki kalir" kurali korunuyor).
-// 1M anahtarda indeks 32 -> 16 MB. Olcum: docs/mindmap/Performance.md
+// 1M anahtarda indeks 32 -> 16 MB (yuva 12 bayt olunca 24). Olcum: docs/mindmap/Performance.md
 // "hashmap ... 2026-10-02". Tani: TULPAR_OBJ_TANI=1 (tests/sozluk_indeksi.sh).
 static std::atomic<int> g_obj_tani{-1};
 static std::atomic<long long> g_obj_tani_buyume{0}, g_obj_tani_tasinan{0},
@@ -5225,7 +5252,7 @@ static void obj_index_note_h(ObjObject *o, uint32_t last_h, bool has_last) {
       for (int32_t j = 0; j < ix->cap; j++) {
         const ObjIndex::Slot &os = ix->slots[j];
         if (os.pos1 == 0) continue;
-        uint32_t i = os.hash & m;
+        uint32_t i = iz_karma(os.oku()) & m;
         while (nx->slots[i].pos1 != 0) i = (i + 1) & m;
         nx->slots[i] = os;
         tasinan++;
@@ -5294,7 +5321,7 @@ static int obj_find_h(const ObjObject *o, const char *key, size_t boy, uint32_t 
     uint64_t onek = obj_onek(key, len);
     if (ip.ix == ix && ip.key == key && ip.yuva < (uint32_t)ix->cap) {
       const ObjIndex::Slot &sl = ix->slots[ip.yuva];
-      if (sl.pos1 != 0 && sl.onek == onek && (onek || obj_key_eq(o->keys[sl.pos1 - 1], key, len)))
+      if (sl.pos1 != 0 && (onek ? sl.oku() == onek : !iz_kisa(sl.oku()) && obj_key_eq(o->keys[sl.pos1 - 1], key, len)))
         return sl.pos1 - 1;
     }
     const size_t boy0 = len;
@@ -5302,10 +5329,11 @@ static int obj_find_h(const ObjObject *o, const char *key, size_t boy, uint32_t 
     if (UNLIKELY(len != boy0)) onek = obj_onek(key, len);  // gomulu NUL
     if (h_out) { *h_out = h; *h_ok = true; }
     uint32_t m = (uint32_t)ix->cap - 1;
+    const uint64_t iz = onek ? onek : h;
     for (uint32_t i = h & m;; i = (i + 1) & m) {
       const ObjIndex::Slot &sl = ix->slots[i];
       if (sl.pos1 == 0) break;
-      if (sl.hash == h && sl.onek == onek && (onek || obj_key_eq(o->keys[sl.pos1 - 1], key, len))) {
+      if (sl.oku() == iz && (onek || obj_key_eq(o->keys[sl.pos1 - 1], key, len))) {
         ip.ix = ix; ip.key = key; ip.yuva = i;
         return sl.pos1 - 1;
       }
@@ -15776,6 +15804,54 @@ static bool seq_kutusuz_sirala(ObjArray *a, VMValue fn, long long n, Kutula kutu
 }
 }  // extern "C++"
 
+extern "C++" {
+// Tamsayi dizisi: tabani 2^11 olan basamak siralamasi (tek degerli basamak
+// atlanir). false: kucuk dizi / bellek yok, cagiran std::sort'a duser.
+template <class T>
+static bool seq_kok_sirala(T *p, size_t n, bool ters) {
+  typedef typename std::make_unsigned<T>::type U;
+  const int gec = (int)((sizeof(T) * 8 + 10) / 11), bit = (int)sizeof(T) * 8 - 1;
+  if (n < 1024 || n > 0xffffffffu) return false;
+  U *t = (U *)malloc(sizeof(U) * n);
+  uint32_t *say = (uint32_t *)calloc((size_t)gec << 11, sizeof(uint32_t));
+  if (!t || !say) { free(t); free(say); return false; }
+  const U cevir = ters ? (U) ~((U)1 << bit) : (U)((U)1 << bit);
+  U *a = (U *)p, *b = t;
+  for (size_t i = 0; i < n; i++) {
+    const U u = a[i] ^= cevir;
+    for (int g = 0; g < gec; g++) say[(g << 11) + ((u >> (11 * g)) & 2047)]++;
+  }
+  for (int g = 0; g < gec; g++) {
+    uint32_t *c = say + (g << 11), top = 0;
+    if (c[(a[0] >> (11 * g)) & 2047] == n) continue;
+    for (int i = 0; i < 2048; i++) { const uint32_t x = c[i]; c[i] = top; top += x; }
+    for (size_t i = 0; i < n; i++) b[c[(a[i] >> (11 * g)) & 2047]++] = a[i];
+    std::swap(a, b);
+  }
+  for (size_t i = 0; i < n; i++) ((U *)p)[i] = a[i] ^ cevir;
+  free(t);
+  free(say);
+  return true;
+}
+static uint64_t seq_dizgi_oneki(const char *p);
+struct SeqMetin { uint64_t k; ObjString *s; };
+// Dizgi dizisi: ilk 8 bayt anahtar olarak yanda durur, dizgiye yalniz
+// esitlikte bakilir. `yaz(i, s)` sirali dizgiyi yerine koyar.
+template <class Al, class Yaz>
+static bool seq_metin_sirala(size_t n, Al al, Yaz yaz) {
+  if (n < 16) return false;
+  SeqMetin *k = (SeqMetin *)malloc(sizeof(SeqMetin) * n);
+  if (!k) return false;
+  for (size_t i = 0; i < n; i++) k[i] = {seq_dizgi_oneki(al(i)->chars), al(i)};
+  std::sort(k, k + n, [](const SeqMetin &x, const SeqMetin &y) {
+    return x.k != y.k ? x.k < y.k : seq_str_once(x.s, y.s);
+  });
+  for (size_t i = 0; i < n; i++) yaz(i, k[i].s);
+  free(k);
+  return true;
+}
+}  // extern "C++"
+
 VMValue aot_sort_ptr(VMValue *dizi, VMValue *fnp) {
   const char *yer = aot_hata_yeri;
   aot_hata_yeri = nullptr;
@@ -15798,7 +15874,7 @@ VMValue aot_sort_ptr(VMValue *dizi, VMValue *fnp) {
   if (varsayilan && a->idata) {
     if (a->elem_bits == 32) {
       int32_t *p = (int32_t *)a->idata;
-      std::sort(p, p + n);
+      if (!seq_kok_sirala(p, (size_t)n, false)) std::sort(p, p + n);
       return d;
     }
     if (a->elem_bits == ARR_ELEM_F64) {
@@ -15808,7 +15884,8 @@ VMValue aot_sort_ptr(VMValue *dizi, VMValue *fnp) {
     }
     if (a->elem_bits == ARR_ELEM_STR) {
       ObjString **p = (ObjString **)a->idata;
-      std::sort(p, p + n, seq_str_once);
+      if (!seq_metin_sirala((size_t)n, [p](size_t i) { return p[i]; }, [p](size_t i, ObjString *x) { p[i] = x; }))
+        std::sort(p, p + n, seq_str_once);
       return d;
     }
     if (a->elem_bits == ARR_ELEM_BOOL) {   // false < true: say ve doldur
@@ -15819,7 +15896,7 @@ VMValue aot_sort_ptr(VMValue *dizi, VMValue *fnp) {
       memset(p + ((size_t)n - dogru), 1, dogru);
       return d;
     }
-    std::sort(a->idata, a->idata + n);
+    if (!seq_kok_sirala(a->idata, (size_t)n, false)) std::sort(a->idata, a->idata + n);
     return d;
   }
 
@@ -15834,6 +15911,10 @@ VMValue aot_sort_ptr(VMValue *dizi, VMValue *fnp) {
     if (!sayi && !dizgi && !mantik)
       return seq_hata(yer, "Calisma Zamani Hatasi: sort() elemanlari ayni turden (sayi, dizgi ya da bool) olmali; yoksa karsilastirici verin",
                       "Runtime Error: sort() needs elements of one kind (numbers, strings or bools), or a comparator");
+    VMValue *p = a->items_;
+    if (dizgi && seq_metin_sirala((size_t)n, [p](size_t i) { return AS_STRING(p[i]); },
+                                  [p](size_t i, ObjString *x) { p[i] = VM_OBJ((Obj *)x); }))
+      return d;
   }
 
   // bool deposu genel yolda (SeqKutu): karsilastirici bool gorur, sonuc
@@ -15943,6 +16024,17 @@ VMValue aot_sort_anahtar_ptr(VMValue *dizi, VMValue *fnp, VMValue *alan, int32_t
   ObjArray *a = !kapali && IS_OBJ(d) && AS_OBJ(d) && IS_ARRAY(d) ? AS_ARRAY(d) : nullptr;
   const int n = a ? a->count : 0;
   if (n < 2 || (a->idata && (IS_OBJ(*alan) || a->elem_bits == ARR_ELEM_BOOL))) return aot_sort_ptr(dizi, fnp);
+  // Tamsayi deposunda esit elemanlar ayirt edilemez: anahtar elemanin kendisi.
+  // int32 farki tasmaz; int64'te yalniz `<` / `>`.
+  if (a->idata && a->elem_bits > 0) {
+    const int is = islec & 0xff;
+    const bool t = (is == '>' || is == '~') && !bozuk;
+    if (a->elem_bits == 32 ? seq_kok_sirala((int32_t *)a->idata, (size_t)n, t)
+                           : (is == '<' || is == '>') && seq_kok_sirala(a->idata, (size_t)n, t)) {
+      aot_hata_yeri = nullptr;
+      return d;
+    }
+  }
   SeqAnahtar *k = (SeqAnahtar *)malloc((sizeof(SeqAnahtar) + sizeof(VMValue)) * (size_t)n);
   if (!k) return aot_sort_ptr(dizi, fnp);
   const ObjString *ad = IS_OBJ(*alan) ? AS_STRING(*alan) : nullptr;
