@@ -27,10 +27,20 @@ tag still works;
 - Lambda verilen `map` / `filter` / `reduce` sayı dizisinde çağrısız satır içi döngü (2,5 kat). `sort(d, (a, b) => a.yas - b.yas)`
   gibi alan karşılaştıran sıralama alanı eleman başına bir kez okuyor (5,6 kat); karşılaştırıcısız `sort(int[])` ve
   `sort(str[])` 3,7 kat hızlı. Sıra (kararlılık dahil) ve hatalar aynı.
+- `d[toString(i)]`, `d["" + i]` ve `contains(d, toString(i))` (ve yalnız anahtar olarak okunan `str k = toString(i)`) anahtar
+  metnini kurmadan arıyor: tamsayı anahtarlı sözlük 4-5 kat hızlı.
+- `push` eden döngüde `int[]` okuması ve `push` satır içi; `for (v in d)` ve `return` içeren döngüler de (grafik gezme 1,7 kat).
+  Döngüde değişmeyen metnin harfleri uzunluğu her turda yeniden okumuyor.
+- `map` / `filter` / `reduce` zinciri, lambda'lar yan etkisizse ara dizi kurmuyor (1,5 kat hızlı, 143 → 83 MB).
+- `"a" + i + "b" + x` gibi en az üç parçalı birleştirme tek ayırma yapıyor (metin üreten döngüler 1,2 kat).
 - Döngüde kurulup bırakılan küçük dizi ve nesnelerin belleği yeniden kullanılıyor (`TULPAR_NO_HAVUZ=1` kapatır).
 - Yeni kıyas takımı `benchmarks/genis` (26 gündelik kalıp; Tulpar, C, Rust, Go). Kapılar:
   `tests/gundelik_kaliplar.test.tpr`, `tests/gundelik_rastgele.py`, `tests/eleman_acilim_rastgele.py`,
-  `tests/float_metin.sh`, `tests/dongu_surum_rastgele.py`, `tests/havuz_omru.py`.
+  `tests/float_metin.sh`, `tests/dongu_surum_rastgele.py`, `tests/havuz_omru.py`, `tests/sozluk_sayi_rastgele.py`.
+
+### Düzeltildi — `toString(kap) + f()` sırası
+
+- `f` kabı değiştiriyorsa metin değişiklikten **sonra** alınıyordu (`toString(a) + ekle(a)`); artık soldan sağa.
 
 ### Düzeltildi — bellek güvenliği
 

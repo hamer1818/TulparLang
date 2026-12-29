@@ -2992,9 +2992,28 @@ Go'ya 1,47 → 1,11; 26 kalıbın 6'sında Rust'tan hızlıyız.)
 - **KÜÇÜK BLOK HAVUZU** (`Havuz`, `runtime_bindings.cpp`): geri sarmanın bıraktığı ≤ 264 baytlık bloklar iş parçacığının
   listesinde bekler. Ömür kuralı değişmedi, yalnız `malloc`/`free` çifti kalktı. `TULPAR_NO_HAVUZ=1`.
 
+3\. tur (2026-12-29):
+
+- **SAYIDAN SÖZLÜK ANAHTARI** (`sayi_anahtari`, `aot_*_element_sayi*`). Kurallı ondalık yazılmış 0..2^31-1 anahtarın karması 31
+  bitlik **birebir** eşlemedir (üst bit 1), öteki anahtarların üst biti 0: iki sayı karması eşitse anahtarlar eşittir, metin ne
+  kurulur ne okunur. `"007"`, eksi, 2^31 üstü ve gömülü NUL metin yolunda. `llvm_sayi_anahtar.cpp`: yalnız anahtar olarak okunan
+  `str k = toString(E)` da sayı kalır. `TULPAR_NO_SAYI_ANAHTAR=1`, `TULPAR_NO_SAYI_METNI=1`.
+- **PUSH'LU ŞEKİL** (`sekilli_push`). Hızlı `push` önbellekteki uzunluğu ilerletir, aynı depoyu gösteren adları (`idata` eşitliği)
+  günceller; yavaş `push` hepsini tazeler. Yalnız `int[]` bildirilmiş adda, `thread_create` geçmeyen programda; bu döngüde
+  sayaç kanıtlı sürümleme kapalı ([[Tuzaklar]] 7ay). `TULPAR_NO_PUSH_SEKIL=1`.
+- **ZİNCİR** (`seq_zinciri`): `reduce(filter(map(a, f), g), h, 0)` tek döngü. Yalnız ara aşamaların lambda'ları saf ve
+  fırlatamaz ise (sıra gözlenemez) ve depo kutusuz int32/double ise. `TULPAR_NO_SEQ_ZINCIR=1`.
+- **METİN ZİNCİRİ** (`emit_metin_zinciri`): 3–16 parçalı `+` tek ayırma; kap parçanın metni, saf olmayan sonraki parçadan önce
+  alınır. `TULPAR_NO_METIN_ZINCIR=1`. **DİZGİ ÖNBELLEĞİ**: döngüde bağlanmayan `str`in türü ve boyu bir kez.
+  `TULPAR_NO_DIZGI_ONBELLEK=1`. `x == null` etiket sınavı; enum/struct etiketi modül global'inde.
+
 Derleme süresi: sıradan programlarda %0–3 (gürültü); `histogram` 165 → 262 ms (döngüler artık sürümleniyor),
 `lcs` 167 → 137 ms. 2. turun döngü kopyaları iç içe dizili programda bunu geri aldı: `lcs` 180 → 306 ms, beş kat iç içe
 döngülü deneme programı 0,42 → 1,13 sn; öteki yedi programda %−6…+11 (gürültü).
+
+3\. turda bırakılanlar: `-jump-threading-threshold` 12/20 ve `-phi-node-folding-threshold` 4 (`duzenleme`'deki atlanmamış etiket
+sınavları için): sekiz kalıpta gürültü içinde. Yalnız `return`'lu dış döngüde şekil almak: `fannkuch` derlemesi 574 → 716 ms,
+kazanç yok (kapatıldı).
 
 Denenip bırakılanlar: **sözlük yuvasında kısa anahtarın kendisi** (≤ 7 bayt, dizgi okunmaz): `sozlukint` 0,74 kat süre, ama yuva
 8 → 12 bayt; `hashmap` eklemesi 1M anahtarda 125 → 150 ms (`fair` toplamı %5–12), `kelimesay` %6–11 yavaş, bellek +%12. 16 baytlık
@@ -3014,5 +3033,5 @@ Açık kalanlar ve olası çözüm:
 - `matris2b`: `t += a * b` 64 bit ve denetimli; C vektörleştiriyor. `cizge`: `push` ve kuyruk okumaları genel yolda.
 - Fonksiyonlardan da kullanılan global `str` ve `r["m"] = r["m"] + x` hâlâ her eklemede kopyalıyor.
 
-Kapılar: `tests/dongu_surum_rastgele.py`, `tests/havuz_omru.py`, `tests/gundelik_kaliplar.test.tpr`, `tests/gundelik_rastgele.py`, `tests/eleman_acilim_rastgele.py` (420 tohum),
+Kapılar: `tests/dongu_surum_rastgele.py`, `tests/sozluk_sayi_rastgele.py`, `tests/havuz_omru.py`, `tests/gundelik_kaliplar.test.tpr`, `tests/gundelik_rastgele.py`, `tests/eleman_acilim_rastgele.py` (420 tohum),
 `tests/float_metin.sh` (13M sınama), genişletilmiş `tests/metin_tampon_rastgele.py`.

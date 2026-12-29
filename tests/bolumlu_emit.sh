@@ -218,7 +218,27 @@ fi
 # bolume sigacak kadar kuculdu (bolunmuyor, dogru). Buradaki olcum nbody'nin
 # hizi degil "bolunemeyen dev fonksiyon" durumu: o yol kapali derleniyor.
 denetle nbody "$KOK/benchmarks/fair/nbody.tpr" 2 75 evet 1000 TULPAR_NO_SABIT_DIZI=1
-denetle sekil "$KOK/tests/array_shape_cache.test.tpr" 2 60 evet
+# 2026-12-29: ld.bfd birlestirilebilir sabit bolumlerini (.rodata.cst16) girdi
+# nesnesine gore diziyor; bolum siniri iki sifir sabitini tek basina birakinca
+# .rodata 16 bayt kaydi (kod ve sabitlerin ICERIGI ayni). Bayt bayt ayak, siniri
+# eski yerinde tutan anahtarla; varsayilan kip hemen altta adressiz olculuyor.
+denetle sekil "$KOK/tests/array_shape_cache.test.tpr" 2 60 evet "" TULPAR_NO_METIN_ZINCIR=1
+if objdump --version 2>/dev/null | grep GNU >/dev/null && [ "$(uname -s)" = Linux ]; then
+    P="$KOK/tests/array_shape_cache.test.tpr"
+    if derle "$P" sv_tek TULPAR_AOT_BOLUM=1 && derle "$P" sv_bol && derle "$P" sv_ters TULPAR_AOT_BOLUM_SINAMA=ters; then
+        for x in tek bol ters; do akis_adressiz "$TMP/sv_$x" > "$TMP/v_$x" & done; wait
+        semboller "$TMP/sv_tek" > "$TMP/vs_tek"; semboller "$TMP/sv_bol" > "$TMP/vs_bol"
+        if [ -z "$(bolum_satiri sv_bol)" ]; then dustu "sekil (varsayilan): bolunmedi"
+        elif [ -s "$TMP/v_tek" ] && cmp -s "$TMP/v_tek" "$TMP/v_bol" && cmp -s "$TMP/vs_tek" "$TMP/vs_bol" &&
+             [ "$("$TMP/sv_tek" 2>&1; echo $?)" = "$("$TMP/sv_bol" 2>&1; echo $?)" ]; then
+            gecti "sekil (varsayilan): fonksiyon adresleri, adressiz komut akisi ($(wc -l < "$TMP/v_tek" | tr -d ' ')) ve cikti ayni"
+        else dustu "sekil (varsayilan): komut akisi, fonksiyon adresleri ya da cikti farkli"; fi
+        if cmp -s "$TMP/v_tek" "$TMP/v_ters"; then dustu "sekil (varsayilan) pozitif kontrol: ters link sirasi gorulmedi"
+        else gecti "sekil (varsayilan) pozitif kontrol: ters link sirasi yakalandi"; fi
+    else
+        dustu "sekil (varsayilan): derleme dustu"
+    fi
+fi
 
 # POZITIF KONTROL: ters link sirasi yerlesimi kaydirir — karsilastirici
 # bunu gormezse 2. ayak olcmuyordu.
