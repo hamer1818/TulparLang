@@ -2884,3 +2884,11 @@ Kapı: `tests/wings_toplu_gonderim_smoke.py`. [[Wings Serve Modes]]
 BSD `wc` sayıyı boşlukla dolduruyor (`"       3"`); metin karşılaştırması tutmaz. Aynı gün iki PR'ın macOS işini
 düşürdü (`metin_gezme.sh`, `nesne_kalibi.sh`). **Kural:** sayıları `-eq` ile karşılaştır (dolguyu yutar).
 Push'tan önce yerelde dene: PATH'in başına çıktıyı dolduran bir `wc` sarmalayıcısı koyup yeni kapıyı onunla koş.
+
+## 7av. Kap dönen builtin "aynı değer"i döndürüyorsa testi kopyayı değiştirerek yaz (2026-12-29)
+
+`clone(dizi)` aynı diziyi döndürüyordu: fonksiyon VM'in struct parametresi için yazılmış sığ kopyaydı, LSP belgesi ise
+"derin kopya" diyordu. Tek test `json` nesnesinin **en dış** alanını değiştirdiği için yeşildi. **Kural:** kopya sınayan
+test (1) her kap türünde (kutusuz dizi, `json`, struct dizisi), (2) iç katta yazmalı, (3) kaynağı okumalı.
+**Aynı turda:** `g["n"]++` ve `var x = "a"; x++` işaretçiye 1 ekliyordu; etiketi `OBJ` olan yükü sayı sayan her
+adım/negatif/karşılaştırma yolu önce etikete bakmalı (`emit_adim_denetimi`). Kapı: `tests/clone_derin.test.tpr`.

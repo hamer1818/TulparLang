@@ -52,5 +52,5 @@ func clone_builtin_basic() {
 test("typed struct: caller stays intact", "caller_intact");
 test("typed struct: returned structs are distinct",
      "returned_struct_distinct");
-test("clone() shallow-copies objects", "clone_builtin_basic");
+test("clone() copies objects", "clone_builtin_basic");
 test_summary();

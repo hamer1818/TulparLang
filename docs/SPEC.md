@@ -634,6 +634,20 @@ print(indexOf(d, b));
 // 1
 ```
 
+**Kopyalama: `clone(v)` (2026-12-29).** Atama ve parametre dizi ile `json`'u paylaşır; `clone` her kattaki diziyi,
+`json` nesnesini ve struct'ı yeniden kurar, kopyada yapılan değişiklik kaynağa dokunmaz. Skalerler ve dizgiler olduğu
+gibi döner; fonksiyon ve promise kopyalanmaz. Aynı iç değer iki yerden görünüyorsa kopyada da tek değerdir, kendini
+içeren değer de kopyalanabilir.
+
+```tpr
+json a = {"n": [1, 2]};
+json paylasan = a; json kopya = clone(a);
+kopya["n"][0] = 9; paylasan["n"][1] = 7;
+print(a, kopya);
+// cikti:
+// {"n": [1, 7]} {"n": [9, 2]}
+```
+
 Struct'ın değer mi referans mı davrandığının alan tiplerine bağlı olması v0'ın bilinen
 bir tutarsızlığıdır (bkz. Ek A).
 

@@ -1999,7 +1999,7 @@ void declare_runtime_functions(LLVMBackend *backend) {
   backend->func_aot_set_args =
       LLVMAddFunction(backend->module, "aot_set_args", sa_type);
 
-  // aot_object_clone(obj) -> obj (shallow). Same 1-arg VMValue→VMValue
+  // aot_object_clone(v) -> v (deep copy). Same 1-arg VMValue→VMValue
   // shape as keys; can reuse `fmt_iso_type`. Exposed as the user-level
   // `clone(obj)` builtin and used by the VM compiler's typed-struct
   // pass-by-value prologue.
@@ -9320,11 +9320,32 @@ static LLVMValueRef coerce_to_declared_num(LLVMBackend *backend, LLVMValueRef v,
   return v;
 }
 
+LLVMValueRef num_type_error_fn(LLVMBackend *backend);
+
+// `++`/`--` oncesi: dizgi/dizi/nesne sayi degildir, yakalanabilir hata. Eskiden
+// yuk (ISARETCI) tamsayi sayiliyordu: `g["n"]++`, g["n"] diziyken 981202545.
+static void emit_adim_denetimi(LLVMBackend *backend, LLVMValueRef v) {
+  LLVMBuilderRef b = backend->builder;
+  LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(b));
+  LLVMBasicBlockRef bb_kotu = append_bb(backend, fn, "step.bad");
+  LLVMBasicBlockRef bb_iyi = append_bb(backend, fn, "step.ok");
+  LLVMValueRef isobj = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildExtractValue(b, v, 0, "step.t"),
+                                     LLVMConstInt(backend->int32_type, 4 /* VM_VAL_OBJ */, 0),
+                                     "step.isobj");
+  set_branch_weights(backend, LLVMBuildCondBr(b, isobj, bb_kotu, bb_iyi), 1, 2000);
+  LLVMPositionBuilderAtEnd(b, bb_kotu);
+  LLVMValueRef errf = num_type_error_fn(backend);
+  LLVMBuildCall2(b, LLVMGlobalGetValueType(errf), errf, nullptr, 0, "");
+  LLVMBuildUnreachable(b);
+  LLVMPositionBuilderAtEnd(b, bb_iyi);
+}
+
 // `x++` / `x--` kutulu deger uzerinde. FLOAT ise 1.0 eklenir: eskiden yuk
 // kosulsuz tamsayi sayiliyor ve double'in BIT DESENINE 1 ekleniyordu
 // (`float x = 1.5; x++;` 4609434218613702657 veriyordu).
 static LLVMValueRef emit_boxed_step(LLVMBackend *backend, LLVMValueRef v,
                                     int delta) {
+  emit_adim_denetimi(backend, v);
   LLVMBuilderRef b = backend->builder;
   LLVMValueRef tag = LLVMBuildExtractValue(b, v, 0, "step.tag");
   LLVMValueRef pay = LLVMBuildExtractValue(b, v, 2, "step.pay");
@@ -13239,6 +13260,7 @@ static LLVMValueRef codegen_elem_step(LLVMBackend *backend, ASTNode_C *node,
   // tazelenmezse dongudeki sonraki `a[j]` SERBEST BELLEK okuyor (olculdu:
   // "malloc(): unsorted double linked list corrupted").
   if (backend->shape_count > 0) emit_shape_refresh_after_read(backend);
+  emit_adim_denetimi(backend, old);
   LLVMValueRef oldi = llvm_extract_vm_val_int(backend, old);
   LLVMValueRef newi =
       LLVMBuildAdd(backend->builder, oldi,
@@ -16183,10 +16205,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       return llvm_call_vmvalue_func(backend, backend->func_aot_to_bool,
                                     args, 1, "toBool");
     }
-    // clone(obj) -> obj — shallow copy of a JSON object. The VM compiler
-    // also emits this opcode-sequence as the function-entry by-value
-    // prologue for typed-struct params; surfacing it as a user-callable
-    // builtin lets `.tpr` code request explicit copies too.
+    // clone(v) -> v — deep copy: arrays, objects and structs at every level.
     if (node->name && strcmp(bi_name, "clone") == 0 &&
         node->argument_count >= 1) {
       LLVMValueRef args[] = {codegen_expression(backend, node->arguments[0])};
