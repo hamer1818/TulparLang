@@ -28,8 +28,8 @@ tag still works;
   gibi alan karşılaştıran sıralama alanı eleman başına bir kez okuyor (5,6 kat); karşılaştırıcısız `sort(int[])` ve
   `sort(str[])` 3,7 kat hızlı. Sıra (kararlılık dahil) ve hatalar aynı.
 - `d[toString(i)]`, `d["" + i]` ve `contains(d, toString(i))` (ve yalnız anahtar olarak okunan `str k = toString(i)`) anahtar
-  metnini kurmadan arıyor: tamsayı anahtarlı sözlük 4-5 kat hızlı.
-- `push` eden döngüde `int[]` okuması ve `push` satır içi; `for (v in d)` ve `return` içeren döngüler de (grafik gezme 1,7 kat).
+  metnini kurmadan arıyor: tamsayı anahtarlı sözlük 3-5 kat hızlı.
+- `push` eden döngüde `int[]` okuması ve `push` satır içi; `for (v in d)` ve `return` içeren döngüler de (grafik gezme 1,3-1,7 kat).
   Döngüde değişmeyen metnin harfleri uzunluğu her turda yeniden okumuyor.
 - `map` / `filter` / `reduce` zinciri, lambda'lar yan etkisizse ara dizi kurmuyor (1,5 kat hızlı, 143 → 83 MB).
 - `"a" + i + "b" + x` gibi en az üç parçalı birleştirme tek ayırma yapıyor (metin üreten döngüler 1,2 kat).

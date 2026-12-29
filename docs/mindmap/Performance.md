@@ -2922,40 +2922,43 @@ iki sabotaj). Kapatma: `TULPAR_NO_BOOL_DIZI=1` (derlerken satır içi yolları, 
 
 ## Gündelik kalıplar — `benchmarks/genis` (2026-12-29)
 
-(Xeon sanal makine, 4 çekirdek, LLVM 18, `gcc -O2`, `rustc -O`, Go; ms, 5–7 koşunun ortancası, ilk koşu sayılmaz. `oran` =
-yeni Tulpar / en hızlı rakip. "Önce" = 1. turun sonu, **ayrı oturum**. Bu oturum gürültülüydü: `cizge`, `sozlukint`,
-`paralel`, `kelimesay`, `agacenum` ±%30. Aynı oturumda dönüşümlü eski/yeni: `cizge` 0,80, `agacenum` 0,90,
-`sozlukint` 0,95, `kelimesay` 1,00, `metinislem` 1,02, `nesnekur` 1,01. Geometrik ortalama C'ye 2,25 → 1,81, Rust'a 2,27 → 1,83,
-Go'ya 1,47 → 1,11; 26 kalıbın 6'sında Rust'tan hızlıyız.)
+(Xeon sanal makine, 4 çekirdek, LLVM 18, `gcc -O2`, `rustc -O`, Go; ms, 9 koşunun ortancası, ilk koşu sayılmaz. `oran` =
+yeni Tulpar / en hızlı rakip. "Önce" = 2. turun sonu, **ayrı oturum**. İki tam tur koşuldu; her kalıpta dört dilin toplam
+süresi küçük olan tur alındı. Makinede aynı anda başka iş vardı, tek kalıp ±%30 oynar. Geometrik ortalama: C'ye 1,81 → 1,66,
+Rust'a 1,83 → 1,64, Go'ya 1,11 → 1,03 (iki turda ayrı ayrı 1,63–1,68 / 1,64–1,65 / 1,01–1,03). Rust'tan hızlı: 6/26.
+
+Gürültüden bağımsız ölçü, aynı programın komut sayısı (callgrind, 3. tur / önce): `sozlukint` 0,59, `cizge` 0,64, `dosya` 0,74,
+`duzenleme` 0,82, `harfgez` 0,84, `mapfilter` 0,88, `kayit` 0,97, `jsonoku` 1,02, `kelimesay` 1,06; `agac`, `histogram`,
+`matris2b`, `metinislem`, `sayimetin`, `spektral`, `fannkuch` 1,00.)
 
 | kalıp | Tulpar önce | Tulpar | C | Rust | Go | bellek MB (T/C/R/G) | oran |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| sozlukint | 555,5 | **761,2** | 31,8 | 78,6 | 87,9 | 34/18/15/15 | 23,94 |
-| duzenleme | 601,7 | **516,3** | 45,0 | 49,6 | 96,0 | 3/2/2/8 | 11,47 |
-| nesnekur | 114,1 | **128,0** | 18,9 | 344,7 | 202,3 | 140/28/399/190 | 6,77 |
-| agacenum | 359,9 | **331,2** | 54,1 | 77,9 | 96,4 | 28/6/6/8 | 6,12 |
-| cizge | 800,2 | **977,0** | 193,9 | 271,0 | 303,1 | 46/29/32/57 | 5,04 |
-| mapfilter | 426,4 | **176,2** | 140,6 | 37,9 | 522,8 | 143/24/10/70 | 4,65 |
-| histogram | 31,9 | **33,8** | 18,1 | 8,8 | 20,5 | 3/2/2/2 | 3,84 |
-| metinislem | 110,8 | **120,9** | 33,9 | 41,5 | 90,0 | 6/2/2/7 | 3,57 |
-| matris2b | 116,3 | **57,3** | 19,0 | 20,4 | 33,4 | 5/4/4/4 | 3,02 |
-| dosya | 164,9 | **176,6** | 90,7 | 65,5 | 78,1 | 111/2/16/7 | 2,70 |
-| kelimesay | 167,9 | **173,7** | 146,3 | 100,2 | 65,9 | 3/2/2/2 | 2,64 |
-| agac | 290,1 | **254,1** | 105,0 | 122,8 | 189,2 | 28/10/10/12 | 2,42 |
-| harfgez | 454,4 | **300,7** | 151,4 | 130,3 | 181,2 | 4/2/3/5 | 2,31 |
-| yigin | 192,6 | **193,0** | 108,6 | 91,1 | 172,4 | 6/7/7/23 | 2,12 |
-| metinekle | 109,6 | **112,6** | 87,6 | 59,5 | 459,4 | 32/22/23/71 | 1,89 |
-| lcs | 194,1 | **137,3** | 72,8 | 82,2 | 111,1 | 99/97/98/101 | 1,89 |
-| fannkuch | 315,4 | **304,5** | 186,5 | 213,6 | 223,0 | 3/2/2/2 | 1,63 |
-| kayit | 338,1 | **69,4** | 68,4 | 49,3 | 159,9 | 38/17/24/32 | 1,41 |
-| bitkarma | 49,3 | **50,0** | 49,8 | 48,5 | 37,0 | 3/2/2/2 | 1,35 |
-| spektral | 28,8 | **29,0** | 22,0 | 22,2 | 22,4 | 3/2/2/2 | 1,32 |
-| grupla | 83,5 | **92,9** | 84,2 | 93,5 | 109,8 | 33/14/14/20 | 1,10 |
-| paralel | 100,6 | **116,3** | 176,4 | 111,8 | 170,4 | 4/2/2/2 | 1,04 |
-| jsonoku | 106,3 | **97,3** | 103,7 | 120,3 | 129,1 | 19/16/23/14 | 0,94 |
-| jsongidis | 110,6 | **108,6** | 229,4 | 155,7 | 845,5 | 3/2/2/9 | 0,70 |
-| sayimetin | 75 | **75,9** | 258,9 | 125,3 | 115,0 | 3/2/2/8 | 0,66 |
-| sirala | 163,5 | **47,8** | 145,1 | 80,4 | 230,8 | 23/20/29/32 | 0,59 |
+| duzenleme | 516,3 | **474,7** | 48,6 | 50,6 | 116,5 | 3/2/2/15 | 9,76 |
+| nesnekur | 128,0 | **133,4** | 18,6 | 347,5 | 243,7 | 140/28/399/190 | 7,16 |
+| agacenum | 331,2 | **296,5** | 55,3 | 78,3 | 98,1 | 28/6/6/7 | 5,36 |
+| sozlukint | 761,2 | **174,5** | 33,9 | 75,1 | 96,2 | 35/18/15/15 | 5,15 |
+| mapfilter | 176,2 | **142,3** | 133,6 | 36,0 | 381,0 | 83/24/10/96 | 3,95 |
+| histogram | 33,8 | **49,1** | 21,6 | 12,7 | 25,5 | 3/2/2/2 | 3,87 |
+| metinislem | 120,9 | **120,8** | 34,6 | 52,4 | 119,5 | 6/2/2/10 | 3,49 |
+| kelimesay | 173,7 | **227,8** | 153,2 | 120,8 | 71,6 | 3/2/2/2 | 3,18 |
+| matris2b | 57,3 | **57,6** | 18,7 | 20,5 | 36,0 | 5/4/4/4 | 3,08 |
+| cizge | 977,0 | **529,3** | 184,2 | 255,0 | 254,0 | 46/29/32/54 | 2,87 |
+| harfgez | 300,7 | **361,7** | 153,1 | 131,9 | 179,9 | 4/2/3/6 | 2,74 |
+| agac | 254,1 | **267,5** | 106,0 | 125,5 | 189,9 | 28/10/10/11 | 2,52 |
+| dosya | 176,6 | **142,3** | 90,2 | 64,0 | 92,8 | 103/2/16/10 | 2,22 |
+| yigin | 193,0 | **190,9** | 111,0 | 97,7 | 163,1 | 6/7/7/20 | 1,95 |
+| lcs | 137,3 | **134,0** | 75,2 | 86,6 | 105,0 | 99/97/98/101 | 1,78 |
+| fannkuch | 304,5 | **317,8** | 191,3 | 222,7 | 199,5 | 3/2/2/2 | 1,66 |
+| spektral | 29,0 | **30,9** | 22,0 | 22,7 | 26,5 | 3/2/2/2 | 1,40 |
+| kayit | 69,4 | **66,7** | 66,0 | 47,7 | 149,1 | 38/17/23/21 | 1,40 |
+| metinekle | 112,6 | **99,8** | 90,1 | 71,7 | 215,9 | 32/22/23/82 | 1,39 |
+| bitkarma | 50,0 | **50,2** | 50,5 | 49,4 | 37,8 | 3/2/2/2 | 1,33 |
+| grupla | 92,9 | **95,1** | 78,8 | 115,5 | 113,2 | 34/14/14/22 | 1,21 |
+| jsonoku | 97,3 | **107,0** | 98,8 | 118,8 | 125,9 | 18/16/23/15 | 1,08 |
+| paralel | 116,3 | **135,9** | 234,4 | 133,8 | 214,8 | 3/2/2/2 | 1,02 |
+| jsongidis | 108,6 | **111,3** | 239,0 | 157,3 | 950,5 | 3/2/2/10 | 0,71 |
+| sirala | 47,8 | **54,7** | 174,6 | 82,9 | 227,2 | 23/20/29/39 | 0,66 |
+| sayimetin | 75,9 | **74,8** | 259,9 | 123,3 | 124,5 | 3/2/2/8 | 0,61 |
 
 `benchmarks/fair`'de öndeyiz; burada çoğunda **gerideyiz**. Kapatılanlar:
 
@@ -2997,7 +3000,8 @@ Go'ya 1,47 → 1,11; 26 kalıbın 6'sında Rust'tan hızlıyız.)
 - **SAYIDAN SÖZLÜK ANAHTARI** (`sayi_anahtari`, `aot_*_element_sayi*`). Kurallı ondalık yazılmış 0..2^31-1 anahtarın karması 31
   bitlik **birebir** eşlemedir (üst bit 1), öteki anahtarların üst biti 0: iki sayı karması eşitse anahtarlar eşittir, metin ne
   kurulur ne okunur. `"007"`, eksi, 2^31 üstü ve gömülü NUL metin yolunda. `llvm_sayi_anahtar.cpp`: yalnız anahtar olarak okunan
-  `str k = toString(E)` da sayı kalır. `TULPAR_NO_SAYI_ANAHTAR=1`, `TULPAR_NO_SAYI_METNI=1`.
+  `str k = toString(E)` da sayı kalır. İşçi thread çalışırken metin yoluna (kilitli) düşer: koşulsuz sürüm 100 koşunun 9'unda
+  güncelleme kaybetti (`tests/yaris_bellek.sh` `sayi_anahtari`). `TULPAR_NO_SAYI_ANAHTAR=1`, `TULPAR_NO_SAYI_METNI=1`.
 - **PUSH'LU ŞEKİL** (`sekilli_push`). Hızlı `push` önbellekteki uzunluğu ilerletir, aynı depoyu gösteren adları (`idata` eşitliği)
   günceller; yavaş `push` hepsini tazeler. Yalnız `int[]` bildirilmiş adda, `thread_create` geçmeyen programda; bu döngüde
   sayaç kanıtlı sürümleme kapalı ([[Tuzaklar]] 7ay). `TULPAR_NO_PUSH_SEKIL=1`.
@@ -3009,7 +3013,8 @@ Go'ya 1,47 → 1,11; 26 kalıbın 6'sında Rust'tan hızlıyız.)
 
 Derleme süresi: sıradan programlarda %0–3 (gürültü); `histogram` 165 → 262 ms (döngüler artık sürümleniyor),
 `lcs` 167 → 137 ms. 2. turun döngü kopyaları iç içe dizili programda bunu geri aldı: `lcs` 180 → 306 ms, beş kat iç içe
-döngülü deneme programı 0,42 → 1,13 sn; öteki yedi programda %−6…+11 (gürültü).
+döngülü deneme programı 0,42 → 1,13 sn; öteki yedi programda %−6…+11 (gürültü). 3. tur (CPU süresi, 12 koşunun en iyisi):
+`cizge` 167 → 215 ms (push'lu döngüde şekil), `lcs` ve `duzenleme` +%4, öteki altı programda %−4…+1.
 
 3\. turda bırakılanlar: `-jump-threading-threshold` 12/20 ve `-phi-node-folding-threshold` 4 (`duzenleme`'deki atlanmamış etiket
 sınavları için): sekiz kalıpta gürültü içinde. Yalnız `return`'lu dış döngüde şekil almak: `fannkuch` derlemesi 574 → 716 ms,
@@ -3024,13 +3029,14 @@ son harfi de karıştırmak (1M ardışık anahtarda arama %10 yavaş, TLB); `ao
 
 Açık kalanlar ve olası çözüm:
 
-- `sozlukint`: her arama anahtar metni kuruyor (`"" + i`). Dilde `int` anahtar olmadan rakiplerle denk değil.
-- `duzenleme`: hücre başına ~120 komut; `push` olan döngüde dizi şekli önbelleğe alınmıyor, üç okuma ve `push` her turda
-  tür/sayaç/depo sınıyor. Çözüm: `push`'tan sonra tazelenen şekil önbelleği + diziler ayrı mı sınaması.
-- `nesnekur`: 1M canlı nesne; süre bölge kaydı ve bırakmada.
-- `mapfilter`: ara diziler gerçekten kuruluyor (Rust yineleyicisi kurmuyor). Zinciri tek döngüde birleştirmek.
-- `agacenum`: enum düğümü genel nesne. Sabit yerleşimli düğüm.
-- `matris2b`: `t += a * b` 64 bit ve denetimli; C vektörleştiriyor. `cizge`: `push` ve kuyruk okumaları genel yolda.
+- `duzenleme` (9,8 kat): hücre başına ~85 komut; satır başına dizi kurma ve büyütme (~440 komut), yığına taşan şekil yuvaları,
+  her erişimde kalan genişlik/etiket sınavı. Çözüm: döngüyü depo genişliğine göre sürümlemek, boyu bilinen diziyi bir kez ayırmak.
+- `agacenum` (5,4): enum düğümü genel nesne (başlık + anahtar + 16 baytlık değerler). Sabit yerleşimli düğüm.
+- `sozlukint` (Rust'a 2,3): 34 MB'lık, dizgi anahtarlı tablo; önbellek ıskası. Dilde `int` anahtar yok, eklemede metin yine kuruluyor.
+- `mapfilter` (Rust'a 4,0): Rust ara dizisiz **ve** vektörlü; bizde eleman denetimli 64 bit toplam ve sonuç dizisi var.
+- `histogram` (3,9), `matris2b` (3,1): `t += a * b` 64 bit ve taşma denetimli, vektörleşmiyor.
+- `metinislem` (3,5): `split`/`join` her parçaya dizgi ayırıyor. `kelimesay` (3,2): 3. tur rakam sınavı +%6 komut ekledi.
+- `cizge` (2,9): kuyruk ve komşu dizileri ayrı `malloc`, bellek gecikmesi. `nesnekur` (C'ye 7,2; Rust'tan 2,6 kat hızlı): 1M canlı nesne.
 - Fonksiyonlardan da kullanılan global `str` ve `r["m"] = r["m"] + x` hâlâ her eklemede kopyalıyor.
 
 Kapılar: `tests/dongu_surum_rastgele.py`, `tests/sozluk_sayi_rastgele.py`, `tests/havuz_omru.py`, `tests/gundelik_kaliplar.test.tpr`, `tests/gundelik_rastgele.py`, `tests/eleman_acilim_rastgele.py` (420 tohum),

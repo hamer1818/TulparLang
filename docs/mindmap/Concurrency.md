@@ -80,7 +80,7 @@ işaretlenir; işaretsiz ilk deneme `push`'u 3–5 kat yavaşlatmıştı.
 kutusuz dizide satır içi eleman yazma, o anda büyüyen diziye denk gelirse eski tampona gider (güncelleme kaybı, bozulma
 değil); paylaşılan kabın büyümesi eski tamponu süreç sonuna kadar tutar; eklentinin (C) açtığı thread sayaca girmez;
 aynı TLS bağlantısında eşzamanlı okuma **ve** yazma OpenSSL'de yasaktır, korunmaz. Kapı: `tests/yaris_bellek.sh`
-(24 program; f901c660'ta 60 koşumla 22'si düştü,
+(27 program; ilk 24'ünün f901c660'ta 60 koşumla 22'si düştü,
 33–60/60; `sil_sirala` ve `metin_ekle` orada da düşmedi, kanıt değerleri yok).
 
 **ThreadSanitizer** çalışıyor: runtime'ı `-fsanitize=thread` ile ayrı dizine kur (`cmake --target tulpar_runtime`),
