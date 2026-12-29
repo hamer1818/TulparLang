@@ -62,7 +62,7 @@ derle() {  # derle <cikti_adi> [ortam...]
 }
 # `<ad>` fonksiyonunun on-optimizasyon govdesi (kutulu t_<ad>.f ya da yerel <ad>).
 fn_body() {
-  sed -n "/^define .*@\(t_\)\{0,1\}$2\(\.f\)\{0,1\}(/,/^}/p" "$1"
+  sed -n "/^define .*@\(tn\{0,1\}_\)\{0,1\}$2\(\.f\)\{0,1\}(/,/^}/p" "$1"
 }
 
 if ! derle yeni; then

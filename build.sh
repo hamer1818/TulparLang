@@ -1340,7 +1340,7 @@ TPREOF
     [ -n "$SR_LL_OFF" ] && mv "$SR_LL_OFF" "$SR_LLDIR/off.ll"
     sr_selfcalls() {
         [ -f "$1" ] || { echo 0; return; }
-        awk '/^define .*@fib\(/,/^}/' "$1" | grep -c 'call .*@fib'
+        awk '/^define .*@tn_fib\(/,/^}/' "$1" | grep -c 'call .*@tn_fib'
     }
     SR_C_ON=$(sr_selfcalls "$SR_LLDIR/on.ll")
     SR_C_OFF=$(sr_selfcalls "$SR_LLDIR/off.ll")
@@ -1489,7 +1489,7 @@ TPREOF
             rm -rf "$AR_TMP"; exit 1
         fi
     done
-    ar_selfcalls() { awk '/^define .*@ack\(/,/^}/' "$1" | grep -c 'call .*@ack'; }
+    ar_selfcalls() { awk '/^define .*@tn_ack\(/,/^}/' "$1" | grep -c 'call .*@tn_ack'; }
     AR_C_ON=$(ar_selfcalls "$AR_TMP/ack_on.ll")
     AR_C_OFF=$(ar_selfcalls "$AR_TMP/ack_off.ll")
     if [ "$AR_C_OFF" -lt 1 ]; then
@@ -1511,7 +1511,7 @@ TPREOF
     # TEK oz-cagri uc seviye satir icine alinir. Etkisi yukaridaki sayimda
     # GORUNMEZ (cagri yeri tasarim geregi 1 kalir), o yuzden govde boyuyla
     # sinaniyor. Kapatilinca (TULPAR_NO_SELFREC) govde kucuk kalmali.
-    ar_govde() { awk '/^define .*@ack\(/,/^}/' "$1" | grep -c '^  '; }
+    ar_govde() { awk '/^define .*@tn_ack\(/,/^}/' "$1" | grep -c '^  '; }
     AR_G_ON=$(ar_govde "$AR_TMP/ack_on.ll"); AR_G_OFF=$(ar_govde "$AR_TMP/ack_off.ll")
     if [ "$AR_G_ON" -lt $((AR_G_OFF * 2)) ]; then
         echo -e "${RED}Kalan oz-cagri ACILMIYOR — ackermann yeniden ~2 kat yavas!${NC}"

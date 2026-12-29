@@ -82,7 +82,7 @@ derle() {  # derle <cikti_adi> [ortam...]
 # `<ad>` fonksiyonunun on-optimizasyon govdesi (main ya da kutulu t_<ad>).
 fn_body() {
   awk -v f="$2" '
-    /^define/ { on = ($0 ~ ("@(t_)?" f "(\\.f)?\\(")) }
+    /^define/ { on = ($0 ~ ("@(tn?_)?" f "(\\.f)?\\(")) }
     on { print }
     on && /^}/ { on = 0 }' "$1"
 }
