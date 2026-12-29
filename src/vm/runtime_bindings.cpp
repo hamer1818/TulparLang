@@ -7618,44 +7618,166 @@ VMValue aot_keys(VMValue objVal) {
     return VM_OBJ((Obj *)a);
 }
 
-// AOT Builtin: clone(obj) -> obj  (shallow copy of a JSON object)
+// AOT Builtin: clone(v) -> v'nin DERIN kopyasi (2026-12-29).
 //
-// Allocates a fresh ObjObject and copies the keys + value VMValues
-// from the source. Strings are NOT re-allocated (the new keys array
-// holds the same ObjString pointers — they're immutable). Nested
-// objects / arrays remain shared by reference, so this is a shallow
-// clone — adequate for primitive-field structs (`Point { int x; int
-// y; }` etc.) which is the by-value-param use case driving this
-// helper. Non-object inputs pass through unchanged (lets the VM
-// emit-once "clone every typed-struct param" prologue stay
-// conservative — if the caller passed an int, clone just returns
-// the int).
-VMValue aot_object_clone(VMValue val) {
-  if (!IS_OBJECT(val)) return val;
-  ObjObject *src = (ObjObject *)AS_OBJECT(val);
-  ObjObject *dst = (ObjObject *)aot_arena_alloc(sizeof(ObjObject));
-  dst->index = nullptr;
-  dst->obj.type = OBJ_OBJECT;
-  dst->obj.arena_allocated = 1;
-  dst->obj.struct_tag = src->obj.struct_tag;  // kutulu struct adi tasinir
-  dst->obj.ref_count = 1;
-  dst->obj.is_moved = 0;
-  int n = src->count;
-  dst->count = n;
-  dst->capacity = n;
-  if (n > 0) {
-    dst->keys = (ObjString **)aot_arena_alloc(sizeof(ObjString *) * n);
-    dst->values = (VMValue *)aot_arena_alloc(sizeof(VMValue) * n);
-    for (int i = 0; i < n; i++) {
-      dst->keys[i] = src->keys[i];
-      dst->values[i] = src->values[i];
-    }
-  } else {
-    dst->keys = nullptr;
-    dst->values = nullptr;
+// Eskiden yalniz json nesnesinin en dis kati kopyalaniyordu: `clone(dizi)` ayni
+// diziyi donduruyor, ic dizi/nesne kaynakla paylasiliyordu (`b = clone(a);
+// b[0] = 99` a'yi da degistiriyordu). LSP belgesi hep "derin kopya" diyordu.
+//
+// Kopya, literal gibi istek-yerel bolgeye girer (aot_persist'ten farki: orada
+// kalici). Dizgiler degismez, paylasilir; kapanis ve promise'in kimligi
+// kendisidir, oldugu gibi kalir. Ozyineleme yok — is yigini: uzun bagli liste
+// coroutine yiginini (128 KB) tasirmaz. Ayni ic kap iki yerden gorunuyorsa
+// kopyada da TEK kaptir; kendini iceren deger de boyle biter.
+struct KlonHarita {  // kaynak -> kopya, acik adresli
+  std::vector<std::pair<Obj *, Obj *>> t;
+  size_t n = 0;
+  static size_t yer(const Obj *o, size_t m) {
+    return (size_t)(((uint64_t)(uintptr_t)o * 0x9E3779B97F4A7C15ull) >> 32) & m;
   }
-  obj_index_note(dst);
-  return VM_OBJ((Obj *)dst);
+  void koy(Obj *k, Obj *d) {
+    if ((n + 1) * 2 > t.size()) {
+      std::vector<std::pair<Obj *, Obj *>> eski(t.empty() ? 16 : t.size() * 2);
+      eski.swap(t);
+      n = 0;
+      for (auto &e : eski)
+        if (e.first) koy(e.first, e.second);
+    }
+    size_t i = yer(k, t.size() - 1);
+    while (t[i].first) i = (i + 1) & (t.size() - 1);
+    t[i] = {k, d};
+    n++;
+  }
+  Obj *bul(const Obj *k) const {
+    if (t.empty()) return nullptr;
+    for (size_t i = yer(k, t.size() - 1); t[i].first; i = (i + 1) & (t.size() - 1))
+      if (t[i].first == k) return t[i].second;
+    return nullptr;
+  }
+};
+
+// Kabin kutulu yuvalari (ic kap tasiyabilecek tek yer).
+static VMValue *klon_yuvalari(Obj *o, int *n) {
+  *n = 0;
+  if (o->type == OBJ_OBJECT) {
+    *n = ((ObjObject *)o)->count;
+    return ((ObjObject *)o)->values;
+  }
+  if (o->type == OBJ_ARRAY && !((ObjArray *)o)->idata) {
+    *n = ((ObjArray *)o)->count;
+    return ((ObjArray *)o)->items_;
+  }
+  return nullptr;
+}
+
+// Tek katin kopyasi; kap degilse nullptr (deger oldugu gibi kullanilir).
+static Obj *klon_kat(Obj *o) {
+  if (o->type == OBJ_ARRAY) {
+    ObjArray *src = (ObjArray *)o;
+    const int n = src->count;
+    const bool kutusuz = src->idata != nullptr;
+    const size_t nb = (kutusuz ? arr_unboxed_esz(src) : sizeof(VMValue)) * (size_t)n;
+    void *d = nullptr;
+    if (n > 0) {
+      d = malloc(nb);
+      if (!d) return nullptr;
+      memcpy(d, kutusuz ? (const void *)src->idata : (const void *)src->items_, nb);
+    }
+    ObjArray *dst = vm_allocate_array_aot_wrapper(nullptr);
+    dst->count = dst->capacity = n;
+    if (kutusuz && n > 0) {
+      dst->idata = (long long *)d;
+      dst->elem_bits = src->elem_bits;
+    } else {
+      dst->items_ = (VMValue *)d;
+    }
+    return (Obj *)dst;
+  }
+  if (o->type == OBJ_OBJECT) {
+    ObjObject *src = (ObjObject *)o, *dst;
+    const int n = src->count;
+    if (nesne_kalipli(src)) {
+      dst = nesne_kalip_ayir(src->keys, n, src->index, false);
+      if (!dst) return nullptr;
+      if (n > 0) memcpy(dst->values, src->values, sizeof(VMValue) * (size_t)n);
+      region_track((Obj *)dst);
+    } else {
+      dst = vm_allocate_object_aot_wrapper(nullptr);
+      if (n > 0) {
+        dst->keys = (ObjString **)malloc(sizeof(ObjString *) * (size_t)n);
+        dst->values = (VMValue *)malloc(sizeof(VMValue) * (size_t)n);
+        memcpy(dst->keys, src->keys, sizeof(ObjString *) * (size_t)n);
+        memcpy(dst->values, src->values, sizeof(VMValue) * (size_t)n);
+        dst->count = dst->capacity = n;
+      }
+      obj_index_note(dst);
+    }
+    dst->obj.struct_tag = src->obj.struct_tag;  // kutulu struct adi tasinir
+    return (Obj *)dst;
+  }
+  if (o->type == OBJ_STRUCT_ARRAY) {  // elemanlar ardisik ve skaler
+    const ObjStructArray *src = (const ObjStructArray *)o;
+    ObjStructArray *dst = (ObjStructArray *)malloc(sizeof(ObjStructArray));
+    if (!dst) return nullptr;
+    *dst = *src;
+    dst->obj.arena_allocated = 0;
+    dst->obj.ref_count = 1;
+    dst->obj.is_moved = 0;
+    dst->capacity = src->count;
+    dst->data = nullptr;
+    if (const size_t nb = (size_t)src->count * sarr_esz(src)) {
+      dst->data = (int64_t *)malloc(nb);
+      if (!dst->data) { free(dst); return nullptr; }
+      memcpy(dst->data, src->data, nb);
+    }
+    region_track((Obj *)dst);
+    return (Obj *)dst;
+  }
+  if (o->type == OBJ_STRUCT) {
+    const ObjStruct *src = (const ObjStruct *)o;
+    const size_t nb = sizeof(ObjStruct) +
+                      (src->field_count > 1 ? (size_t)(src->field_count - 1) * sizeof(int64_t) : 0);
+    ObjStruct *dst = (ObjStruct *)malloc(nb);
+    if (!dst) return nullptr;
+    memcpy(dst, src, nb);
+    dst->obj.arena_allocated = 0;
+    dst->obj.ref_count = 1;
+    dst->obj.is_moved = 0;
+    region_track((Obj *)dst);
+    return (Obj *)dst;
+  }
+  return nullptr;
+}
+
+VMValue aot_object_clone(VMValue val) {
+  if (!IS_OBJ(val) || !AS_OBJ(val)) return val;
+  if (IS_DILIM(val)) return dilim_dizi(AS_DILIM(val));
+  Obj *kok = klon_kat(AS_OBJ(val));
+  if (!kok) return val;
+  KlonHarita harita;
+  std::vector<Obj *> yigin{kok};
+  while (!yigin.empty()) {
+    Obj *o = yigin.back();
+    yigin.pop_back();
+    int n;
+    VMValue *y = klon_yuvalari(o, &n);
+    for (int i = 0; i < n; i++) {
+      if (!IS_OBJ(y[i]) || !AS_OBJ(y[i]) || IS_STRING(y[i])) continue;
+      if (IS_DILIM(y[i])) { y[i] = dilim_dizi(AS_DILIM(y[i])); continue; }
+      Obj *ic = AS_OBJ(y[i]);
+      if (harita.t.empty()) harita.koy(AS_OBJ(val), kok);
+      Obj *k = harita.bul(ic);
+      if (!k) {
+        k = klon_kat(ic);
+        if (!k) continue;  // kapanis, promise
+        harita.koy(ic, k);
+        int m;
+        if (klon_yuvalari(k, &m) && m > 0) yigin.push_back(k);
+      }
+      y[i] = VM_OBJ(k);
+    }
+  }
+  return VM_OBJ(kok);
 }
 
 // AOT Builtin: weekday(unix_seconds) -> int  (0=Sunday … 6=Saturday)

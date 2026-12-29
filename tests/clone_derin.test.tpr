@@ -1,0 +1,100 @@
+// clone(v): derin kopya. 2026-12-29'a dek yalniz json nesnesinin en dis kati
+// kopyalaniyordu: clone(dizi) AYNI diziyi donduruyor, ic dizi/nesne kaynakla
+// paylasiliyordu. Ayni pakette `++`: dizgi/dizi/nesne tasiyan yuvada isaretciye
+// 1 ekleniyordu (`g["n"]++` -> 981202545), artik yakalanabilir hata.
+import "test";
+
+struct Nokta { int x; float y; }
+struct Kisi { str ad; int[] notlar; }
+
+func diziler() {
+    int[] a = [1, 2]; int[] b = clone(a); b[0] = 7; push(b, 3);
+    assert_eq_bool(a == [1, 2], true); assert_eq_bool(b == [7, 2, 3], true);
+    float[] fa = [1.5]; float[] fb = clone(fa); fb[0] = 2.0; assert_eq_bool(fa == [1.5], true);
+    str[] sa = ["a"]; str[] sb = clone(sa); sb[0] = "z"; assert_eq_bool(sa == ["a"], true);
+    bool[] ba = [true]; bool[] bb = clone(ba); bb[0] = false; assert_eq_bool(ba == [true], true);
+    int[] bos = clone([]); push(bos, 1); assert_eq_int(length(bos), 1);
+    json w = split("a,b", ","); json z = clone(w); z[0] = "Q"; assert_eq_str(w[0], "a");
+}
+
+func ic_ice() {
+    json a = {"d": [1, {"e": [true, "s", 2.5, null]}], "f": {"g": "h"}};
+    json b = clone(a);
+    assert_eq_bool(a == b, true);
+    b["d"][1]["e"][1] = "S"; b["f"]["g"] = 1; push(b["d"], 7); b["yeni"] = 1;
+    assert_eq_bool(a == {"d": [1, {"e": [true, "s", 2.5, null]}], "f": {"g": "h"}}, true);
+    assert_eq_bool(a != b, true);
+    json o = {};
+    for (int i = 0; i < 40; i++) { o["k" + toString(i)] = [i]; }
+    json q = clone(o); q["k39"][0] = -1; q["x"] = 1;
+    assert_eq_int(o["k39"][0], 39); assert_eq_int(q["k20"][0], 20); assert_eq_int(length(keys(o)), 40);
+}
+
+func structlar() {
+    Nokta[] d = [{ x: 1, y: 2.5 }]; Nokta[] e = clone(d); e[0].x = 9;
+    assert_eq_int(d[0].x, 1); assert_eq_int(e[0].x, 9);
+    Kisi k = { ad: "a", notlar: [1, 2] }; Kisi m = clone(k);
+    m.ad = "b"; m.notlar[0] = 50;
+    assert_eq_str(k.ad, "a"); assert_eq_int(k.notlar[0], 1); assert_eq_int(m.notlar[0], 50);
+    json l = [k]; json n = clone(l); n[0].ad = "c"; assert_eq_str(l[0].ad, "a");
+}
+
+func dongu_ve_paylasim() {
+    json a = {"k": [1]}; a["ben"] = a;
+    json b = clone(a);
+    b["ben"]["k"][0] = 5;                 // b["ben"] kopyanin kendisi
+    assert_eq_int(b["k"][0], 5); assert_eq_int(a["k"][0], 1);
+    json ic = [0]; json g = clone([ic, ic]); g[0][0] = 3;
+    assert_eq_int(g[1][0], 3); assert_eq_int(ic[0], 0);
+    json l = null;
+    for (int i = 0; i < 200000; i++) { l = {"n": l, "v": i}; }
+    json m = clone(l); m["n"]["v"] = -1;
+    assert_eq_int(l["n"]["v"], 199998); assert_eq_int(m["v"], 199999);
+}
+
+func kap_olmayan() {
+    assert_eq_int(clone(3), 3); assert_eq_str(clone("m"), "m"); assert_eq_bool(clone(null) == null, true);
+    json fs = clone([(int x) => x + 1]); assert_eq_int(fs[0](41), 42);
+}
+
+// Kopya kontrol noktasinin icinde kurulur; global'e yazilan sag kalir.
+json saklanan = null;
+func kontrol_noktasi() {
+    json kaynak = {"d": [1, [2, "uc"]]};
+    int w = arena_save();
+    for (int i = 0; i < 2000; i++) {
+        json k = clone(kaynak); k["d"][1][0] = i;
+        if (i == 1000) { saklanan = k; }
+        arena_restore(w);
+    }
+    arena_drop(w);
+    assert_eq_int(saklanan["d"][1][0], 1000); assert_eq_str(saklanan["d"][1][1], "uc");
+    assert_eq_int(kaynak["d"][1][0], 2);
+}
+
+func artir_yakala(json g, json k): str {
+    try { g[k]++; } catch (e) { return "hata"; }
+    return "yok";
+}
+func adim() {
+    json g = {"n": [1, 2], "s": "9", "o": {"a": 1}, "i": 1, "f": 1.5};
+    assert_eq_str(artir_yakala(g, "n"), "hata"); assert_eq_str(artir_yakala(g, "s"), "hata");
+    assert_eq_str(artir_yakala(g, "o"), "hata"); assert_eq_str(artir_yakala([["x"]], 0), "hata");
+    str sabit = "yok";
+    try { g["n"]--; } catch (e) { sabit = "hata"; }
+    assert_eq_str(sabit, "hata");
+    assert_eq_bool(g["n"] == [1, 2], true);        // hata degeri bozmaz
+    g["i"]++; g["f"]--; assert_eq_int(g["i"], 2); assert_eq_bool(g["f"] == 0.5, true);
+    var v = [1]; str r = "yok";
+    try { v++; } catch (e) { r = "hata"; }
+    assert_eq_str(r, "hata"); assert_eq_bool(v == [1], true);
+}
+
+test("clone: diziler", "diziler");
+test("clone: ic ice json", "ic_ice");
+test("clone: struct ve struct dizisi", "structlar");
+test("clone: dongu, paylasim, uzun liste", "dongu_ve_paylasim");
+test("clone: skaler, dizgi, fonksiyon", "kap_olmayan");
+test("clone: kontrol noktasi ve global", "kontrol_noktasi");
+test("++/--: sayi olmayan yakalanabilir hata", "adim");
+test_summary();

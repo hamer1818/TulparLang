@@ -13,6 +13,14 @@ tag still works;
 
 ## [Unreleased]
 
+### Düzeltildi — `clone` ve sayı olmayanda `++`
+
+- **Davranış değişikliği:** `clone(v)` artık her kattaki dizi, `json` nesnesi ve struct'ı kopyalıyor. Eskiden
+  `b = clone(a); b[0] = 99` dizide `a`'yı da değiştiriyordu; `json` nesnesinin içindeki dizi ve nesneler de paylaşılıyordu.
+- **Davranış değişikliği:** dizgi, dizi ya da nesne tutan bir yerde `++` / `--` yakalanabilir hata veriyor. Eskiden
+  `g["n"]++` değerin yerine `981202545` gibi anlamsız bir sayı yazıyordu.
+- Kapı: `tests/clone_derin.test.tpr`; SPEC 8.1.
+
 ### Düzeltildi — çok bağlantıda uzun ilk bekleme
 
 - `evented_workers(n)` ile çalışan sunucu, işçiler doluyken yeni bağlantıları tur başına tek tek alıyordu; aynı anda gelen
