@@ -59,8 +59,8 @@ func meşgul(int n): int {
     for (int i = 0; i < n; i++) { t = (t + i * 7) % 1000003; }
     return t;
 }
-func az() { return meşgul(3000000); }
-func cok() { return meşgul(9000000); }
+func az() { return meşgul(300000); }
+func cok() { return meşgul(900000); }
 func isci(int x): int { return fib(15) + x; }
 print(fib(20));
 for (int i = 0; i < 10; i++) { kimlik(i); kimlik("s"); }
@@ -114,12 +114,12 @@ def main():
         # Metin tamponu yerinde uzar ama uzattigi baytlar sayilir (10,6 KB metin).
         check("oz arena: tamponcu 10-60 KB", 10 < (g("tamponcu", "kb") or 0) < 60, "(%s KB)" % g("tamponcu", "kb"))
         check("oz arena: saf int 0", g("meşgul", "kb") == 0.0)
-        # Duvar saati: paralel kosan kapilar ikisine de ayni kadar bekleme
-        # ekliyor ve orani 3'ten 2'nin altina indirebiliyordu (CI 2026-12-27:
-        # 32,2 / 59,7 ms). Ayni program 5 kez kosar, her fonksiyonun EN KISA
-        # suresi alinir; esik ayni.
+        # Duvar saati: paralel kosan kapilar programi kesiyor. Is 10 / 30 ms iken
+        # 5 kosunun en kisasi bile kesintiliydi (CI 2026-12-27: 32,2 / 59,7 ms;
+        # 2026-12-29: 20,8 / 35,4 ms). Simdi 1 / 3 ms, yani zamanlayicinin bir
+        # diliminden kisa: 25 kosunun en az biri kesintisiz. Esik ayni.
         sureler = [(g("az", "kap_ms"), g("cok", "kap_ms"))]
-        for _ in range(4):
+        for _ in range(24):
             r2 = subprocess.run([TUL, "--profile", src], cwd=d, capture_output=True, text=True,
                                 env=env, timeout=300)
             t2 = tablo(r2.stderr)
