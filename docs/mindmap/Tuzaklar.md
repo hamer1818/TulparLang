@@ -2925,6 +2925,8 @@ programı 10 koşumda da düşmedi. Bunu zamanlamaya bağlı test değil IR dene
 (`tests/yaris_bellek.sh` koşar). Yeni satır içi okuma: önce `count`, sonra `idata`/`items_`.
 **Sayaç satırı:** `aot_canli_isci` her yazmada okunur; `aot_hata_yeri` ile aynı önbellek satırındaydı, o da her istekte
 yazılıyor. Kendi satırına (`alignas(128)`) alındı; kilitler de öyle.
+**Taban tuzağı:** "eski" diye saklanan derleyici tabanın kendisi değildi (#567 içinde yoktu) ve onun bedeli de bu işe
+yazıldı (`strcat` +%25 göründü, gerçeği +%4). Ölçmeden önce taban ikilisini commit'inden derle.
 **Ölçüm tuzağı:** yarış kapısı pozitif kontrolsüz bir şey söylemez; `tests/yaris_bellek.sh` aynı programları korumasız da
 koşar ve çoğunun düşmesini ister.
 **Denetim (`thread_lint.cpp`) yazarken:** iş dağıtan döngü (`thread_join(ts[i])`) en az bir kez döner saymazsan her havuz

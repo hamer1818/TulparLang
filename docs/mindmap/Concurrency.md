@@ -65,19 +65,23 @@ Kurallar `runtime_bindings.cpp` "PAYLASILAN KAPLAR" yorumunda, kodgen payı `src
 Reddedilen seçenek: Go'nun "concurrent map writes"i (saptayıp bitirmek). Saptama en iyi çabadır, bozulma saptamadan önce
 olabilir; ayrıca okuyanı da işaretlemek gerekir, yani her okumaya bedel. Seçilen tasarımda okuma bedelsiz.
 
-**Bedel** (4 çekirdekli bulut makinesi, 4 işçi, en iyi 5 koşum, eski → yeni): thread'siz programda ölçülemedi
-(`gerileme.py`). Thread'li: dizi okuma 53 → 53 ms, işçinin kendi dizisine `push` 10 → 8, kendi `json`'u ~8 → 9–15,
-ortak `json` alanı okuma 31 → 29–49 (10M okuma/işçi; iki değer arasında gidip geliyor, değer önbellek satırı sınırına
-denk gelince yavaş), mutex altında ortak diziye `push` ~85 → ~153 (2M push; kilit parçalı tablodayken 204–218, dizinin
-kendi başlığına alınınca ikinci satırın çekirdekler arası gidiş gelişi kalktı). İşçinin kendi dizisi
-`Obj::is_moved = KAP_OZEL`, kalıcı kap `KAP_ORTAK` ile işaretlenir; işaretsiz ilk deneme `push`'u 3–5 kat yavaşlatmıştı.
+**Bedel** (4 çekirdekli bulut makinesi, 4 işçi, 5 dönüşümlü koşumun aralığı; eski = f901c660, bu koruma olmayan son
+commit). Thread'siz programda `gerileme.py` fark bulmadı; komut sayısı `strcat`'te +%4, `parse`'ta +%2 (`sb_append` başına
+"işçi var mı" sorusu). Thread'li: dizi okuma 54–62 → 54–63 ms; işçinin kendi dizisine `push` 9–10 → 5–8, dizgi `push`'u
+7–11 → 13–14, kendi `json`'u 9–13 → 8–11; ortak `json` alanı okuma 31–33 → 36–51 (10M okuma/işçi); mutex altında ortak
+diziye `push` 101–109 → 154–172 (2M push). Wings `evented_workers(4)`: istek/sn gürültü içinde (küçük GET −%1, POST +%4,
+`/big` +%4; aynı ikilinin iki kopyası arasında %1–4), istek başına komut +%4, +%2, −%4.
+
+Kilit dizinin kendi başlığındaki bayttadır: parçalı `std::mutex` tablosunda mutexli `push` 204–218 ms idi, ikinci önbellek
+satırı da çekirdekler arasında gidip geliyordu. İşçinin kendi dizisi `Obj::is_moved = KAP_OZEL`, kalıcı kap `KAP_ORTAK` ile
+işaretlenir; işaretsiz ilk deneme `push`'u 3–5 kat yavaşlatmıştı.
 
 **Kalan açıklar:** 16 baytlık erişimi AVX'siz x86 ve LSE2'siz ARM atomik saymaz (pratikte tek yol birimi, garanti yok);
 kutusuz dizide satır içi eleman yazma, o anda büyüyen diziye denk gelirse eski tampona gider (güncelleme kaybı, bozulma
 değil); paylaşılan kabın büyümesi eski tamponu süreç sonuna kadar tutar; eklentinin (C) açtığı thread sayaca girmez;
 aynı TLS bağlantısında eşzamanlı okuma **ve** yazma OpenSSL'de yasaktır, korunmaz. Kapı: `tests/yaris_bellek.sh`
-(24 program; ilk 15'inin 14'ü ilk sürümde düşüyordu: boş makinede 60 koşumun çoğu 49-60'ı, yüklüde 4-60'ı; `sil_sirala`
-eskide de düşmedi, kanıt değeri yok).
+(24 program; f901c660'ta 60 koşumla 22'si düştü,
+33–60/60; `sil_sirala` ve `metin_ekle` orada da düşmedi, kanıt değerleri yok).
 
 **ThreadSanitizer** çalışıyor: runtime'ı `-fsanitize=thread` ile ayrı dizine kur (`cmake --target tulpar_runtime`),
 `tulpar` ikilisini o dizine kopyala (derleyici önce kendi dizinindeki arşivi bağlar, `TULPAR_RUNTIME_DIR` sonra gelir) ve
