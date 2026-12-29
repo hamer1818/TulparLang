@@ -16016,8 +16016,10 @@ VMValue aot_sort_anahtar_ptr(VMValue *dizi, VMValue *fnp, VMValue *alan, int32_t
   if (k[0].s)
     std::sort(k, k + n, [ters](const SeqAnahtar &x, const SeqAnahtar &y) {
       if (x.k != y.k) return x.k < y.k;
-      const int c = strcmp(x.s->chars, y.s->chars);  // vm_binary_op'un `<`i
-      return c ? (ters ? c > 0 : c < 0) : x.sira < y.sira;
+      // vm_binary_op'un `<`i gibi uzunlukla (dizgi NUL tasiyabilir).
+      if (seq_str_once(x.s, y.s)) return !ters;
+      if (seq_str_once(y.s, x.s)) return ters;
+      return x.sira < y.sira;
     });
   else
     std::sort(k, k + n, [](const SeqAnahtar &x, const SeqAnahtar &y) {

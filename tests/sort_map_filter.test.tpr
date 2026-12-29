@@ -385,6 +385,23 @@ func t_frame() {
     assert_eq_str(toString(r), "[10, 20, 30]");
 }
 
+// NUL tasiyan anahtar: hizli yol (anahtar cikarma) ile lambda'li yol ayni
+// sirayi verir; `<` dizgide uzunlukla karsilastirir.
+func t_sort_nul() {
+    str n = chr(0);
+    str[] ad = ["a" + n + "z", "a", "a" + n, "ab", "a" + n + "b", "a" + n + "b", "", n,
+                "abcdefgh" + n + "2", "abcdefgh", "abcdefgh" + n + "1"];
+    json d = [];
+    for (int i = 0; i < len(ad); i++) { push(d, {"k": ad[i], "i": i}); }
+    json d2 = clone(d);
+    sort(d, (a, b) => a["k"] < b["k"]);
+    sort(d2, (a, b) => { int z = 1; return a["k"] < b["k"]; });
+    assert_eq_str(toString(map(d, (x) => x["i"])), "[6, 7, 1, 2, 4, 5, 0, 3, 9, 10, 8]");
+    assert_eq_str(toString(map(d2, (x) => x["i"])), "[6, 7, 1, 2, 4, 5, 0, 3, 9, 10, 8]");
+    sort(d, (a, b) => a["k"] > b["k"]);
+    assert_eq_str(toString(map(d, (x) => x["i"])), "[8, 10, 9, 3, 0, 4, 5, 2, 1, 7, 6]");
+}
+
 test("sort dogal", t_sort_dogal);
 test("sort karsilastirici", t_sort_karsilastirici);
 test("sort kararli", t_sort_kararli);
@@ -395,6 +412,7 @@ test("struct dizisi", t_struct);
 test("struct dizisi adli", t_struct_adli);
 test("struct dizisi boylari", t_struct_boylari);
 test("basamak ve onekli siralama", t_sort_basamak);
+test("NUL tasiyan anahtar", t_sort_nul);
 test("map filter reduce", t_map_filter_reduce);
 test("hatalar", t_hatalar);
 test("dongude", t_dongude);
