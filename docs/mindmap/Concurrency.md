@@ -74,7 +74,8 @@ dizisi `Obj::is_moved = KAP_OZEL` ile işaretlenir; işaretsiz ilk deneme `push`
 kutusuz dizide satır içi eleman yazma, o anda büyüyen diziye denk gelirse eski tampona gider (güncelleme kaybı, bozulma
 değil); paylaşılan kabın büyümesi eski tamponu süreç sonuna kadar tutar; eklentinin (C) açtığı thread sayaca girmez;
 aynı TLS bağlantısında eşzamanlı okuma **ve** yazma OpenSSL'de yasaktır, korunmaz. Kapı: `tests/yaris_bellek.sh`
-(15 program; eski derleyicide 60 koşumun 49-60'ı düşüyordu, `sil_sirala` ve `butunu_okuyan` hariç).
+(15 program; eski derleyicide 14'ü düşüyordu: boş makinede 60 koşumun çoğu 49-60'ı, yüklüde 4-60'ı; `sil_sirala`
+eskide de düşmedi, kanıt değeri yok).
 
 **ThreadSanitizer** çalışıyor: runtime'ı `-fsanitize=thread` ile ayrı dizine kur (`cmake --target tulpar_runtime`),
 `tulpar` ikilisini o dizine kopyala (derleyici önce kendi dizinindeki arşivi bağlar, `TULPAR_RUNTIME_DIR` sonra gelir) ve
