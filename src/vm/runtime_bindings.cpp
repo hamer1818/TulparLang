@@ -1020,14 +1020,13 @@ static inline int dizgi_boyu(size_t n) {
 }
 
 // ---- TUTAMAC TABLOSU (tutamac.hpp) ------------------------------------------
-// Parcalar hic tasinmaz/birakilmaz: arama kilitsiz. Tutamac = kusak << BIT |
-// dizin; 32 bitlik hedefte (wasm) isaretciye sigsin diye dar.
+// Parcalar hic tasinmaz/birakilmaz: arama kilitsiz. Tutamac = (kusak << 3 |
+// tur) << BIT | dizin: turu sinamak kaydi okutmaz. 32 bitlik hedefte (wasm) isaretciye sigsin diye dar.
 static const int TUTAMAC_BIT = sizeof(void *) == 4 ? 20 : 32;
-static const uint32_t TUTAMAC_KUSAK_SON = sizeof(void *) == 4 ? 0x7ff : 0x7fffffff;
+static const uint32_t TUTAMAC_KUSAK_SON = sizeof(void *) == 4 ? 0xff : 0xfffffff;
 static const int TUTAMAC_PARCA = 1024;
 struct TutamacKaydi {
   std::atomic<int64_t> h{-1};  // acikken tutamacin kendisi, kapaliyken -1 (0 DEGIL: 0 gecerli girdi)
-  std::atomic<int32_t> tur{TUTAMAC_BOS};
   uint32_t kusak = 0;
   std::atomic<void *> p{nullptr};
 };
@@ -1040,6 +1039,7 @@ static std::vector<uint32_t> &tutamac_boslari() {
 }
 static inline __attribute__((always_inline)) TutamacKaydi *tutamac_kaydi(int64_t h, TutamacTuru tur) {
   const uint64_t i = (uint64_t)h & (((uint64_t)1 << TUTAMAC_BIT) - 1);
+  if (__builtin_expect(((uint64_t)h >> TUTAMAC_BIT & 7) != (uint64_t)tur, 0)) return nullptr;
   TutamacKaydi *d;
   if (__builtin_expect(i < TUTAMAC_PARCA, 1)) {
     d = g_tutamac_ilk + i;  // program cogunlukla bunu kullanir: isaretci yuklemesi yok
@@ -1049,8 +1049,7 @@ static inline __attribute__((always_inline)) TutamacKaydi *tutamac_kaydi(int64_t
     if (!d) return nullptr;
     d += i % TUTAMAC_PARCA;
   }
-  return d->h.load(std::memory_order_acquire) == h &&
-                 d->tur.load(std::memory_order_relaxed) == tur ? d : nullptr;
+  return d->h.load(std::memory_order_acquire) == h ? d : nullptr;
 }
 int64_t tutamac_ac(TutamacTuru tur, void *p) {
   std::lock_guard<std::mutex> g(tutamac_kilidi());
@@ -1071,9 +1070,8 @@ int64_t tutamac_ac(TutamacTuru tur, void *p) {
   }
   TutamacKaydi &k = g_tutamac[i / TUTAMAC_PARCA].load(std::memory_order_relaxed)[i % TUTAMAC_PARCA];
   k.kusak++;  // 1'den baslar: kucuk sayilar (0, 1, 5) hicbir zaman gecerli degil
-  const int64_t h = (int64_t)((uint64_t)k.kusak << TUTAMAC_BIT | i);
+  const int64_t h = (int64_t)(((uint64_t)k.kusak << 3 | (uint64_t)tur) << TUTAMAC_BIT | i);
   k.p.store(p, std::memory_order_relaxed);
-  k.tur.store(tur, std::memory_order_relaxed);
   k.h.store(h, std::memory_order_release);
   return h;
 }
@@ -1108,7 +1106,6 @@ void *tutamac_kapat(int64_t h, TutamacTuru tur) {
   void *p = k->p.load(std::memory_order_relaxed);
   // Kusagi biten yuva bir daha verilmez.
   std::lock_guard<std::mutex> g(tutamac_kilidi());
-  k->tur.store(TUTAMAC_BOS, std::memory_order_relaxed);
   if (k->kusak < TUTAMAC_KUSAK_SON)
     tutamac_boslari().push_back((uint32_t)((uint64_t)h & (((uint64_t)1 << TUTAMAC_BIT) - 1)));
   return p;
@@ -3965,9 +3962,27 @@ static bool __attribute__((noinline, cold)) sb_buyut(StringBuilder *sb, int ek) 
 static inline __attribute__((always_inline)) void sb_ekle(StringBuilder *sb, const char *str, int len) {
   if (!sb || !str || len <= 0) return;
   if (len >= sb->capacity - sb->length && !sb_buyut(sb, len)) return;
-  memcpy(sb->buffer + sb->length, str, len);
+  char *d = sb->buffer + sb->length;
+  // Kisa parca (ayrac, sayi, ad) satir icinde: memcpy cagrisi parcanin
+  // kendisinden pahali, tutamac denetiminin bedelini de karsiliyor.
+  if (len <= 16) {
+    if (len >= 8) {
+      uint64_t a, b;
+      memcpy(&a, str, 8); memcpy(&b, str + len - 8, 8);
+      memcpy(d, &a, 8); memcpy(d + len - 8, &b, 8);
+    } else if (len >= 4) {
+      uint32_t a, b;
+      memcpy(&a, str, 4); memcpy(&b, str + len - 4, 4);
+      memcpy(d, &a, 4); memcpy(d + len - 4, &b, 4);
+    } else {
+      const char a = str[0], b = str[len >> 1], c = str[len - 1];
+      d[0] = a; d[len >> 1] = b; d[len - 1] = c;
+    }
+  } else {
+    memcpy(d, str, (size_t)len);
+  }
+  d[len] = '\0';
   sb->length += len;
-  sb->buffer[sb->length] = '\0';
 }
 
 void aot_stringbuilder_append(StringBuilder *h, const char *str, int len) {

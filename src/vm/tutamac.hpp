@@ -3,12 +3,12 @@
 // Tulpar'da tutamac siradan bir int. 2026-12-29'a kadar o int HAM ISARETCIYDI:
 // `sb_append(5, "x")`, birakilmis tutamacla `sb_append` ya da ikinci
 // `mutex_destroy` dogrudan o adrese yaziyordu (SIGSEGV ya da sessiz yigin
-// bozulmasi). Simdi int = kusak << 32 | dizin; tablo her kullanimda kusagi ve
+// bozulmasi). Simdi int = kusak, tur ve dizin; tablo her kullanimda kusagi ve
 // turu sinar, tutmayan tutamac yakalanabilir hatadir.
 #pragma once
 #include <cstdint>
 
-enum TutamacTuru : int32_t {
+enum TutamacTuru : int32_t {  // en cok 7: tutamacta 3 bit
   TUTAMAC_BOS = 0,
   TUTAMAC_SB,
   TUTAMAC_MUTEKS,
