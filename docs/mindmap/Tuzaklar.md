@@ -2920,6 +2920,11 @@ Paylaşılan kaba yazan runtime işlevlerini kilitlemek yetmedi; üç ayrı yol 
 (SIGSEGV). Kaynakta tek `load` görmek yetmez, **O3'ten önce** `volatile <2 x i64>` yapmak gerekir (`llvm_paylasim.cpp`).
 (3) Okuyan `tampon`u `uzunluk`tan önce okursa eski tampona yeni uzunlukla erişir. **Sıra her yerde:** yazan tampon →
 uzunluk, okuyan uzunluk → tampon.
+**Sonradan eklenen hızlı yol kuralı bilmez:** ham matris döngüsü satır deposunu uzunluktan önce, ayrı blokta okuyordu; yarış
+programı 10 koşumda da düşmedi. Bunu zamanlamaya bağlı test değil IR denetimi yakalar: `TULPAR_PAYLASIM_DENETLE=1`
+(`tests/yaris_bellek.sh` koşar). Yeni satır içi okuma: önce `count`, sonra `idata`/`items_`.
+**Sayaç satırı:** `aot_canli_isci` her yazmada okunur; `aot_hata_yeri` ile aynı önbellek satırındaydı, o da her istekte
+yazılıyor. Kendi satırına (`alignas(128)`) alındı; kilitler de öyle.
 **Ölçüm tuzağı:** yarış kapısı pozitif kontrolsüz bir şey söylemez; `tests/yaris_bellek.sh` aynı programları korumasız da
 koşar ve çoğunun düşmesini ister.
 **Denetim (`thread_lint.cpp`) yazarken:** iş dağıtan döngü (`thread_join(ts[i])`) en az bir kez döner saymazsan her havuz

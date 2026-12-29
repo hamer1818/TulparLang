@@ -279,7 +279,8 @@ func isci(int id) {
 $BAS
 $BIT
 if (len(g) != 20001 || len(f) != 20001 || len(j) != 20003) { print("KAYIP", len(g), len(f), len(j)); exit(3); }
-for (x in g) { if (x < 0 || x > 14) { print("BOZUK", x); exit(3); } }
+// ++/-- ortak mutex siz kayabilir (en cok 2 x 20000); cop deger degil.
+for (x in g) { if (x < -40000 || x > 40007) { print("BOZUK", x); exit(3); } }
 T
 yaz metin_ekle <<T
 str g = "";

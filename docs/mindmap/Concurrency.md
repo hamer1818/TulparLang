@@ -55,11 +55,11 @@ yerleşiklerle erişilmelidir:
 
 Kurallar `runtime_bindings.cpp` "PAYLASILAN KAPLAR" yorumunda, kodgen payı `src/aot/llvm_paylasim.cpp`'de:
 
-- **Yazanlar** kabın kilidini alır (adrese göre 64 parça): `push`, `pop`, `remove_at`, `sort`, eleman/anahtar yazma, depo
+- **Yazanlar** kabın kilidini alır (dizide başlıktaki bayt, ötekilerde adrese göre 64 parça): `push`, `pop`, `remove_at`, `sort`, eleman/anahtar yazma, depo
   dönüşümü, `StringBuilder`. Yalnız canlı işçi varken (`aot_canli_isci`) ve kap başka thread'e görünebiliyorsa; işçinin
   kendi kabı ve kontrol noktasındaki kap kilitsiz. Kodgenin satır içi yazma yolları da işçi varken runtime'a gider.
 - **Okuyanlar kilitsiz.** Eski tampon bırakılmaz (geometrik büyüme: toplam en çok 2 kat); yazan önce tamponu, sonra
-  uzunluğu yayınlar, okuyan önce uzunluğu okur. Paylaşılan dizide 32→64 bit genişletme yok, doğrudan kutulu depo.
+  uzunluğu yayınlar, okuyan önce uzunluğu okur (`TULPAR_PAYLASIM_DENETLE=1` üretilen IR'de denetler). Paylaşılan dizide 32→64 bit genişletme yok, doğrudan kutulu depo.
 - **Kutulu değer** 16 bayt tek komutla okunur/yazılır; etiket bir yazarın, yük ötekinin olamaz.
 
 Reddedilen seçenek: Go'nun "concurrent map writes"i (saptayıp bitirmek). Saptama en iyi çabadır, bozulma saptamadan önce
@@ -67,14 +67,16 @@ olabilir; ayrıca okuyanı da işaretlemek gerekir, yani her okumaya bedel. Seç
 
 **Bedel** (4 çekirdekli bulut makinesi, 4 işçi, en iyi 5 koşum, eski → yeni): thread'siz programda ölçülemedi
 (`gerileme.py`). Thread'li: dizi okuma 53 → 53 ms, işçinin kendi dizisine `push` 10 → 8, kendi `json`'u ~8 → 9–15,
-ortak `json` alanı okuma 32 → 48 (10M okuma/işçi), mutex altında ortak diziye `push` 105 → 230 (2M push). İşçinin kendi
-dizisi `Obj::is_moved = KAP_OZEL` ile işaretlenir; işaretsiz ilk deneme `push`'u 3–5 kat yavaşlatmıştı.
+ortak `json` alanı okuma 31 → 29–49 (10M okuma/işçi; iki değer arasında gidip geliyor, değer önbellek satırı sınırına
+denk gelince yavaş), mutex altında ortak diziye `push` ~85 → ~153 (2M push; kilit parçalı tablodayken 204–218, dizinin
+kendi başlığına alınınca ikinci satırın çekirdekler arası gidiş gelişi kalktı). İşçinin kendi dizisi
+`Obj::is_moved = KAP_OZEL`, kalıcı kap `KAP_ORTAK` ile işaretlenir; işaretsiz ilk deneme `push`'u 3–5 kat yavaşlatmıştı.
 
 **Kalan açıklar:** 16 baytlık erişimi AVX'siz x86 ve LSE2'siz ARM atomik saymaz (pratikte tek yol birimi, garanti yok);
 kutusuz dizide satır içi eleman yazma, o anda büyüyen diziye denk gelirse eski tampona gider (güncelleme kaybı, bozulma
 değil); paylaşılan kabın büyümesi eski tamponu süreç sonuna kadar tutar; eklentinin (C) açtığı thread sayaca girmez;
 aynı TLS bağlantısında eşzamanlı okuma **ve** yazma OpenSSL'de yasaktır, korunmaz. Kapı: `tests/yaris_bellek.sh`
-(15 program; eski derleyicide 14'ü düşüyordu: boş makinede 60 koşumun çoğu 49-60'ı, yüklüde 4-60'ı; `sil_sirala`
+(24 program; ilk 15'inin 14'ü ilk sürümde düşüyordu: boş makinede 60 koşumun çoğu 49-60'ı, yüklüde 4-60'ı; `sil_sirala`
 eskide de düşmedi, kanıt değeri yok).
 
 **ThreadSanitizer** çalışıyor: runtime'ı `-fsanitize=thread` ile ayrı dizine kur (`cmake --target tulpar_runtime`),

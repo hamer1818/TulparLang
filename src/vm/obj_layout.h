@@ -24,5 +24,8 @@
 // kodgenin satir ici push'u buna bakip runtime'a gitmeden yazar.
 #define TULPAR_OBJ_IS_MOVED_OFFSET 2
 #define KAP_OZEL 3
+// Kalici kap (hicbir noktanin/iscinin degil): her thread gorebilir, isaret bir
+// kez konur ve silinmez (+1: kilitli dizi). Yalniz runtime bakar.
+#define KAP_ORTAK 4
 
 #endif
