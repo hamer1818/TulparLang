@@ -18,13 +18,16 @@
 
 #include "llvm_paylasim.hpp"
 #include <llvm/Analysis/ValueTracking.h>
+#include <llvm/IR/Dominators.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Operator.h>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 using namespace llvm;
@@ -135,13 +138,67 @@ static void fonksiyon_isle(Function &f) {
   }
 }
 
+// KURAL 2'NIN DENETIMI (TULPAR_PAYLASIM_DENETLE=1, tests/yaris_bellek.sh):
+// eleman adresi kurulan her tampon isaretcisinden once, ayni kabin uzunlugu
+// okunmus olmali (baskin blokta). Yeni bir satir ici yol sirayi bozarsa adi
+// basilir (thread acmayan programda da). Donus: bulunan sayi.
+static const Value *kok_nesne(const Value *p) {
+  for (;;) {
+    if (const auto *c = dyn_cast<CastInst>(p)) p = c->getOperand(0);
+    else if (const auto *e = dyn_cast<ExtractValueInst>(p)) p = e->getAggregateOperand();
+    else return p;
+  }
+}
+static int sira_denetle(Function &f) {
+  struct Yuk { LoadInst *l; const Value *o; };
+  std::vector<Yuk> tampon, uzunluk;
+  for (Instruction &i : instructions(f)) {
+    auto *l = dyn_cast<LoadInst>(&i);
+    const int a = l ? kap_alani(l->getPointerOperand()) : -1;
+    if (a < 0 || !paylasilir(l->getPointerOperand())) continue;
+    const auto *g = cast<GEPOperator>(l->getPointerOperand());
+    const Type *t = g->getSourceElementType();
+    const Value *o = kok_nesne(g->getPointerOperand());
+    const bool dizi = ad_on(t, "struct.ObjArray"), sd = ad_on(t, "struct.ObjStructArray");
+    if (a == (dizi ? 2 : sd ? 6 : 1)) uzunluk.push_back({l, o});
+    if (dizi ? a != 4 && a != 5 : sd ? a != 9 : a != 3 && a != 4) continue;
+    bool eleman = false;
+    for (const User *u : l->users()) eleman |= !isa<ICmpInst>(u);
+    // Yeni kurulmus nesne (map sonucu) baska thread'e gorunmez.
+    if (eleman && !isa<CallInst>(o)) tampon.push_back({l, o});
+  }
+  if (tampon.empty()) return 0;
+  DominatorTree dt(f);
+  int n = 0;
+  for (const Yuk &b : tampon) {
+    bool var = false;
+    for (const Yuk &u : uzunluk) var |= u.o == b.o && dt.dominates(u.l, b.l);
+    if (var) continue;
+    n++;
+    fprintf(stderr, "[paylasim] %s: '%s' tamponu uzunluktan once okunuyor (blok %s)\n",
+            f.getName().str().c_str(), b.l->getName().str().c_str(),
+            b.l->getParent()->getName().str().c_str());
+  }
+  return n;
+}
+
 void tulpar_paylasim_isle(LLVMModuleRef mod) {
   Module &m = *unwrap(mod);
   const Function *ac = m.getFunction("aot_thread_create");
-  if (!ac || ac->use_empty()) return;
+  const char *den = getenv("TULPAR_PAYLASIM_DENETLE");
+  const bool denetle = den != nullptr;
+  if ((!ac || ac->use_empty()) && !denetle) return;
   if (const char *e = getenv("TULPAR_NO_PAYLASIM"); e && *e && *e != '0') return;
-  for (Function &f : m)
-    if (!f.isDeclaration()) fonksiyon_isle(f);
+  // `ham`: pozitif kontrol, sira duzeltilmeden denetlenir (ihlal bulmali).
+  if (!denetle || strcmp(den, "ham") != 0)
+    for (Function &f : m)
+      if (!f.isDeclaration()) fonksiyon_isle(f);
+  if (denetle) {
+    int n = 0;
+    for (Function &f : m)
+      if (!f.isDeclaration()) n += sira_denetle(f);
+    fprintf(stderr, "[paylasim] %d ihlal\n", n);
+  }
   // 16 bayta hizali global tek komutla atomik okunur/yazilir.
   for (GlobalVariable &g : m.globals())
     if (!g.isDeclaration() && !g.isConstant() && deger_tipi(g.getValueType()))

@@ -10663,13 +10663,16 @@ static void ham_tur_basi(LLVMBackend *backend, ASTNode_C *dongu) {
                       llvm_load_obj_type(backend, LLVMBuildStructGEP2(b, backend->obj_array_type, o, 0, "ham.tp"),
                                          "ham.ot"),
                       llvm_obj_type_const(backend, 1 /* OBJ_ARRAY */), "ham.arr"));
+    // Uzunluk depodan ONCE okunur: baska bir thread diziyi buyutuyorsa eski
+    // tampona yeni uzunluk eslesmesin (llvm_paylasim.cpp, kural 2).
+    LLVMValueRef say = alan(i32t, 2);
     h.satir = alan(backend->ptr_type, 5);
     dal(LLVMBuildIsNotNull(b, h.satir, "ham.kutusuz"));   // idata dolu olmadan elem_bits anlamsiz
     LLVMValueRef c = LLVMBuildICmp(
         b, LLVMIntEQ, alan(i32t, 6),
         LLVMConstInt(i32t, (unsigned long long)(long long)(h.tur == TYPE_ARRAY_INT ? 32 : -64), 1), "ham.eb");
     if (!bozuk)
-      c = LLVMBuildAnd(b, c, LLVMBuildICmp(b, LLVMIntULT, h.sutun, LLVMBuildSExt(b, alan(i32t, 2), i64, "ham.c"),
+      c = LLVMBuildAnd(b, c, LLVMBuildICmp(b, LLVMIntULT, h.sutun, LLVMBuildSExt(b, say, i64, "ham.c"),
                                            "ham.in"), "ham.k2");
     dal(c);
   }

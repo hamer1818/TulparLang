@@ -5722,11 +5722,11 @@ static bool obj_yaz_kilitli(ObjObject *o, int at, ObjString *k, VMValue v) {
 // tabloya yeni konan anahtar, yoksa nullptr.
 static ObjString *obj_yaz_paylasimli(ObjObject *o, const char *key, VMValue v) {
   ObjString *k = nullptr;
-  if (obj_find_paylasimli(o, key) < 0)
+  if (obj_find_paylasimli(o, key, kBoyYok) < 0)
     k = g_arena_isci ? persist_string_chars(key, (int)strlen(key))
                      : obj_key_alloc(o, key, (int)strlen(key));
   KapKilidi kilit(o);
-  const int at = obj_find_paylasimli(o, key);
+  const int at = obj_find_paylasimli(o, key, kBoyYok);
   if (at < 0 && !k) { dizi_bellek_hatasi(); return nullptr; }
   if (!obj_yaz_kilitli(o, at, k, v)) { dizi_bellek_hatasi(); return nullptr; }
   return at < 0 ? k : nullptr;
@@ -5854,8 +5854,8 @@ VMValue vm_object_get(ObjObject *obj, char *key) {
   if (!obj || !key)
     return VM_INT(0);
   if (isci_var()) {
-    const int at = obj_find_paylasimli(obj, key);
-    return at >= 0 ? deger_oku(&yayin_oku(&obj->values)[at]) : VM_INT(0);
+    const int at = obj_find_paylasimli(obj, key, kBoyYok);
+    return at >= 0 ? nesne_deger(obj, at) : VM_INT(0);
   }
   int at = obj_find(obj, key);
   return at >= 0 ? obj->values[at] : VM_INT(0); // Undefined property
@@ -5973,8 +5973,8 @@ VMValue vm_get_element(VMValue target, VMValue index) {
   } else if (IS_OBJECT(target)) {
     if (IS_STRING(index)) {
       const ObjObject *o = AS_OBJECT(target);
-      int at = obj_find_str(o, AS_STRING(index));
-      return at >= 0 ? o->values[at] : VM_INT(0);
+      const int at = obj_ara_str(o, AS_STRING(index));
+      return at >= 0 ? nesne_deger(o, at) : VM_INT(0);
     }
   } else if (IS_STRING(target)) {
     if (IS_INT(index)) {
@@ -16439,6 +16439,9 @@ VMValue aot_sort_anahtar_ptr(VMValue *dizi, VMValue *fnp, VMValue *alan, int32_t
   static const bool bozuk = getenv("TULPAR_ANAHTAR_SIRALA_SINAMA") != nullptr;  // pozitif kontrol
   const VMValue d = *dizi;
   ObjArray *a = !kapali && IS_OBJ(d) && AS_OBJ(d) && IS_ARRAY(d) ? AS_ARRAY(d) : nullptr;
+  // Baska bir thread gorebiliyorsa kopyada, karsilastiriciyla ("PAYLASILAN KAPLAR").
+  if (a && kap_paylasimli((Obj *)a)) return aot_sort_ptr(dizi, fnp);
+  const bool isci = isci_var();  // elemanlar yine de paylasilan nesneler olabilir
   const int n = a ? a->count : 0;
   if (n < 2 || (a->idata && (IS_OBJ(*alan) || a->elem_bits == ARR_ELEM_BOOL))) return aot_sort_ptr(dizi, fnp);
   // Tamsayi deposunda esit elemanlar ayirt edilemez: anahtar elemanin kendisi.
@@ -16464,12 +16467,14 @@ VMValue aot_sort_anahtar_ptr(VMValue *dizi, VMValue *fnp, VMValue *alan, int32_t
     if (ad) {
       if (!IS_OBJ(v) || !AS_OBJ(v) || !IS_OBJECT(v)) break;
       ObjObject *o = AS_OBJECT(v);
-      if (!nesne_kalipli(o) || o->keys != kalip || yer >= o->count) {
+      if (isci) {
+        yer = obj_ara_str(o, ad);
+      } else if (!nesne_kalipli(o) || o->keys != kalip || yer >= o->count) {
         yer = obj_find_h(o, ad->chars, (size_t)ad->length, nullptr, nullptr);
         kalip = nesne_kalipli(o) ? o->keys : nullptr;
       }
       if (yer < 0) break;
-      v = o->values[yer];
+      v = nesne_deger(o, yer);
     }
     if (tur < 0) tur = (int)v.type;
     if (yalniz_int && !IS_INT(v)) break;
@@ -16676,24 +16681,29 @@ void aot_reduce_devam_ptr(VMValue *birikim, VMValue *d, VMValue *fn, int64_t i) 
 static inline const ObjArray *ham_satir(const VMValue &v, int eb) {
   if (!IS_OBJ(v) || !AS_OBJ(v) || !IS_ARRAY(v)) return nullptr;
   const ObjArray *a = AS_ARRAY(v);
-  return a->idata && a->elem_bits == eb ? a : nullptr;
+  return yayin_oku(&a->idata) && a->elem_bits == eb ? a : nullptr;
+}
+// Uzunluk tampondan ONCE okunur ("PAYLASILAN KAPLAR"); depo o arada kutuluya
+// gecmisse null.
+static inline const void *ham_depo(const ObjArray *a, int64_t hi, bool bozuk) {
+  return a && (hi <= yayin_oku(&a->count) || bozuk) ? yayin_oku(&a->idata) : nullptr;
 }
 const void *aot_ham_sina(const VMValue *d, int64_t lo, int64_t hi, int64_t s, int32_t bicim, int32_t eb) {
   static const bool bozuk = getenv("TULPAR_HAM_MATRIS_SINAMA") != nullptr;  // pozitif kontrol
   if (lo < 0 && !bozuk) return nullptr;
   if (bicim == 0) {
-    const ObjArray *a = ham_satir(*d, eb);
-    return a && (hi <= a->count || bozuk) ? a->idata : nullptr;
+    return ham_depo(ham_satir(deger_oku(d), eb), hi, bozuk);
   }
-  if (!IS_OBJ(*d) || !AS_OBJ(*d) || !IS_ARRAY(*d)) return nullptr;
-  const ObjArray *m = AS_ARRAY(*d);
-  if (m->idata) return nullptr;
+  const VMValue dv = deger_oku(d);
+  if (!IS_OBJ(dv) || !AS_OBJ(dv) || !IS_ARRAY(dv)) return nullptr;
+  const ObjArray *m = AS_ARRAY(dv);
+  if (yayin_oku(&m->idata)) return nullptr;
+  const int mn = yayin_oku(&m->count);
   if (bicim == 1) {
-    if (s < 0 || s >= m->count) return nullptr;
-    const ObjArray *a = ham_satir(m->items_[s], eb);
-    return a && (hi <= a->count || bozuk) ? a->idata : nullptr;
+    if (s < 0 || s >= mn) return nullptr;
+    return ham_depo(ham_satir(deger_oku(yayin_oku(&m->items_) + s), eb), hi, bozuk);
   }
-  return hi <= m->count ? m->items_ : nullptr;  // satirlar tur basinda sinanir
+  return hi <= mn ? yayin_oku(&m->items_) : nullptr;  // satirlar tur basinda sinanir
 }
 
 #ifdef __cplusplus
