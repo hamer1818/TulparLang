@@ -5384,8 +5384,9 @@ static inline uint32_t obj_int_karma(uint32_t v) {
   return ((x << 3 | (v & 7)) & ~(uint32_t)g_int_karma_bozuk) | kIntKarma;
 }
 // `s`, kIntKarma uzayindan bir sayi metni mi? (bastaki sifir, eksi, 2^31 ustu: hayir)
-static inline bool obj_int_anahtar(const char *s, size_t n, uint32_t *v) {
-  if ((unsigned char)(s[0] - '0') > 9 || n > 10 || (s[0] == '0' && n > 1)) return false;
+// Satir disi: ilk harfi rakam olmayan anahtarin yolu buyumesin (`kelimesay` %16 yavaslamisti).
+static __attribute__((noinline)) bool obj_int_anahtar(const char *s, size_t n, uint32_t *v) {
+  if (n > 10 || (s[0] == '0' && n > 1)) return false;
   uint64_t x = 0;
   for (size_t i = 0; i < n; i++) {
     const unsigned c = (unsigned char)(s[i] - '0');
@@ -5402,7 +5403,8 @@ static inline uint32_t obj_key_hash(const char *s, size_t *len) {
   for (;;) {
     if (*len == 0) return 0;
     uint32_t sayi;
-    if (obj_int_anahtar(s, *len, &sayi)) return obj_int_karma(sayi);
+    if (__builtin_expect((unsigned char)(s[0] - '0') <= 9, 0) && obj_int_anahtar(s, *len, &sayi))
+      return obj_int_karma(sayi);
     const size_t n = *len - 1;
     const unsigned char son = (unsigned char)s[n];
     uint64_t h = (uint64_t)n << 56, x, sifir = son == 0;
@@ -5646,7 +5648,7 @@ static int obj_find_h(const ObjObject *o, const char *key, size_t boy, uint32_t 
     // anahtar bellegi yeniden kullanildi): anahtar METNI her seferinde karsilastirilir, ve
     // indeks yinelenen anahtarin yalniz ilkini tuttugu icin eslesen yuva dogru cevaptir.
     ObjIpucu &ip = g_obj_ipucu;
-    if (ip.ix == ix && ip.key == key && ip.yuva < (uint32_t)ix->cap && (unsigned char)(key[0] - '0') > 9) {
+    if (ip.ix == ix && ip.key == key && ip.yuva < (uint32_t)ix->cap) {
       const int32_t p1 = ix->slots[ip.yuva].pos1;
       if (p1 != 0 && obj_key_eq(o->keys[p1 - 1], key, len)) return p1 - 1;
     }

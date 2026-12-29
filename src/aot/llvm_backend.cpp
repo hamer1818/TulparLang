@@ -12126,9 +12126,11 @@ static bool dizi_disi_bildirim(LLVMBackend *backend, const char *ad) {
   const DataType t = NumCodegenEnv(backend).declared(ad);
   return t != TYPE_ARRAY_INT && t != TYPE_ARRAY_BOOL;
 }
-struct PushSor { LLVMBackend *backend; std::vector<const char *> ad; bool kotu; };
+struct PushSor { LLVMBackend *backend; std::vector<const char *> ad; bool kotu, ic, forin; };
 static int push_sekil_gez(ASTNode_C *n, void *p) {
   PushSor *s = static_cast<PushSor *>(p);
+  if (n->type == AST_WHILE || n->type == AST_FOR) s->ic = true;
+  if (n->type == AST_FOR_IN) s->forin = true;
   if (n->type == AST_FUNCTION_CALL && n->name && strcmp(n->name, "push") == 0) {
     ASTNode_C *a = n->argument_count == 2 && !n->receiver && !n->callee ? n->arguments[0] : nullptr;
     if (!a || a->type != AST_IDENTIFIER || !a->name ||
@@ -12155,10 +12157,13 @@ static bool push_sekil_uygun(LLVMBackend *backend, ASTNode_C *cond, ASTNode_C *b
   if (kapali || g_program_thread_acar || backend->shape_want32 != -1 ||
       !tulpar_loop_shape_stable(cond, body, incr, push_ya_da_saf, backend))
     return false;
-  PushSor s{backend, {}, false};
+  PushSor s{backend, {}, false, false, false};
   for (ASTNode_C *n : {cond, body, incr})
     if (n) push_sekil_gez(n, &s);
   *itilen = s.ad;
+  // Yalniz `return`u olan DIS dongu: ic donguler sekli kendileri aliyor; disarida
+  // almak kazandirmadi, derlemeyi uzatti (fannkuch 574 -> 716 ms).
+  if (s.ad.empty() && !s.forin && s.ic) return false;
   return !s.kotu;
 }
 
