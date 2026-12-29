@@ -108,6 +108,10 @@ static bool visit_kind_ok(ASTNode_C *n, void *p) {
     if (!n->name || !k->pure) return false;
     return k->pure(n->name, k->ctx) != 0;
   }
+  // `for (v in d)` ve `return`: yalniz soran kabul ediyorsa (gevsek sekil; for-in'in ad
+  // denetimi asagida, return donguden cikar).
+  if (n->type == AST_FOR_IN) return k->pure && k->pure("for in", k->ctx) != 0;
+  if (n->type == AST_RETURN) return k->pure && k->pure("return", k->ctx) != 0;
   return shape_safe_kind(n->type);
 }
 
@@ -130,6 +134,11 @@ static bool visit_assign_to(ASTNode_C *n, void *p) {
   NameCtx *c = (NameCtx *)p;
   // `f = ...` (dizinin KENDISI baska bir diziye baglaniyor) onbellegi bayat
   // birakir. `f[i] = ...` degil — orada hedef bir AST_ARRAY_ACCESS.
+  if (n->type == AST_FOR_IN) {
+    for (const char *ad : {n->name, n->init ? n->init->name : nullptr})
+      if (ad && strcmp(ad, c->name) == 0) c->assigned = true;
+    return !c->assigned;
+  }
   if ((n->type == AST_ASSIGNMENT || n->type == AST_COMPOUND_ASSIGN ||
        n->type == AST_VARIABLE_DECL) &&
       n->name && strcmp(n->name, c->name) == 0 &&
