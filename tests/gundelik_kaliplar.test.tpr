@@ -207,6 +207,37 @@ func sayi_metin() {
     assert_eq_float(toFloat("x"), 0.0); assert_eq_float(toFloat("7."), 7.0);
 }
 
+// --- metin zinciri, push'lu dongu, map/filter zinciri, sayi anahtar ---------
+json Kap = [1];
+func kaba_ekle(int v): int { push(Kap, v); return v; }
+enum Dugum { Bos, Ad(str s), Cift(int n, float f) }
+func dugum_yaz(Dugum d): str { return match (d) { Dugum.Bos => "bos", Dugum.Ad(s) => s, Dugum.Cift(n, f) => n + "/" + f }; }
+func ilk_buyuk(int[] a, int esik): int { for (x in a) { if (x > esik) { return x; } } return -1; }
+func hizli_kaliplar() {
+    // Kabin metni, onu degistiren cagridan ONCE alinir.
+    Kap = [1]; assert_eq_str(toString(Kap) + kaba_ekle(4), "[1]4");
+    Kap = [1]; assert_eq_str("a" + Kap + kaba_ekle(4) + Kap, "a[1]4[1, 4]");
+    int i = 7; float w = 2.5; assert_eq_str("i=" + i + " w=" + w + " " + (i > 3) + null, "i=7 w=2.5 truenull");
+    assert_eq_int(len("a" + chr(0) + i + "z"), 4);
+    // push eden dongude takma ad, genisleme, kutulama.
+    int[] a = [1, 2, 3]; int[] b = a; int t = 0;
+    for (int k = 0; k < 6; k++) { push(a, a[k] + b[len(b) - 1]); t += b[k] + len(a); }
+    assert_eq_str(toString(a), "[1, 2, 3, 4, 6, 9, 13, 19, 28]"); assert_eq_int(t, 64);
+    for (int k = 0; k < 3; k++) { push(a, 3000000000 * k); t += a[len(a) - 1] == 6000000000 ? 1 : 0; } assert_eq_int(t, 65);
+    int[] c = fromJson("[1, \"iki\", 3]"); json g = []; for (x in c) { push(g, x); push(c, 9); if (len(c) > 5) { break; } }
+    assert_eq_str(toString(g), "[1, \"iki\", 3]"); assert_eq_int(ilk_buyuk([1, 5, 9], 4), 5); assert_eq_int(ilk_buyuk([1], 4), -1);
+    // zincir: sira ve hata adim adim calisir gibi.
+    json iz = []; int[] r = [1, 2, 3].map((x) => { push(iz, "m" + x); return x * 2; }).filter((x) => { push(iz, "s" + x); return x > 2; });
+    assert_eq_str(toString(iz) + toString(r), "[\"m1\", \"m2\", \"m3\", \"s2\", \"s4\", \"s6\"][4, 6]");
+    assert_eq_str(toString([1, 2, 3000000000].map((x) => x * 2).filter((x) => x != 4)), "[2, 6000000000]");
+    json d = {}; for (int k = -3; k < 40; k++) { d[toString(k)] = k; str m = toString(k + 1); assert_eq_bool(contains(d, m), false); }
+    d["007"] = "bas"; assert_eq_int(d["" + 7], 7); assert_eq_str(d["007"], "bas"); assert_eq_int(d["-3"], -3); assert_eq_int(len(d), 44);
+    json bos = {"v": null, "u": 0}; assert_eq_bool(bos["v"] == null, true); assert_eq_bool(bos["u"] != null, true); assert_eq_bool(null == bos, false);
+    str s = ""; for (int k = 0; k < 4; k++) { Dugum q = k == 0 ? Dugum.Bos : (k == 1 ? Dugum.Ad("ad" + k) : Dugum.Cift(k, k * 0.5)); s += dugum_yaz(q) + ";"; }
+    assert_eq_str(s, "bos;ad1;2/1;3/1.5;");
+}
+
+test("hizli kaliplar", "hizli_kaliplar");
 test("metin ekleme", "metin_ekle");
 test("sozluk", "sozluk");
 test("kisa anahtar", "kisa_anahtar");
