@@ -21102,7 +21102,8 @@ static LLVMValueRef codegen_seq_lambda(LLVMBackend *backend, ASTNode_C *node, co
                                      esit(alan(d, i32t, 6), k32(f64 ? kArrElemF64 : 32)), "seq.k");
     // Pozitif kontrol (tests/dongu_surum_rastgele.py): genisleme gorulmez.
     static const bool bozuk = getenv("TULPAR_SEQ_SATIRICI_SINAMA") != nullptr;
-    if (bozuk || !zincir.empty()) depo = LLVMBuildIsNotNull(b, data, "seq.k");  // saf zincir depoyu degistiremez
+    // Saf zincir depoyu degistiremez; baska thread degistirebilir.
+    if (bozuk || (!zincir.empty() && !g_program_thread_acar)) depo = LLVMBuildIsNotNull(b, data, "seq.k");
     set_branch_weights(backend, LLVMBuildCondBr(b, depo, b_govde, b_devam), 2000, 1);
     git(b_govde);
     LLVMTypeRef et = f64 ? backend->float_type : i32t;

@@ -366,6 +366,72 @@ $BAS
 int kotu = 0; for (int i = 0; i < 4; i++) { if (thread_join(ts[i]) < 0) { kotu++; } }
 if (kotu != 0 || len(g) != 12400) { print("BOZUK", kotu, len(g)); exit(3); }
 T
+yaz push_dongusu <<T
+int[] g = [7]; array k = [7];
+func isci(int id) {
+    int kotu = 0;
+    for (int t = 0; t < 60; t++) {
+        int[] y = g;
+        for (int i = 0; i < 100; i++) {
+            if (id < 2) { push(y, 7); push(k, 7); if (i == 50 && t == 30) { push(k, "metin"); } }
+            kotu = kotu + y[len(y) - 1] - 7 + y[i % len(y)] - 7;
+        }
+        int n = 0;
+        for (v in y) { if (v != 7) { kotu++; } n++; if (n > 3000) { break; } }
+        for (v in k) { if (v != 7 && v != "metin") { kotu++; } n++; if (n > 6000) { break; } }
+    }
+    return kotu;
+}
+$BAS
+int kotu = 0; for (int i = 0; i < 4; i++) { kotu = kotu + thread_join(ts[i]); }
+if (kotu != 0 || len(g) != 12001 || len(k) != 12003) { print("BOZUK", kotu, len(g), len(k)); exit(3); }
+T
+yaz sayi_anahtari <<T
+json g = {}; for (int i = 0; i < 200; i++) { g[toString(i)] = 0 - 100; }
+func isci(int id) {
+    int kotu = 0;
+    for (int i = 0; i < 20000; i++) {
+        int j = 100 + i % 100;
+        if (id == 0) { g[toString(1000 + i)] = "d" + toString(i); g["" + (i % 100)] = "metin" + toString(i % 9); }
+        else if (id == 1) {
+            // Bu anahtarlara yalniz bu isci yazar: nesne buyurken yazilan deger kaybolmamali.
+            if (i >= 100) { if (g[toString(j)] != i - 100) { kotu++; } }
+            g[toString(j)] = i;
+        } else {
+            str k = toString(i % 200);
+            if (contains(g, k) == false) { kotu++; }
+            if (len(toString(g[toString(i % 200)])) > 6) { kotu++; }
+            if (contains(g, toString(1000 + i))) { if (g[toString(1000 + i)] != "d" + toString(i)) { kotu++; } }
+        }
+    }
+    return kotu;
+}
+$BAS
+int kotu = 0; for (int i = 0; i < 4; i++) { kotu = kotu + thread_join(ts[i]); }
+for (int i = 0; i < 20000; i++) { if (g[toString(1000 + i)] != "d" + toString(i)) { kotu++; } }
+if (kotu != 0 || len(g) != 20200) { print("BOZUK", kotu, len(g)); exit(3); }
+T
+yaz seq_metin_zinciri <<T
+json g = []; float[] f = []; for (int i = 0; i < 8; i++) { push(g, 7); push(f, 7.0); }
+json o = {"x": 1};
+func isci(int id) {
+    int kotu = 0;
+    for (int t = 0; t < 3000; t++) {
+        if (id == 0) { push(g, 7); push(f, 7.0); o["x"] = t; }
+        else if (id == 1) { if (t == 1500) { g[0] = "metin"; } push(f, 7.0); o["x"] = "metin"; o["n" + toString(t % 50)] = [t]; }
+        else {
+            if (reduce(map(filter(f, (a) => a > 1.0), (a) => a - 7.0), (a, b) => a + b, 0.0) != 0.0) { kotu++; }
+            if (len(filter(map(g, (a) => a), (a) => a == 7)) < 7) { kotu++; }
+            str s = "<" + o["x"] + "|" + t + "|" + o["x"] + ">";
+            if (startsWith(s, "<") == false || endsWith(s, ">") == false) { kotu++; }
+        }
+    }
+    return kotu;
+}
+$BAS
+int kotu = 0; for (int i = 0; i < 4; i++) { kotu = kotu + thread_join(ts[i]); }
+if (kotu != 0 || len(g) != 3008 || len(f) != 6008 || len(o) != 51) { print("BOZUK", kotu, len(g), len(f), len(o)); exit(3); }
+T
 
 # Yaris YOK (hep mutex altinda): fromJson/split degeri global'de ana akisin
 # arenasindaydi, iscinin oraya yazdigi deger isci bitince sarkiyordu (SIGSEGV).
