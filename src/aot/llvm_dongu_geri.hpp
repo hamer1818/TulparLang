@@ -58,3 +58,7 @@ std::vector<std::string> dongu_metinleri(const ASTNode_C *dongu, const MetinGolg
 
 // for-in aciliminin tur degiskeni (`x = it[idx]`), degilse nullptr.
 const char *dongu_forin_adi(const ASTNode_C *dongu);
+
+// Yalniz sozluk anahtari olarak okunan `str k = toString(E)` bildirimlerini metin
+// kurmayan bicime cevirir (llvm_sayi_anahtar.cpp). TULPAR_NO_SAYI_METNI=1 kapatir.
+void sayi_metni_anahtarlari(ASTNode_C *kok);

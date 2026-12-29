@@ -4287,6 +4287,40 @@ extern "C" void aot_metin_yaz(VMValue *v, MetinDurum *d) {
   *v = VM_OBJ((Obj *)o);
 }
 
+// v[0] + v[1] + ... + v[n-1], tek ayirma (kodgen emit_metin_zinciri; n <= 16).
+VMValue aot_metin_birlestir_ptr(VMValue *v, int32_t n) {
+  char metin[16][64];
+  const char *p[16];
+  int boy[16];
+  int64_t toplam = 0;
+  for (int i = 0; i < n; i++) {
+    VMValue x = v[i];
+    if (__builtin_expect(IS_OBJ(x) && !IS_STRING(x), 0)) x = aot_to_string(x);
+    if (IS_STRING(x)) { p[i] = AS_STRING(x)->chars; boy[i] = AS_STRING(x)->length; }
+    else { boy[i] = aot_value_text(x, metin[i], sizeof metin[i]); p[i] = metin[i]; }
+    toplam += boy[i];
+  }
+  if (__builtin_expect(toplam > INT32_MAX, 0)) {
+    dizgi_boy_hatasi();
+    return v[0];
+  }
+  ObjString *o = (ObjString *)aot_arena_alloc(sizeof(ObjString) + (size_t)toplam + 1);
+  if (!o) return VM_INT(0);
+  o->obj.type = OBJ_STRING;
+  o->obj.arena_allocated = 1;
+  o->obj.ref_count = 1;
+  o->obj.is_moved = 0;
+  o->length = (int)toplam;
+  o->hash = 0;
+  char *uc = o->chars;
+  for (int i = 0; i < n; i++) {
+    memcpy(uc, p[i], (size_t)boy[i]);
+    uc += boy[i];
+  }
+  *uc = '\0';
+  return VM_OBJ((Obj *)o);
+}
+
 // Kap parcanin metnini hemen al (sonraki parca kabi degistirebilir).
 extern "C" void aot_metin_sabitle(VMValue *v) {
   if (IS_OBJ(*v) && !IS_STRING(*v)) *v = aot_to_string(*v);
@@ -5335,12 +5369,42 @@ static inline uint64_t obj_karistir(uint64_t a) {
   return a ^ (a >> 29);
 #endif
 }
+// TAMSAYI ANAHTAR (2026-12-29): kurallı ondalik yazilmis 0..2^31-1 (`toString(i)`) anahtarin
+// karmasi 31 bitlik BIREBIR eslemedir ve ust biti 1; oteki anahtarlarinki 0. Ust biti 1 olan iki
+// karma esitse anahtarlar ESIT: `keys[]` ve dizgi okunmaz (buyuk tabloda aramanin dort onbellek
+// iskasindan ikisi). Alt uc bit oldugu gibi kalir: ardisik sayilar ayni onbellek satirinda.
+static const uint32_t kIntKarma = 1u << 31;
+// Pozitif kontrol (tests/sozluk_sayi_rastgele.py): esleme birebir olmaktan cikar.
+static const int g_int_karma_bozuk = getenv("TULPAR_SAYI_ANAHTAR_SINAMA") != nullptr;
+static inline uint32_t obj_int_karma(uint32_t v) {
+  uint32_t x = v >> 3;  // 28 bit
+  x ^= x >> 14;
+  x = (x * 0x9E3779B1u) & 0x0fffffffu;
+  x ^= x >> 13;
+  return ((x << 3 | (v & 7)) & ~(uint32_t)g_int_karma_bozuk) | kIntKarma;
+}
+// `s`, kIntKarma uzayindan bir sayi metni mi? (bastaki sifir, eksi, 2^31 ustu: hayir)
+// Satir disi: ilk harfi rakam olmayan anahtarin yolu buyumesin (`kelimesay` %16 yavaslamisti).
+static __attribute__((noinline)) bool obj_int_anahtar(const char *s, size_t n, uint32_t *v) {
+  if (n > 10 || (s[0] == '0' && n > 1)) return false;
+  uint64_t x = 0;
+  for (size_t i = 0; i < n; i++) {
+    const unsigned c = (unsigned char)(s[i] - '0');
+    if (c > 9) return false;
+    x = x * 10 + c;
+  }
+  *v = (uint32_t)x;
+  return x < kIntKarma;
+}
 // Son harf ayri: `k1230..k1239` gibi ardisik anahtarlar tabloda ayni sayfaya duser (FNV'nin son
 // adimi). Son harf de karistirilinca 1M ardisik anahtarda arama %10 yavasladi (TLB).
 static inline uint32_t obj_key_hash(const char *s, size_t *len) {
   const uint64_t BIR = 0x0101010101010101ull, UST = 0x8080808080808080ull;
   for (;;) {
     if (*len == 0) return 0;
+    uint32_t sayi;
+    if (__builtin_expect((unsigned char)(s[0] - '0') <= 9, 0) && obj_int_anahtar(s, *len, &sayi))
+      return obj_int_karma(sayi);
     const size_t n = *len - 1;
     const unsigned char son = (unsigned char)s[n];
     uint64_t h = (uint64_t)n << 56, x, sifir = son == 0;
@@ -5365,7 +5429,7 @@ static inline uint32_t obj_key_hash(const char *s, size_t *len) {
       }
       h = obj_karistir(h ^ x);
     }
-    if (__builtin_expect(sifir == 0, 1)) return ((uint32_t)h ^ son) * 16777619u;
+    if (__builtin_expect(sifir == 0, 1)) return (((uint32_t)h ^ son) * 16777619u) & ~kIntKarma;
     *len = strlen(s);  // gomulu NUL: anahtar orada biter
   }
 }
@@ -5445,7 +5509,8 @@ static void obj_index_insert_h(ObjIndex *ix, const ObjObject *o, int32_t pos,
   for (uint32_t i = h & m;; i = (i + 1) & m) {
     ObjIndex::Slot &sl = ix->slots[i];
     if (sl.pos1 == 0) { sl.hash = h; yayinla(&sl.pos1, pos + 1); return; }
-    if (sl.hash == h && strcmp(o->keys[sl.pos1 - 1]->chars, kc) == 0) return; // ilki kalir
+    if (sl.hash == h && ((h & kIntKarma) || strcmp(o->keys[sl.pos1 - 1]->chars, kc) == 0))
+      return; // ilki kalir
   }
 }
 
@@ -5593,7 +5658,7 @@ static int obj_find_h(const ObjObject *o, const char *key, size_t boy, uint32_t 
     for (uint32_t i = h & m;; i = (i + 1) & m) {
       const ObjIndex::Slot &sl = ix->slots[i];
       if (sl.pos1 == 0) break;
-      if (sl.hash == h && obj_key_eq(o->keys[sl.pos1 - 1], key, len)) {
+      if (sl.hash == h && ((h & kIntKarma) || obj_key_eq(o->keys[sl.pos1 - 1], key, len))) {
         ip.ix = ix; ip.key = key; ip.yuva = i;
         return sl.pos1 - 1;
       }
@@ -5610,6 +5675,24 @@ static int obj_find_h(const ObjObject *o, const char *key, size_t boy, uint32_t 
     if (k->chars[0] == c0 && strcmp(k->chars, key) == 0) return i;
   }
   return -1;
+}
+
+static inline int aot_itoa(long long v, char *out);
+// toString(v) anahtarinin yeri, metni KURMADAN. -1: yok.
+static int obj_find_sayi(const ObjObject *o, uint32_t v) {
+  const ObjIndex *ix = o->index;
+  if (obj_index_gecerli(o, ix)) {
+    const uint32_t h = obj_int_karma(v), m = (uint32_t)ix->cap - 1;
+    for (uint32_t i = h & m;; i = (i + 1) & m) {
+      const ObjIndex::Slot &sl = ix->slots[i];
+      if (sl.pos1 == 0) break;
+      if (sl.hash == h) return sl.pos1 - 1;
+    }
+    if (ix->covered == o->count) return -1;
+  }
+  char b[24];
+  const int n = aot_itoa((long long)v, b);
+  return obj_find_h(o, b, (size_t)n, nullptr, nullptr);
 }
 
 static inline int obj_find(const ObjObject *o, const char *key) {
@@ -6138,6 +6221,52 @@ void aot_set_element_tmpkey(VMValue *target, VMValue *index, VMValue *value,
   vm_set_element(nullptr, *target, *index, *value);
 }
 
+// SAYIDAN URETILEN ANAHTAR (2026-12-29): `d[toString(v)]`, `d["" + v]`,
+// `contains(d, toString(v))`. `v` indeks ifadesinin toString'den ONCEKI degeri.
+// Nesnede ve 0..2^31-1'de anahtar metni kurulmaz; oteki her durum metni kurup
+// siradan yola girer. Yeni anahtarda metin bir kez (vm_object_set_key).
+// Isci calisirken de siradan yol: kilit ve okuma sirasi orada ("PAYLASILAN KAPLAR").
+VMValue aot_to_string(VMValue value);
+static inline bool sayi_anahtari_mi(const VMValue *hedef, const VMValue *v) {
+  return IS_OBJECT(*hedef) && IS_INT(*v) && (uint64_t)AS_INT(*v) < kIntKarma && !isci_var();
+}
+VMValue aot_get_element_sayi_ptr(VMValue *hedef, VMValue *v) {
+  if (sayi_anahtari_mi(hedef, v)) {
+    const ObjObject *o = AS_OBJECT(*hedef);
+    const int at = obj_find_sayi(o, (uint32_t)AS_INT(*v));
+    return at >= 0 ? o->values[at] : VM_INT(0);
+  }
+  long long dolu = 0;
+  void *blk = aot_arena_mark(&dolu);
+  VMValue k = aot_to_string(*v);
+  return aot_get_element_tmpkey(hedef, &k, blk, dolu);
+}
+void aot_set_element_sayi(VMValue *hedef, VMValue *v, VMValue *deger) {
+  if (sayi_anahtari_mi(hedef, v)) {
+    ObjObject *o = AS_OBJECT(*hedef);
+    const int at = obj_find_sayi(o, (uint32_t)AS_INT(*v));
+    if (at >= 0) {
+      VMValue d = wb_persist_escape((Obj *)o, *deger);
+      o->values[at] = d;
+      return;
+    }
+  }
+  long long dolu = 0;
+  void *blk = aot_arena_mark(&dolu);
+  VMValue k = aot_to_string(*v);
+  aot_set_element_tmpkey(hedef, &k, deger, blk, dolu);
+}
+VMValue aot_string_contains(VMValue haystack, VMValue needle);
+VMValue aot_contains_sayi_ptr(VMValue *hedef, VMValue *v) {
+  if (sayi_anahtari_mi(hedef, v))
+    return VM_BOOL(obj_find_sayi(AS_OBJECT(*hedef), (uint32_t)AS_INT(*v)) >= 0);
+  long long dolu = 0;
+  void *blk = aot_arena_mark(&dolu);
+  VMValue r = aot_string_contains(*hedef, aot_to_string(*v));
+  aot_arena_release(blk, dolu);
+  return r;
+}
+
 // ============================================================================
 // DEGERIN OKUNABILIR METNI — print, toString ve dizgi birlestirme ORTAK
 // ============================================================================
@@ -6356,14 +6485,6 @@ extern "C" int64_t aot_enum_uye(const Obj *o, const char *betim) {
       strcmp(ob->keys[0]->chars, betim) != 0)
     return -1;
   return (int64_t)AS_INT(nesne_deger(ob, 0));
-}
-// Yuva okuma (aot_enum_uye tuttuktan sonra). Ad aranmaz: kutulu enum nesnesini
-// yalniz kurucu (yuvalar parametre sirasiyla) ve skaler enum'un kutulanmasi
-// (butun alanlar bildirim sirasiyla) uretir, kopyalar sirayi korur.
-extern "C" const VMValue *aot_enum_yuva(const Obj *o, int32_t konum) {
-  static const VMValue bos = VM_INT(0);
-  const ObjObject *ob = (const ObjObject *)o;
-  return konum < ob->count ? &ob->values[konum] : &bos;
 }
 // Tam (`_`siz) enum match'inde hicbir kol tutmadi: ozne bu enum'un degeri degil.
 extern "C" void aot_enum_match_disi(const char *type_name) {

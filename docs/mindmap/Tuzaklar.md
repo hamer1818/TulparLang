@@ -2931,3 +2931,17 @@ yazıldı (`strcat` +%25 göründü, gerçeği +%4). Ölçmeden önce taban ikil
 koşar ve çoğunun düşmesini ister.
 **Denetim (`thread_lint.cpp`) yazarken:** iş dağıtan döngü (`thread_join(ts[i])`) en az bir kez döner saymazsan her havuz
 programı yanlış alarm verir; varsayılan argüman (`serve(port, workers = 0)`) izlenmezse tek thread'li sunucular uyarı alır.
+
+## 7ay. Bir denetimi gevşetince ona dayanan ikinci kanıtı da ara (2026-12-29)
+
+Dizi şekli önbelleği `push` eden döngüye açıldı (hızlı `push` yuvaları ilerletir, yavaş `push` tazeler). Aynı kabulü döngü
+sürümlemesi de kullanıyordu: "önbelleğe alındı = gövde şekli bozmaz" deyip 32 bitlik, denetimsiz kopya üretti;
+`for (v in a) { push(a, "s"); push(b, v); }` SIGSEGV verdi. Elle yazılan on küçük deneme bulamadı, rastgele üretici on
+altıncı tohumda buldu. **Kural:** kabul koşulunu genişleten değişiklik koşulun **bütün** okurlarına bakar; farklı garanti
+veren kabul ayrı bayrak taşır (`emit_shape_cache_for_loop`'un `gevsek`i).
+**Sözlük karması:** metin anahtarının yoluna eklenen tek satır içi "rakam mı" ayrıştırması `kelimesay`'ı %16 yavaşlattı;
+ender dal satır dışına alınır, komşu kıyaslar (`kelimesay`, `hashmap`, `jsonoku`) yeniden ölçülür.
+**Derleme:** `cmake --build` sürerken kaynağı düzenlemek nesneyi eski içerikle ama yeni damgayla bırakır; sonraki derleme
+onu atlar. Belirti: "bozuk kip hiç yakalanmadı". `touch` edip yeniden derle.
+**Bölümlü nesne kapısı:** ld.bfd birleştirilebilir sabitleri (`.rodata.cst16`) girdi nesnesine göre diziyor; bölüm sınırı kayınca
+`.rodata` 16 bayt oynayabilir. Kod farkı sanma: `tests/bolumlu_emit.sh` varsayılan kipi adressiz akışla ayrıca ölçüyor.

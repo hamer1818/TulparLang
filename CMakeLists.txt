@@ -255,6 +255,7 @@ set(AOT_SOURCES
     src/aot/llvm_array_shape.cpp
     src/aot/llvm_dongu_geri.cpp
     src/aot/llvm_dongu_geri.hpp
+    src/aot/llvm_sayi_anahtar.cpp
     src/aot/llvm_num_types.cpp
     src/aot/llvm_num_types.hpp
     src/aot/llvm_backend.hpp
