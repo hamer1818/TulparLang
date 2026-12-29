@@ -570,7 +570,7 @@ if [ "$ACTION" = "suites" ]; then
         # baglanti heap'i buyutmuyor. listen_async baglanti basina thread
         # aciyor; iscinin arenasi + 64 KB baslik tamponu thread bitince
         # birakilmiyordu (eski: +2,2 GB). Heap yoksa (Windows) SKIP.
-        for smoke in ws_masked_client_smoke wings_tls_smoke smtp_smoke wings_rate_limit_smoke wings_tasima_smoke wings_kapanis_smoke wings_slowloris_smoke wings_yazma_smoke wings_istek_yolu_smoke wings_toplu_gonderim_smoke wings_baglanti_bellek_smoke; do
+        for smoke in ws_masked_client_smoke wings_tls_smoke tls_kapatma_smoke smtp_smoke wings_rate_limit_smoke wings_tasima_smoke wings_kapanis_smoke wings_slowloris_smoke wings_yazma_smoke wings_istek_yolu_smoke wings_toplu_gonderim_smoke wings_baglanti_bellek_smoke; do
             SMOKE_OUT=$(DISPLAY= WAYLAND_DISPLAY= python3 "tests/$smoke.py" 2>&1)
             SMOKE_RC=$?
             SMOKE_LAST=$(printf '%s\n' "$SMOKE_OUT" | tail -1)

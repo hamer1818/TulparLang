@@ -749,7 +749,9 @@ try { print(toJson(a)); } catch (e) { print("yakalandi"); }
   yansımaz (zaten §8.1'e göre tanımsız).
 - Paylaşılan değişebilir global'e `mutex_*` ya da `atomic_*` ile erişilir; korumasız erişim
   veri yarışıdır: hangi değerin görüleceği tanımsızdır (güncelleme kaybolabilir, bekleme döngüsü sonsuza kadar dönebilir).
-  `@thread_local` iş parçacığı başına global.
+  Yarış **belleği bozmaz**: aynı dizi, `json` ya da `StringBuilder`'a kilitsiz eşzamanlı yazmak programı çökertmez,
+  eşzamanlı `push` ve yeni anahtar ekleme kaybolmaz; okuyan eski ya da yeni değeri görür, ikisinin karışımını değil.
+  Bunun dışında kalan: eklentinin (C) kendi açtığı iş parçacıkları. `@thread_local` iş parçacığı başına global.
 - **Yarış denetimi:** derleyici, iki iş parçacığı bağlamının (aynı işçinin iki kopyası dahil) ortak bir mutex olmadan
   eriştiği ve en az birinin yazdığı global'i uyarır (`DATA RACE`; `--strict` ile hata). Yazma: atama, `++`, eleman/alan
   yazma, `push`/`pop`/`sort` gibi yerinde değiştiren yerleşikler ve bunları yapan bir fonksiyona argüman vermek. Emin

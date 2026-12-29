@@ -27,6 +27,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <mutex>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -452,6 +454,41 @@ VMValue aot_tls_init(VMValue certVal, VMValue keyVal) {
 #endif
 }
 
+#if defined(TULPAR_HAS_TLS)
+// Bir thread okurken oteki kapatabilir: SSL'i ve soketi son kullanan birakir.
+// Kilit yalniz sayaci korur; okuma/yazma sirasinda tutulmaz. Ayni baglantida
+// ayni anda okuyan VE yazan iki thread hala korumasiz (OpenSSL yasagi).
+struct TlsBag {
+  SSL *ssl;
+  int kullanan;  // tutamacin kendisi 1
+};
+static std::mutex &tls_kilidi() { static std::mutex *m = new std::mutex(); return *m; }
+static TlsBag *tls_tut(int64_t h) {
+  std::lock_guard<std::mutex> g(tls_kilidi());
+  TlsBag *b = (TlsBag *)tutamac_bak(h, TUTAMAC_TLS);
+  if (b) b->kullanan++;
+  return b;
+}
+static void tls_birak(TlsBag *b) {
+  {
+    std::lock_guard<std::mutex> g(tls_kilidi());
+    if (--b->kullanan > 0) return;
+  }
+  const int fd = SSL_get_fd(b->ssl);
+  SSL_free(b->ssl);
+  delete b;
+  if (fd >= 0) tulpar_close((tulpar_socket)fd);
+}
+static int64_t tls_ac(void *ssl) {
+  TlsBag *b = new (std::nothrow) TlsBag{(SSL *)ssl, 1};
+  const int64_t h = b ? tutamac_ac(TUTAMAC_TLS, b) : 0;
+  if (!h) { delete b; SSL_free((SSL *)ssl); }
+  return h;
+}
+#else
+static int64_t tls_ac(void *) { return 0; }
+#endif
+
 // Accept + SSL_accept on a connection that arrived on a plain TCP
 // listening socket. The caller keeps using `socket_accept(server)` to
 // get the raw fd, then hands the fd here along with the ctx returned
@@ -479,7 +516,7 @@ VMValue aot_tls_accept(VMValue ctxVal, VMValue clientFdVal) {
     tulpar_close(fd);
     return VM_INT(0);
   }
-  return VM_INT(tutamac_ac(TUTAMAC_TLS, ssl));
+  return VM_INT(tls_ac(ssl));
 #else
   (void)ctxVal; (void)clientFdVal;
   return VM_INT(0);
@@ -495,14 +532,22 @@ VMValue aot_tls_recv(VMValue sslVal, VMValue maxVal) {
   if (!IS_INT(sslVal) || !IS_INT(maxVal)) {
     return VM_OBJ((Obj *)aot_allocate_string("", 0));
   }
-  SSL *ssl = (SSL *)tutamac_bul(AS_INT(sslVal), TUTAMAC_TLS);
-  int max_bytes = (int)AS_INT(maxVal);
-  if (!ssl || max_bytes <= 0 || max_bytes > 16 * 1024 * 1024) {
+  // Gecersiz tutamac hata firlatir (longjmp): kilit ve ayirmadan once.
+  if (!tutamac_bul(AS_INT(sslVal), TUTAMAC_TLS))
+    return VM_OBJ((Obj *)aot_allocate_string("", 0));
+  const int64_t ist = AS_INT(maxVal);
+  if (ist <= 0 || ist > 16 * 1024 * 1024) {
     return VM_OBJ((Obj *)aot_allocate_string("", 0));
   }
+  const int max_bytes = (int)ist;
   char *buf = (char *)malloc((size_t)max_bytes + 1);
-  if (!buf) return VM_OBJ((Obj *)aot_allocate_string("", 0));
-  int n = SSL_read(ssl, buf, max_bytes);
+  TlsBag *bag = buf ? tls_tut(AS_INT(sslVal)) : nullptr;
+  if (!bag) {  // bu arada kapatildi: baglanti bitmis gibi
+    free(buf);
+    return VM_OBJ((Obj *)aot_allocate_string("", 0));
+  }
+  int n = SSL_read(bag->ssl, buf, max_bytes);
+  tls_birak(bag);
   if (n <= 0) {
     free(buf);
     return VM_OBJ((Obj *)aot_allocate_string("", 0));
@@ -524,10 +569,12 @@ VMValue aot_tls_recv(VMValue sslVal, VMValue maxVal) {
 VMValue aot_tls_send(VMValue sslVal, VMValue dataVal) {
 #if defined(TULPAR_HAS_TLS)
   if (!IS_INT(sslVal) || !IS_STRING(dataVal)) return VM_INT(-1);
-  SSL *ssl = (SSL *)tutamac_bul(AS_INT(sslVal), TUTAMAC_TLS);
+  if (!tutamac_bul(AS_INT(sslVal), TUTAMAC_TLS)) return VM_INT(-1);
   ObjString *s = AS_STRING(dataVal);
-  if (!ssl || !s) return VM_INT(-1);
-  int n = SSL_write(ssl, s->chars, (int)s->length);
+  TlsBag *bag = s ? tls_tut(AS_INT(sslVal)) : nullptr;
+  if (!bag) return VM_INT(-1);
+  int n = SSL_write(bag->ssl, s->chars, (int)s->length);
+  tls_birak(bag);
   return VM_INT((int64_t)n);
 #else
   (void)sslVal; (void)dataVal;
@@ -541,14 +588,21 @@ VMValue aot_tls_send(VMValue sslVal, VMValue dataVal) {
 VMValue aot_tls_close(VMValue sslVal) {
 #if defined(TULPAR_HAS_TLS)
   if (!IS_INT(sslVal)) return VM_INT(0);
-  SSL *ssl = (SSL *)tutamac_kapat(AS_INT(sslVal), TUTAMAC_TLS);
-  if (!ssl) return VM_INT(0);
+  TlsBag *bag = (TlsBag *)tutamac_kapat(AS_INT(sslVal), TUTAMAC_TLS);
+  if (!bag) return VM_INT(0);
+  // Kayit kapandi: yeni kullanan gelemez, sayac yalniz azalir.
+  bool tek;
+  {
+    std::lock_guard<std::mutex> g(tls_kilidi());
+    tek = bag->kullanan == 1;
+  }
   // Best-effort graceful shutdown — clients that already closed don't
   // need a response, and SSL_shutdown returning 0 is normal in that case.
-  SSL_shutdown(ssl);
-  int fd = SSL_get_fd(ssl);
-  SSL_free(ssl);
-  if (fd >= 0) tulpar_close((tulpar_socket)fd);
+  // Baska bir thread o an okuyor/yaziyorsa yalniz uyandir: SSL nesnesi iki
+  // thread'den kullanilamaz, son kullanan birakir.
+  if (tek) SSL_shutdown(bag->ssl);
+  else tulpar_socket_shutdown_both((tulpar_socket)SSL_get_fd(bag->ssl));
+  tls_birak(bag);
   return VM_INT(0);
 #else
   (void)sslVal;
@@ -624,7 +678,7 @@ VMValue aot_tls_connect_ptr(VMValue *hostv, VMValue *portv) {
     tulpar_close(fd);
     return VM_INT(0);
   }
-  return VM_INT(tutamac_ac(TUTAMAC_TLS, ssl));
+  return VM_INT(tls_ac(ssl));
 #else
   g_tls_last_error = "TLS destegi olmadan derlendi (OpenSSL yok)";
   return VM_INT(0);
@@ -648,7 +702,7 @@ VMValue aot_tls_starttls_ptr(VMValue *fdv, VMValue *hostv) {
     g_tls_last_error = err;
     return VM_INT(0);
   }
-  return VM_INT(tutamac_ac(TUTAMAC_TLS, ssl));
+  return VM_INT(tls_ac(ssl));
 }
 
 // tls_error() -> str: bu iplikteki son tls_connect/tls_starttls hatasi.

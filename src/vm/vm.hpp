@@ -196,6 +196,23 @@ typedef struct {
   } as;
 } VMValue;
 
+// 16 baytin tamami TEK komutla (x86 movups, arm64 ldr/str q): baska bir thread
+// ayni yuvaya yazarken etiket ile yuk karismaz. Hizali adreste x86'da (AVX'li
+// islemci) ve arm64 LSE2'de donanim bunu atomik yapar.
+typedef uint64_t VMDeger16 __attribute__((vector_size(16), aligned(8), may_alias));
+static inline VMValue deger_oku(const VMValue *p) {
+  const VMDeger16 x = *(const volatile VMDeger16 *)p;
+  VMValue v;
+  v.type = (VMValueType)(uint32_t)x[0];
+  v.as.int_val = (long long)x[1];
+  return v;
+}
+static inline void deger_yaz(VMValue *p, VMValue v) {
+  __atomic_thread_fence(__ATOMIC_RELEASE);  // gosterilen nesne once gorunsun
+  const VMDeger16 x = {(uint64_t)(uint32_t)v.type, (uint64_t)v.as.int_val};
+  *(volatile VMDeger16 *)p = x;
+}
+
 static inline VMValue vm_make_int(long long v) {
   VMValue value;
   value.type = VM_VAL_INT;
@@ -351,20 +368,25 @@ static inline VMValue *arr_items(ObjArray *a) {
 // kendi `32 ? i32 : (F64 ? double : i64)` zincirini yaziyordu; "son dal
 // 64-bit" varsayimi yeni bir isaretle (ARR_ELEM_STR) isaretciyi tamsayi
 // okurdu. Yeni bir depo isareti BURAYA ve arr_debox'a eklenir.
-static inline VMValue arr_unboxed_get(const ObjArray *a, long long i) {
-  switch (a->elem_bits) {
-  case 32: return vm_make_int((long long)((const int32_t *)a->idata)[i]);
-  case ARR_ELEM_F64: return vm_make_float(((const double *)a->idata)[i]);
-  case ARR_ELEM_STR: return vm_make_obj(((Obj *const *)a->idata)[i]);
-  case ARR_ELEM_BOOL: return vm_make_bool(((const uint8_t *)a->idata)[i]);
-  default: return vm_make_int(a->idata[i]);  // 64
+static inline VMValue depodan_oku(const long long *d, int elem_bits, long long i) {
+  switch (elem_bits) {
+  case 32: return vm_make_int((long long)((const int32_t *)d)[i]);
+  case ARR_ELEM_F64: return vm_make_float(((const double *)d)[i]);
+  case ARR_ELEM_STR: return vm_make_obj(((Obj *const *)d)[i]);
+  case ARR_ELEM_BOOL: return vm_make_bool(((const uint8_t *)d)[i]);
+  default: return vm_make_int(d[i]);  // 64
   }
+}
+static inline VMValue arr_unboxed_get(const ObjArray *a, long long i) {
+  return depodan_oku(a->idata, a->elem_bits, i);
 }
 
 // Kutulu ya da kutusuz depodan i. eleman, depoyu DEGISTIRMEDEN. Sinir
 // denetimi cagiranin isi.
 static inline VMValue arr_get(const ObjArray *a, long long i) {
-  return a->idata ? arr_unboxed_get(a, i) : a->items_[i];
+  // `idata` BIR kez okunur: baska bir thread diziyi kutuya cevirebilir.
+  const long long *d = __atomic_load_n(&a->idata, __ATOMIC_ACQUIRE);
+  return d ? depodan_oku(d, a->elem_bits, i) : deger_oku(&a->items_[i]);
 }
 
 // Kutusuz depo eleman boyu: 32-bit tamsayi 4, i64/double 8, dizgi

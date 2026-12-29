@@ -22,6 +22,8 @@ extern "C" {
 int64_t tutamac_ac(TutamacTuru tur, void *p);
 // Kaydin isaretcisi; tutamac 0 ise sessizce nullptr, gecersizse hata FIRLATIR.
 void *tutamac_bul(int64_t h, TutamacTuru tur);
+// tutamac_bul'un sessizi: gecersizse nullptr, hata firlatmaz (kilit altinda kullanilir).
+void *tutamac_bak(int64_t h, TutamacTuru tur);
 // tutamac_bul + kaydi kapat (ayni anda iki kapatandan yalniz biri isaretciyi alir).
 void *tutamac_kapat(int64_t h, TutamacTuru tur);
 }

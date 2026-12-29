@@ -43,6 +43,12 @@ veriyor (SPEC 8.2).
   Tulpar fonksiyonu bulunur.
 - Dev boylar: `repeat`, `array_fill`, `range`, `replace`, `join`, `fit_width`, `sb_append` ve `+`.
 - Bırakılmış, uydurma ya da başka türden `StringBuilder` / mutex / thread / TLS tutamacı.
+- Aynı global diziye, `json`'a, struct dizisine ya da `StringBuilder`'a iki thread'den kilitsiz yazmak. Program artık
+  çökmüyor; `push` ve yeni anahtar kaybolmuyor. Güncelleme sırası yine tanımsız: `g["n"]++` için kilit gerekir. SPEC 9.
+- Mutex'le korunsa bile: bir thread'in, `fromJson(..)` / `split(..)` ile kurulmuş bir global'e yazdığı değer, thread bitince
+  geçersiz kalıyordu.
+- `tls_recv` beklerken başka bir thread'in `tls_close` çağırması.
+- Bellek yetmediğinde büyüyen `json` nesnesi; artık yakalanabilir hata.
 - `randint(0, -1)`. **Davranış değişikliği:** `alt > ust` artık hata; eskiden aralık dışı sayı dönüyordu. Geniş aralıkta
   da bütün değerler gelebilir.
 - `async` fonksiyonda derin özyineleme komşu belleği eziyordu. Yığın taşması artık her yerde (ana akış, thread, `async`)
@@ -55,9 +61,11 @@ veriyor (SPEC 8.2).
 yazıyor, fazlası ve kendini içeren değer hata.
 
 İçinde NUL baytı olan dizgilerde `==`, sıralama, `contains`, `indexOf`, `count`, `startsWith`, `endsWith` ve `replace` artık
-metnin tamamına bakıyor.
+metnin tamamına bakıyor; dizgi sabitiyle karşılaştırma (`x == "ab"`) da öyle.
 
-Kapılar: `tests/guvenlik.test.tpr`, `tests/libc_adlari.test.tpr`, `tests/yigin_tasmasi.sh`.
+`==` çok paylaşımlı değerde (40 kez `a = [a, a]`) bitmiyordu; artık her çifte bir kez bakıyor.
+
+Kapılar: `tests/guvenlik.test.tpr`, `tests/libc_adlari.test.tpr`, `tests/yigin_tasmasi.sh`, `tests/yaris_bellek.sh`.
 
 ### Eklendi — veri yarışı denetimi
 

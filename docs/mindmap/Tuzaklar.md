@@ -2910,3 +2910,17 @@ yeşil" görünür. Karşılaştırmayı başka dizinden yap.
 bir kabı iki kez içeren değerde açılıyor. Paylaşımı ön geçişte bir adres bit kümesi saptıyor (`kap_haritali`; 300 bin
 nesnede ~+%26, küçük değerde ~+%6). Ön geçişe yalnız derinlik sınırı koymak YETMEZ: 40 kat `[a, a]` sığdır ama 2^40 yol
 içerir; adım bütçesi de yetmedi, bütçenin altında şişen ağaç sonraki her atamada yeniden kopyalandı. Kapılar: `tests/guvenlik.test.tpr`, `tests/libc_adlari.test.tpr`, `tests/yigin_tasmasi.sh`.
+
+## 7ax. Veri yarışı: satır içi hızlı yol runtime kilidini görmez (2026-12-29)
+
+Paylaşılan kaba yazan runtime işlevlerini kilitlemek yetmedi; üç ayrı yol daha vardı:
+(1) Kodgenin satır içi `push` / `nesne["ad"] = v` / struct dizisi `push`'u kilitsiz `count++` yapıyor. Artık işçi
+çalışırken (`aot_canli_isci`) runtime'a gider. 20 bin push'ta 4 thread 80 000 yerine ~62 000 eleman bırakıyordu.
+(2) LLVM 16 baytlık değeri iki ayrı yüklemeye böler: etiket bir yazarın, yük ötekinin olur, `int` işaretçi diye izlenir
+(SIGSEGV). Kaynakta tek `load` görmek yetmez, **O3'ten önce** `volatile <2 x i64>` yapmak gerekir (`llvm_paylasim.cpp`).
+(3) Okuyan `tampon`u `uzunluk`tan önce okursa eski tampona yeni uzunlukla erişir. **Sıra her yerde:** yazan tampon →
+uzunluk, okuyan uzunluk → tampon.
+**Ölçüm tuzağı:** yarış kapısı pozitif kontrolsüz bir şey söylemez; `tests/yaris_bellek.sh` aynı programları korumasız da
+koşar ve çoğunun düşmesini ister.
+**Denetim (`thread_lint.cpp`) yazarken:** iş dağıtan döngü (`thread_join(ts[i])`) en az bir kez döner saymazsan her havuz
+programı yanlış alarm verir; varsayılan argüman (`serve(port, workers = 0)`) izlenmezse tek thread'li sunucular uyarı alır.

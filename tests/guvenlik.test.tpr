@@ -263,6 +263,49 @@ func test_nul_bayti() {
     assert_eq_str(replace("xyz", "q", "w"), "xyz");
 }
 
+// Sabitle karsilastirmanin satir ici yolu strcmp'le NUL'da kesiliyordu.
+func test_nul_sabitle() {
+    var a = "ab" + chr(0) + "cd";
+    str b = "a" + chr(0);
+    assert_eq_bool(a == "ab", false);
+    assert_eq_bool("ab" == a, false);
+    assert_eq_bool(a != "ab", true);
+    assert_eq_bool(a > "ab", true);
+    assert_eq_bool("ab" < a, true);
+    assert_eq_bool(a < "abc", true);
+    assert_eq_bool(b == "a", false);
+    assert_eq_bool(b > "a", true);
+    assert_eq_bool(b[0] == "a", true);
+    assert_eq_bool(b[1] == "", false);
+    assert_eq_bool(chr(0) == "", false);
+    assert_eq_bool("abc" + toString(1) == "abc1", true);
+    str eslesen = "";
+    match (a) { "ab" => { eslesen = "ab"; } _ => { eslesen = "yok"; } }
+    assert_eq_str(eslesen, "yok");
+}
+
+// 40 kez `a = [a, a]` 2^40 yol icerir; `==` paylasilan cifte bir kez bakar.
+func katla(int fark) {
+    var a = [1, fark];
+    for (int i = 0; i < 40; i++) { a = [a, a]; }
+    return a;
+}
+func test_esitlik_paylasimli() {
+    assert_eq_bool(katla(7) == katla(7), true);
+    assert_eq_bool(katla(7) == katla(8), false);
+    json x = {"k": [1, 2]};
+    json y = {"k": [1, 2]};
+    for (int i = 0; i < 40; i++) { x = {"sol": x, "sag": x}; y = {"sol": y, "sag": y}; }
+    assert_eq_bool(x == y, true);
+    assert_eq_bool(x != y, false);
+    // Esik asildiktan sonraki fark da bulunur.
+    array p = []; array q = [];
+    for (int i = 0; i < 10000; i++) { push(p, [i]); push(q, [i]); }
+    assert_eq_bool(p == q, true);
+    q[9999] = [0];
+    assert_eq_bool(p == q, false);
+}
+
 test("kendini iceren deger global'e kopyalanir", "test_dongulu_deger_globale");
 test("300 bin kat ic ice deger global'e kopyalanir", "test_derin_deger_globale");
 test("derin deger thread argumani olur", "test_derin_deger_threade");
@@ -276,4 +319,6 @@ test("paylasilan parca bir kez kopyalanir", "test_paylasimli_deger");
 test("call() C fonksiyonu bulmaz", "test_call_c_fonksiyonu_bulmaz");
 test("toJson derin ve dongulu deger", "test_tojson_derin");
 test("NUL baytli dizgi", "test_nul_bayti");
+test("NUL baytli dizgi sabitle karsilastirma", "test_nul_sabitle");
+test("== cok paylasimli degerde", "test_esitlik_paylasimli");
 test_summary();

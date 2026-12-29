@@ -51,6 +51,26 @@ yerleşiklerle erişilmelidir:
 | `@thread_local int x` | thread başına global (int/float/bool, üst düzey) | aynı test |
 | `thread_lint.cpp` | iki bağlamdan ortak mutex'siz erişilen, en az bir yazmalı global (2026-12-29'dan beri; önce yalnız "işçi atıyor, ana okuyor") | `tests/yaris_denetimi.sh` (59 örnek: yakalanan, temiz ve bilinen kör nokta biçimleri) |
 
+### Yarış belleği neden bozmuyor (2026-12-29)
+
+Kurallar `runtime_bindings.cpp` "PAYLASILAN KAPLAR" yorumunda, kodgen payı `src/aot/llvm_paylasim.cpp`'de:
+
+- **Yazanlar** kabın kilidini alır (adrese göre 64 parça): `push`, `pop`, `remove_at`, `sort`, eleman/anahtar yazma, depo
+  dönüşümü, `StringBuilder`. Yalnız canlı işçi varken (`aot_canli_isci`) ve kap başka thread'e görünebiliyorsa; işçinin
+  kendi kabı ve kontrol noktasındaki kap kilitsiz. Kodgenin satır içi yazma yolları da işçi varken runtime'a gider.
+- **Okuyanlar kilitsiz.** Eski tampon bırakılmaz (geometrik büyüme: toplam en çok 2 kat); yazan önce tamponu, sonra
+  uzunluğu yayınlar, okuyan önce uzunluğu okur. Paylaşılan dizide 32→64 bit genişletme yok, doğrudan kutulu depo.
+- **Kutulu değer** 16 bayt tek komutla okunur/yazılır; etiket bir yazarın, yük ötekinin olamaz.
+
+Reddedilen seçenek: Go'nun "concurrent map writes"i (saptayıp bitirmek). Saptama en iyi çabadır, bozulma saptamadan önce
+olabilir; ayrıca okuyanı da işaretlemek gerekir, yani her okumaya bedel. Seçilen tasarımda okuma bedelsiz.
+
+**Kalan açıklar:** 16 baytlık erişimi AVX'siz x86 ve LSE2'siz ARM atomik saymaz (pratikte tek yol birimi, garanti yok);
+kutusuz dizide satır içi eleman yazma, o anda büyüyen diziye denk gelirse eski tampona gider (güncelleme kaybı, bozulma
+değil); paylaşılan kabın büyümesi eski tamponu süreç sonuna kadar tutar; eklentinin (C) açtığı thread sayaca girmez;
+aynı TLS bağlantısında eşzamanlı okuma **ve** yazma OpenSSL'de yasaktır, korunmaz. Kapı: `tests/yaris_bellek.sh`
+(13 program; eski derleyicide 60 koşumun 49-60'ı düşüyordu, `sil_sirala` hariç).
+
 ### Yarış denetimi nasıl çalışıyor (2026-12-29)
 
 `thread_lint.cpp` programı soyut olarak koşar: önce modüllerin, sonra ana dosyanın üst düzeyi, çağrıların içine girerek.
