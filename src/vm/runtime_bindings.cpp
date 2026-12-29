@@ -1251,6 +1251,61 @@ static void dizi_bellek_hatasi();
 static VMValue dilim_dizi(const ObjDilim *d);  // split dilimleri -> dizi (aot_split'in yaninda)
 static VMValue dilim_dizgi(const ObjDilim *d, long long i);
 
+// KUCUK BLOK HAVUZU (2026-12-29): geri sarmanin biraktigi basliklar ve kucuk
+// dizi tamponlari boy sinifina gore thread'in kendi listesinde bekler, sonraki
+// kurulus oradan alir. Her blok SIRADAN bir malloc blogu: havuzdan cikan her
+// yerde free/realloc edilebilir, baska yoldan gelen de havuza girebilir (boyu
+// en az `n` olsun yeter). Siniflar 16k+8 bayt — glibc parcasinin tam boyu.
+// Sinif basina 1 MB tavan; TULPAR_NO_HAVUZ=1 kapatir (valgrind'de sarkan
+// isaretci gorunsun diye), ASan derlemesinde hep kapali.
+struct Havuz {
+  static const int SINIF = 17;  // 264 bayta kadar
+  void *bas[SINIF];
+  uint32_t bayt[SINIF];
+};
+static thread_local Havuz g_havuz;
+static uint32_t havuz_tavani() {
+#if defined(__SANITIZE_ADDRESS__)
+  return 0;
+#else
+  return getenv("TULPAR_NO_HAVUZ") ? 0 : 1u << 20;
+#endif
+}
+static const uint32_t g_havuz_tavan = havuz_tavani();
+static inline size_t havuz_boyu(size_t n) { return n <= 24 ? 24 : ((n + 7) & ~(size_t)15) + 8; }
+static inline void *havuz_al(size_t n) {
+  n = havuz_boyu(n);
+  const size_t c = n >> 4;
+  if (c < (size_t)Havuz::SINIF && g_havuz.bas[c]) {
+    void *p = g_havuz.bas[c];
+    memcpy(&g_havuz.bas[c], p, sizeof(void *));
+    g_havuz.bayt[c] -= (uint32_t)n;
+    return p;
+  }
+  return malloc(n);
+}
+// `n`: blogun bilinen EN AZ boyu (kapasite * eleman); sinif asagi yuvarlanir.
+static inline void havuz_ver(void *p, size_t n) {
+  if (!p) return;
+  const size_t c = n < 24 ? 0 : (n - 8) >> 4;
+  if (c - 1 < (size_t)(Havuz::SINIF - 1) && g_havuz.bayt[c] < g_havuz_tavan) {
+    memcpy(p, &g_havuz.bas[c], sizeof(void *));
+    g_havuz.bas[c] = p;
+    g_havuz.bayt[c] += (uint32_t)(c << 4) + 8;
+    return;
+  }
+  free(p);
+}
+static void havuzu_bosalt(void) {  // thread biterken
+  for (int c = 0; c < Havuz::SINIF; c++) {
+    while (void *p = g_havuz.bas[c]) {
+      memcpy(&g_havuz.bas[c], p, sizeof(void *));
+      free(p);
+    }
+    g_havuz.bayt[c] = 0;
+  }
+}
+
 static thread_local std::vector<Obj *> g_region;
 // D3 DERINLIK KATMANI (2026-11-30): nokta bolgesindeki her nesne KURULDUGU
 // nokta derinligini (o anki g_arena_checkpoint_top) tasir. Bir nokta geri
@@ -1621,15 +1676,22 @@ static inline void region_free_one(Obj *o) {
   }
   if (o->type == OBJ_OBJECT) {
     ObjObject *x = (ObjObject *)o;
+    size_t boy = sizeof(ObjObject);
     if (!nesne_kalipli(x)) {
       free(x->keys);
-      free(x->values);
+      havuz_ver(x->values, sizeof(VMValue) * (size_t)x->capacity);
+    } else {
+      boy = sizeof(NesneKalip) + sizeof(VMValue) * (size_t)x->capacity;
     }
     if (x->index) obj_index_release(x);
+    havuz_ver(o, boy);
+    return;
   } else if (o->type == OBJ_ARRAY) {
-    free(((ObjArray *)o)->items_);
-    free(((ObjArray *)o)->idata);
-    ((ObjArray *)o)->idata = nullptr;
+    ObjArray *a = (ObjArray *)o;
+    if (a->idata) havuz_ver(a->idata, arr_unboxed_esz(a) * (size_t)a->capacity);
+    else havuz_ver(a->items_, sizeof(VMValue) * (size_t)a->capacity);
+    havuz_ver(o, sizeof(ObjArray));
+    return;
   } else if (o->type == OBJ_STRUCT_ARRAY) {
     // Eleman deposu aot_sarr_push_ptr'de realloc'lu. Eskiden yalniz baslik
     // serbest birakiliyordu: karede kurulan her `P[] tmp` geri sarmada
@@ -2599,7 +2661,7 @@ static void __attribute__((noinline, cold)) dizi_bellek_hatasi() {
 }
 template <bool TAZE = false>
 static inline void *arr_tampon_al(ObjArray *a, size_t nb) {
-  if (!a->obj.arena_allocated) return malloc(nb);
+  if (!a->obj.arena_allocated) return havuz_al(nb);
   return TAZE ? aot_arena_alloc(nb) : kap_tamponu_al((Obj *)a, nb);
 }
 template <bool TAZE = false>
@@ -2662,8 +2724,8 @@ static inline int sayi_deposu(VMValue v) {
   return IS_BOOL(v) && bool_dizi_acik() ? ARR_ELEM_BOOL : 0;
 }
 
-// Bos diziye ilk sayi: 16 int ya da 8 float'lik tampon.
-static const size_t kSayiIlkBayt = 64;
+// Bos diziye ilk sayi: 18 int ya da 9 float'lik tampon (havuz sinifi).
+static const size_t kSayiIlkBayt = 72;
 // Diziye deger ekler (yazma bariyeri cagiranin isi). TAZE: dizi su anki
 // noktada kuruldu (JSON ayristirma) — tampon derinlik sorusu olmadan arenadan.
 template <bool TAZE = false>
@@ -2698,10 +2760,15 @@ static void arr_ekle(ObjArray *a, VMValue item) {
     int cap = kap_ikile(a->capacity);
     if (cap <= a->count) cap = a->count + 1;
     const size_t esz = a->idata ? arr_unboxed_esz(a) : sizeof(VMValue);
+    if (esz * (size_t)cap <= 264) cap = (int)(havuz_boyu(esz * (size_t)cap) / esz);
     void *eski = a->idata ? (void *)a->idata : (void *)a->items_, *yeni;
     if (a->obj.arena_allocated) {
       yeni = arr_tampon_al<TAZE>(a, esz * (size_t)cap);
       if (yeni && a->count > 0) memcpy(yeni, eski, esz * (size_t)a->count);
+    } else if (esz * (size_t)cap <= 264) {
+      yeni = havuz_al(esz * (size_t)cap);
+      if (yeni && a->count > 0) memcpy(yeni, eski, esz * (size_t)a->count);
+      if (yeni) havuz_ver(eski, esz * (size_t)a->capacity);
     } else {
       yeni = realloc(eski, esz * (size_t)cap);
     }
@@ -2723,11 +2790,11 @@ static void arr_ekle(ObjArray *a, VMValue item) {
 
 extern "C" {
 ObjArray *vm_allocate_array_aot_wrapper(void *vm);
-// Literalin kapasitesi: tam boy, ama malloc'un en kucuk blogunu (24 bayt)
-// doldur — sonraki ilk `push` hemen yeniden ayirmasin.
+// Literalin kapasitesi: blogun gercek boyunu doldur (en kucugu 24 bayt) —
+// sonraki ilk `push` hemen yeniden ayirmasin.
 static inline int dizi_kap(int n, size_t esz) {
-  const int en_az = (int)(24 / esz);
-  return n > en_az ? n : en_az;
+  const size_t b = esz * (size_t)n;
+  return b > 256 ? n : (int)(havuz_boyu(b) / esz);
 }
 // `[e0, e1, ...]`: butun degerler hazir; depo tek seferde, tam boyda secilir.
 ObjArray *aot_dizi_kur(const VMValue *v, int n) {
@@ -2741,7 +2808,7 @@ ObjArray *aot_dizi_kur(const VMValue *v, int n) {
   }
   const size_t esz = eb ? arr_unboxed_esz_of(eb) : sizeof(VMValue);
   const int cap = dizi_kap(n, esz);
-  void *p = malloc(esz * (size_t)cap);
+  void *p = havuz_al(esz * (size_t)cap);
   if (!p) return a;
   if (!eb) {
     memcpy(p, v, sizeof(VMValue) * (size_t)n);
@@ -2765,7 +2832,7 @@ ObjArray *aot_dizi_sabit(const void *src, int n, int eb) {
   if (!a || n <= 0) return a;
   const size_t esz = arr_unboxed_esz_of(eb);
   const int cap = dizi_kap(n, esz);
-  if (!(a->idata = (long long *)malloc(esz * (size_t)cap))) return a;
+  if (!(a->idata = (long long *)havuz_al(esz * (size_t)cap))) return a;
   memcpy(a->idata, src, esz * (size_t)n);
   a->elem_bits = eb;
   a->capacity = cap;
@@ -2931,7 +2998,7 @@ static inline void persist_kayit(Obj *o) {
 // cagiran hemen yazar.
 static ObjObject *nesne_kalip_ayir(ObjString **keys, int n, ObjIndex *indeks, bool kalici) {
   const size_t boy = sizeof(NesneKalip) + sizeof(VMValue) * (size_t)n;
-  NesneKalip *k = (NesneKalip *)(kalici ? persist_malloc(boy) : malloc(boy));
+  NesneKalip *k = (NesneKalip *)(kalici ? persist_malloc(boy) : havuz_al(boy));
   if (!k) return nullptr;
   ObjObject *o = &k->o;
   o->obj.type = OBJ_OBJECT;
@@ -3704,6 +3771,7 @@ static void aot_isci_omrunu_bitir(void) {
     c->top = 0;
     arenayi_birak(c->arena);
   }
+  havuzu_bosalt();
 }
 
 // Etkin baglamin acik kontrol noktasi sayisi (A.2 denetimi: coroutine'de
@@ -4926,10 +4994,11 @@ struct ObjIndex {
   struct Slot {
     uint32_t hash;
     int32_t pos1;   // konum + 1; 0: bos (sifirli bellek = bos tablo, calloc)
+    uint64_t onek;  // en cok 7 baytlik anahtarin KENDISI (obj_onek); uzunsa 0
   } slots[1];
 };
 static const int kObjIndexMin = 16;
-static const int32_t kObjIndexBig = 1 << 20; // yuva (8 MB): ustunde x2 buyume
+static const int32_t kObjIndexBig = 1 << 20; // yuva (16 MB): ustunde x2 buyume
 
 // Anahtar karmasi: 8 baytlik adim (2026-12-29; eskiden bayt bayt FNV-1a, 11 harfli anahtarda
 // ~45 cevrim). `*len` girerken dizginin boyu, cikarken anahtarin boyu: gomulu NUL'dan sonrasi
@@ -4949,6 +5018,23 @@ static inline uint64_t obj_karistir(uint64_t a) {
   return a ^ (a >> 29);
 #endif
 }
+// Kisa anahtar (en cok 7 bayt) yuvanin icinde: baytlar + ust baytta boy + 1.
+// Iki sifir-disi onek esitse anahtarlar ESIT — `keys[]` ve dizgi okunmaz (buyuk
+// tabloda aramanin dort onbellek iskasindan ikisi oydu).
+static inline uint64_t obj_onek(const char *s, size_t len) {
+  if (len > 7) return 0;
+  uint64_t x = 0;
+  if (len >= 4) {
+    uint32_t a, b;
+    memcpy(&a, s, 4);
+    memcpy(&b, s + len - 4, 4);
+    x = a | (uint64_t)b << (8 * (len - 4));
+  } else if (len) {
+    x = (unsigned char)s[0] | (uint64_t)(unsigned char)s[len >> 1] << (8 * (len >> 1)) |
+        (uint64_t)(unsigned char)s[len - 1] << (8 * (len - 1));
+  }
+  return x | (uint64_t)(len + 1) << 56;
+}
 // Son harf ayri: `k1230..k1239` gibi ardisik anahtarlar tabloda ayni sayfaya duser (FNV'nin son
 // adimi). Son harf de karistirilinca 1M ardisik anahtarda arama %10 yavasladi (TLB).
 static inline uint32_t obj_key_hash(const char *s, size_t *len) {
@@ -4957,6 +5043,13 @@ static inline uint32_t obj_key_hash(const char *s, size_t *len) {
     if (*len == 0) return 0;
     const size_t n = *len - 1;
     const unsigned char son = (unsigned char)s[n];
+    if (n < 7) {  // kisa anahtar: onegin kendisi karistirilir
+      const uint64_t o = obj_onek(s, n + 1), dolu = o | ~0ull << (8 * n + 7);
+      if (__builtin_expect(((dolu - BIR) & ~dolu & UST) == 0 && son, 1))
+        return ((uint32_t)obj_karistir(o ^ (uint64_t)son << (8 * n)) ^ son) * 16777619u;
+      *len = strlen(s);
+      continue;
+    }
     uint64_t h = (uint64_t)n << 56, x, sifir = son == 0;
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
@@ -5055,9 +5148,12 @@ static void obj_index_insert_h(ObjIndex *ix, const ObjObject *o, int32_t pos,
                                uint32_t h) {
   const char *kc = o->keys[pos]->chars;
   uint32_t m = (uint32_t)ix->cap - 1;
+  size_t kb = 0;  // strcmp boyu, en cok 8
+  while (kb < 8 && kc[kb]) kb++;
+  const uint64_t onek = obj_onek(kc, kb);
   for (uint32_t i = h & m;; i = (i + 1) & m) {
     ObjIndex::Slot &sl = ix->slots[i];
-    if (sl.pos1 == 0) { sl.hash = h; sl.pos1 = pos + 1; return; }
+    if (sl.pos1 == 0) { sl.hash = h; sl.pos1 = pos + 1; sl.onek = onek; return; }
     if (sl.hash == h && strcmp(o->keys[sl.pos1 - 1]->chars, kc) == 0) return; // ilki kalir
   }
 }
@@ -5195,17 +5291,21 @@ static int obj_find_h(const ObjObject *o, const char *key, size_t boy, uint32_t 
     // anahtar bellegi yeniden kullanildi): anahtar METNI her seferinde karsilastirilir, ve
     // indeks yinelenen anahtarin yalniz ilkini tuttugu icin eslesen yuva dogru cevaptir.
     ObjIpucu &ip = g_obj_ipucu;
+    uint64_t onek = obj_onek(key, len);
     if (ip.ix == ix && ip.key == key && ip.yuva < (uint32_t)ix->cap) {
-      const int32_t p1 = ix->slots[ip.yuva].pos1;
-      if (p1 != 0 && obj_key_eq(o->keys[p1 - 1], key, len)) return p1 - 1;
+      const ObjIndex::Slot &sl = ix->slots[ip.yuva];
+      if (sl.pos1 != 0 && sl.onek == onek && (onek || obj_key_eq(o->keys[sl.pos1 - 1], key, len)))
+        return sl.pos1 - 1;
     }
+    const size_t boy0 = len;
     uint32_t h = obj_key_hash(key, &len);
+    if (UNLIKELY(len != boy0)) onek = obj_onek(key, len);  // gomulu NUL
     if (h_out) { *h_out = h; *h_ok = true; }
     uint32_t m = (uint32_t)ix->cap - 1;
     for (uint32_t i = h & m;; i = (i + 1) & m) {
       const ObjIndex::Slot &sl = ix->slots[i];
       if (sl.pos1 == 0) break;
-      if (sl.hash == h && obj_key_eq(o->keys[sl.pos1 - 1], key, len)) {
+      if (sl.hash == h && sl.onek == onek && (onek || obj_key_eq(o->keys[sl.pos1 - 1], key, len))) {
         ip.ix = ix; ip.key = key; ip.yuva = i;
         return sl.pos1 - 1;
       }
@@ -7365,7 +7465,7 @@ VMValue aot_to_json_ptr(VMValue *value_ptr) {
 ObjArray *vm_allocate_array_aot_wrapper(void *vm) {
   if (vm)
     return vm_allocate_array(static_cast<VM *>(vm));
-  ObjArray *arr = static_cast<ObjArray*>(malloc(sizeof(ObjArray)));
+  ObjArray *arr = static_cast<ObjArray*>(havuz_al(sizeof(ObjArray)));
   arr->obj.type = OBJ_ARRAY;
   arr->idata = nullptr;
   arr->obj.arena_allocated = 0;
@@ -7381,7 +7481,7 @@ ObjArray *vm_allocate_array_aot_wrapper(void *vm) {
 ObjObject *vm_allocate_object_aot_wrapper(void *vm) {
   if (vm)
     return vm_allocate_object(static_cast<VM *>(vm));
-  ObjObject *obj = static_cast<ObjObject*>(malloc(sizeof(ObjObject)));
+  ObjObject *obj = static_cast<ObjObject*>(havuz_al(sizeof(ObjObject)));
   obj->obj.type = OBJ_OBJECT;
   obj->obj.arena_allocated = 0;
   obj->obj.struct_tag = 0;
@@ -15794,6 +15894,109 @@ VMValue aot_sort_ptr(VMValue *dizi, VMValue *fnp) {
   return d;
 }
 
+// ANAHTARLA SIRALAMA (2026-12-29): `sort(d, (a, b) => a.yas < b.yas)`,
+// `(a, b) => b.x - a.x`, `(a, b) => a - b`. Karsilastirici yalniz iki elemanin
+// AYNI alanini karsilastiriyorsa her elemanin anahtari bir kez okunur;
+// siralama 64-bit on ek + eski yer uzerinden — kararli siralama tek oldugu
+// icin sonuc birebir ayni. Kosul: butun anahtarlar tek turden (int, NaN'siz
+// float, dizgi), alan her nesnede var; `-` icin fark tasmiyor. Tutmazsa
+// karsilastiricili eski yol (hatasi da onun).
+extern "C++" {
+struct SeqAnahtar { uint64_t k; const ObjString *s; int sira; };
+static inline uint64_t seq_dizgi_oneki(const char *p) {
+  uint64_t k = 0;
+  int i = 0;
+  for (; i < 8 && p[i]; i++) k = k << 8 | (unsigned char)p[i];
+  return i ? k << (8 * (8 - i)) : 0;
+}
+// false: anahtarlar uygun degil. islec: '<', '>' (ters) ya da '-', '~' (ters fark).
+static bool seq_anahtar_cikar(const VMValue &v, int tur, char islec, int i, SeqAnahtar *c) {
+  const bool fark = islec == '-' || islec == '~', ters = islec == '>' || islec == '~';
+  c->s = nullptr;
+  c->sira = i;
+  if ((int)v.type != tur) return false;
+  if (IS_INT(v)) {
+    const int64_t x = AS_INT(v);
+    if (fark && (x >= (1ll << 62) || x <= -(1ll << 62))) return false;
+    c->k = (uint64_t)x ^ (1ull << 63);
+  } else if (IS_FLOAT(v)) {
+    double x = AS_FLOAT(v) + 0.0;  // -0.0 == 0.0
+    if (!(x == x) || (fark && !(x - x == 0))) return false;
+    uint64_t u;
+    memcpy(&u, &x, 8);
+    c->k = u >> 63 ? ~u : u | 1ull << 63;
+  } else {
+    if (fark || !AS_OBJ(v) || !IS_STRING(v)) return false;
+    c->s = AS_STRING(v);
+    c->k = seq_dizgi_oneki(c->s->chars);
+  }
+  if (ters) c->k = ~c->k;
+  return true;
+}
+}  // extern "C++"
+
+VMValue aot_sort_ptr(VMValue *dizi, VMValue *fnp);
+VMValue aot_sort_anahtar_ptr(VMValue *dizi, VMValue *fnp, VMValue *alan, int32_t islec) {
+  static const bool kapali = getenv("TULPAR_NO_ANAHTAR_SIRALA") != nullptr;
+  static const bool bozuk = getenv("TULPAR_ANAHTAR_SIRALA_SINAMA") != nullptr;  // pozitif kontrol
+  const VMValue d = *dizi;
+  ObjArray *a = !kapali && IS_OBJ(d) && AS_OBJ(d) && IS_ARRAY(d) ? AS_ARRAY(d) : nullptr;
+  const int n = a ? a->count : 0;
+  if (n < 2 || (a->idata && (IS_OBJ(*alan) || a->elem_bits == ARR_ELEM_BOOL))) return aot_sort_ptr(dizi, fnp);
+  SeqAnahtar *k = (SeqAnahtar *)malloc((sizeof(SeqAnahtar) + sizeof(VMValue)) * (size_t)n);
+  if (!k) return aot_sort_ptr(dizi, fnp);
+  const ObjString *ad = IS_OBJ(*alan) ? AS_STRING(*alan) : nullptr;
+  ObjString **kalip = nullptr;   // ayni anahtar tablosu: yer bir kez aranir
+  const bool yalniz_int = (islec & 0x100) != 0;
+  islec &= 0xff;
+  int tur = -1, yer = -1, dolu = 0;
+  for (; dolu < n; dolu++) {
+    VMValue v = a->idata ? arr_unboxed_get(a, dolu) : a->items_[dolu];
+    if (ad) {
+      if (!IS_OBJ(v) || !AS_OBJ(v) || !IS_OBJECT(v)) break;
+      ObjObject *o = AS_OBJECT(v);
+      if (!nesne_kalipli(o) || o->keys != kalip || yer >= o->count) {
+        yer = obj_find_h(o, ad->chars, (size_t)ad->length, nullptr, nullptr);
+        kalip = nesne_kalipli(o) ? o->keys : nullptr;
+      }
+      if (yer < 0) break;
+      v = o->values[yer];
+    }
+    if (tur < 0) tur = (int)v.type;
+    if (yalniz_int && !IS_INT(v)) break;
+    if (!seq_anahtar_cikar(v, tur, (char)islec, dolu, &k[dolu])) break;
+  }
+  if (dolu < n) {
+    free(k);
+    return aot_sort_ptr(dizi, fnp);
+  }
+  aot_hata_yeri = nullptr;
+  const bool ters = (islec == '>' || islec == '~') && !bozuk;
+  if (k[0].s)
+    std::sort(k, k + n, [ters](const SeqAnahtar &x, const SeqAnahtar &y) {
+      if (x.k != y.k) return x.k < y.k;
+      const int c = strcmp(x.s->chars, y.s->chars);  // vm_binary_op'un `<`i
+      return c ? (ters ? c > 0 : c < 0) : x.sira < y.sira;
+    });
+  else
+    std::sort(k, k + n, [](const SeqAnahtar &x, const SeqAnahtar &y) {
+      return x.k != y.k ? x.k < y.k : x.sira < y.sira;
+    });
+  // Ayni elemanlarin yeni sirasi: depo turu ve omur degismez, bariyer gerekmez.
+  VMValue *t = (VMValue *)(k + n);
+  if (a->idata) {
+    const size_t esz = arr_unboxed_esz(a);
+    char *p = (char *)a->idata, *y = (char *)t;
+    memcpy(y, p, esz * (size_t)n);
+    for (int i = 0; i < n; i++) memcpy(p + esz * (size_t)i, y + esz * (size_t)k[i].sira, esz);
+  } else {
+    memcpy((void *)t, (const void *)a->items_, sizeof(VMValue) * (size_t)n);
+    for (int i = 0; i < n; i++) a->items_[i] = t[k[i].sira];
+  }
+  free(k);
+  return d;
+}
+
 // sort(P[] d, lambda) hizli yolu: `ham`, `void(sonuc, env, const P *a, const P *b)`
 // — kutulama ve alan adi aramasi yok. Codegen: codegen_struct_sort.
 extern "C++" {
@@ -15921,6 +16124,64 @@ VMValue aot_reduce_ptr(VMValue *dizi, VMValue *fnp, VMValue *ilk) {
   VMValue birikim = *ilk;
   for (long long i = 0; i < seq_uzunluk(d); i++) birikim = h.cagir2(birikim, seq_al(d, i));
   return birikim;
+}
+
+// map/filter/reduce'nin SATIR ICI dongusu (llvm_backend.cpp codegen_seq_lambda):
+// girdi kutusuz int32/double depodayken eleman basina is derlenmis kodda; deposu
+// degisen/tasan/kutulu her durum asagidakilere duser. `i`den sonrasi ayni sirayla
+// burada biter, yani geri cagri her eleman icin yine tam bir kez kosar.
+void aot_seq_ekle_ptr(VMValue *out, VMValue *v, int64_t n) {
+  seq_ekle(out, *v);
+  ObjArray *a = AS_ARRAY(*out);  // map: boy belli, ikiye katlayarak buyume
+  if (n <= a->capacity || n > INT32_MAX || !a->idata || a->obj.arena_allocated ||
+      (a->elem_bits != 32 && a->elem_bits != ARR_ELEM_F64))
+    return;
+  if (void *y = realloc(a->idata, arr_unboxed_esz(a) * (size_t)n)) {
+    a->idata = (long long *)y;
+    a->capacity = (int)n;
+  }
+}
+void aot_map_devam_ptr(VMValue *out, VMValue *d, VMValue *fn, int64_t i) {
+  const SeqHedef h(*fn, 1);
+  for (; i < seq_uzunluk(*d); i++) seq_ekle(out, h.cagir1(seq_al(*d, i)));
+}
+void aot_filter_devam_ptr(VMValue *out, VMValue *d, VMValue *fn, int64_t i) {
+  const SeqHedef h(*fn, 1);
+  for (; i < seq_uzunluk(*d); i++) {
+    VMValue x = seq_al(*d, i);
+    if (seq_dogru(h.cagir1(x))) seq_ekle(out, x);
+  }
+}
+void aot_reduce_devam_ptr(VMValue *birikim, VMValue *d, VMValue *fn, int64_t i) {
+  const SeqHedef h(*fn, 2);
+  for (; i < seq_uzunluk(*d); i++) *birikim = h.cagir2(*birikim, seq_al(*d, i));
+}
+
+// HAM MATRIS DONGUSU'nun sinavi (llvm_backend.cpp ham_dongu_uret): [lo, hi)
+// araligindaki okumalar `eb` deposunda ve sinirda mi? Evet: bicim 0 `d[k]` ve
+// 1 `d[s][k]` icin eleman deposu, 2 `d[k][s]` icin satir tablosu; hayir: null
+// (dongunun eski kopyasi kosar).
+static inline const ObjArray *ham_satir(const VMValue &v, int eb) {
+  if (!IS_OBJ(v) || !AS_OBJ(v) || !IS_ARRAY(v)) return nullptr;
+  const ObjArray *a = AS_ARRAY(v);
+  return a->idata && a->elem_bits == eb ? a : nullptr;
+}
+const void *aot_ham_sina(const VMValue *d, int64_t lo, int64_t hi, int64_t s, int32_t bicim, int32_t eb) {
+  static const bool bozuk = getenv("TULPAR_HAM_MATRIS_SINAMA") != nullptr;  // pozitif kontrol
+  if (lo < 0 && !bozuk) return nullptr;
+  if (bicim == 0) {
+    const ObjArray *a = ham_satir(*d, eb);
+    return a && (hi <= a->count || bozuk) ? a->idata : nullptr;
+  }
+  if (!IS_OBJ(*d) || !AS_OBJ(*d) || !IS_ARRAY(*d)) return nullptr;
+  const ObjArray *m = AS_ARRAY(*d);
+  if (m->idata) return nullptr;
+  if (bicim == 1) {
+    if (s < 0 || s >= m->count) return nullptr;
+    const ObjArray *a = ham_satir(m->items_[s], eb);
+    return a && (hi <= a->count || bozuk) ? a->idata : nullptr;
+  }
+  return hi <= m->count ? m->items_ : nullptr;  // satirlar tur basinda sinanir
 }
 
 #ifdef __cplusplus

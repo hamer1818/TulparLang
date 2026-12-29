@@ -73,7 +73,7 @@ bool firlatabilir(const char *ad) {
       "aot_sarr_remove_at", "aot_math_mod_ptr",   "aot_dilim_index",
       // Geri cagri yapar ama yeri giriste alip siler (runtime_bindings.cpp).
       "aot_sort_ptr",      "aot_map_ptr",         "aot_filter_ptr",
-      "aot_sort_struct_ptr",
+      "aot_sort_struct_ptr", "aot_sort_anahtar_ptr",
       "aot_reduce_ptr",
       "tulpar.pin_get",    "tulpar.pin_set",      "tulpar.sfa_get",
       "tulpar.sfa_set"};
@@ -1008,7 +1008,18 @@ static std::unordered_map<std::string, DataType> &satir_ipucu() {
   static std::unordered_map<std::string, DataType> s;
   return s;
 }
+// `str c = t[i]` / `for (c in t)`: tek harf tutan adlar (yalniz ipucu; bkz.
+// emit_metin_kiyas).
+static std::unordered_set<std::string> &harf_adlari() {
+  static std::unordered_set<std::string> s;
+  return s;
+}
 static int satir_ipucu_topla(ASTNode_C *n, void *) {
+  if (n->name && ((n->type == AST_FOR_IN && n->iterable) ||
+                  ((n->type == AST_VARIABLE_DECL || (n->type == AST_ASSIGNMENT && !n->left)) && n->right &&
+                   n->right->type == AST_ARRAY_ACCESS && n->right->index &&
+                   n->right->index->type != AST_STRING_LITERAL)))
+    harf_adlari().insert(n->name);
   if (n->type == AST_VARIABLE_DECL && n->name && n->row_type != TYPE_UNKNOWN)
     satir_ipucu()[n->name] = n->row_type;
   return 1;
@@ -4510,6 +4521,10 @@ static int sort_ham_gez(ASTNode_C *n, void *p) {
   return 1;
 }
 
+// En son uretilen lambda'nin islevi ve ortami (AST_LAMBDA doldurur).
+static struct { LLVMValueRef fn, env; } g_son_lambda;
+
+static LLVMValueRef codegen_seq_lambda(LLVMBackend *backend, ASTNode_C *node, const char *ad);
 static LLVMValueRef codegen_struct_sort(LLVMBackend *backend, ASTNode_C *node) {
   if (node->argument_count != 2) return nullptr;
   ASTNode_C *lam = node->arguments[1];
@@ -4561,6 +4576,64 @@ static LLVMValueRef codegen_struct_sort(LLVMBackend *backend, ASTNode_C *node) {
   if (!fn) {
     LLVMTypeRef pt[] = {backend->ptr_type, backend->ptr_type, backend->ptr_type, backend->ptr_type};
     fn = LLVMAddFunction(backend->module, "aot_sort_struct_ptr",
+                         llvm_make_vmvalue_func_type(backend, pt, 4, 0));
+  }
+  return llvm_call_vmvalue_func(backend, fn, args, 4, "sort.res");
+}
+
+// `sort(d, (a, b) => a.yas < b.yas)` / `b.x - a.x` / `a - b`: iki elemanin ayni
+// alanini (ya da kendisini) karsilastiran lambda. Runtime anahtarlari bir kez
+// okuyup siralar; anahtarlar uygun degilse lambda'li eski yol (kosullar
+// aot_sort_anahtar_ptr'de).
+static LLVMValueRef codegen_anahtar_sort(LLVMBackend *backend, ASTNode_C *node) {
+  if (node->argument_count != 2 || node->receiver || node->argument_names) return nullptr;
+  ASTNode_C *lam = node->arguments[1];
+  if (!lam || lam->type != AST_LAMBDA || lam->param_count != 2 || !lam->body) return nullptr;
+  const char *ad[2];
+  int islec = 0;
+  for (int i = 0; i < 2; i++) {
+    ASTNode_C *pr = lam->parameters[i];
+    if (!pr || !pr->name || pr->init || (pr->data_type != TYPE_UNKNOWN && pr->data_type != TYPE_INT))
+      return nullptr;
+    if (pr->data_type == TYPE_INT) islec |= 0x100;  // yalniz int anahtar (parametre donusumu)
+    ad[i] = pr->name;
+  }
+  ASTNode_C *g = lam->body;
+  if (g->type == AST_BLOCK && g->statement_count == 1 && g->statements[0]->type == AST_RETURN)
+    g = g->statements[0]->return_value;
+  if (!g || g->type != AST_BINARY_OP || strcmp(ad[0], ad[1]) == 0 ||
+      (g->op != TOKEN_LESS && g->op != TOKEN_GREATER && g->op != TOKEN_MINUS))
+    return nullptr;
+  auto yol = [&](ASTNode_C *n, const char **alan) {
+    *alan = nullptr;
+    const char *k = nullptr;
+    if (n && n->type == AST_IDENTIFIER) k = n->name;
+    if (n && n->type == AST_ARRAY_ACCESS && n->index && n->index->type == AST_STRING_LITERAL) {
+      k = n->left ? (n->left->type == AST_IDENTIFIER ? n->left->name : nullptr) : n->name;
+      *alan = n->index->value.string_value;
+      if (!*alan) return -1;
+    }
+    return !k ? -1 : strcmp(k, ad[0]) == 0 ? 0 : strcmp(k, ad[1]) == 0 ? 1 : -1;
+  };
+  const char *a1, *a2;
+  const int p1 = yol(g->left, &a1), p2 = yol(g->right, &a2);
+  if (p1 < 0 || p2 < 0 || p1 == p2 || !a1 != !a2 || (a1 && strcmp(a1, a2) != 0)) return nullptr;
+  if ((islec & 0x100) && a1) return nullptr;
+  const bool ters = (p1 == 1) != (g->op == TOKEN_GREATER);
+  islec |= g->op == TOKEN_MINUS ? (ters ? '~' : '-') : ters ? '>' : '<';
+  LLVMValueRef args[4];
+  for (int i = 0; i < 3; i++) {
+    args[i] = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "sort.arg");
+    LLVMValueRef v = i < 2 ? codegen_expression(backend, node->arguments[i])
+                     : a1  ? codegen_expression(backend, (g->left->index))
+                           : llvm_vm_val_int(backend, 0);
+    LLVMBuildStore(backend->builder, v, args[i]);
+  }
+  args[3] = LLVMConstInt(backend->int32_type, (unsigned)islec, 0);
+  LLVMValueRef fn = LLVMGetNamedFunction(backend->module, "aot_sort_anahtar_ptr");
+  if (!fn) {
+    LLVMTypeRef pt[] = {backend->ptr_type, backend->ptr_type, backend->ptr_type, backend->int32_type};
+    fn = LLVMAddFunction(backend->module, "aot_sort_anahtar_ptr",
                          llvm_make_vmvalue_func_type(backend, pt, 4, 0));
   }
   return llvm_call_vmvalue_func(backend, fn, args, 4, "sort.res");
@@ -10392,8 +10465,31 @@ static LLVMValueRef emit_metin_kiyas(LLVMBackend *backend, ASTNode_C *n) {
   if (!xv) xv = llvm_vm_val_int(backend, 0);
   LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(b));
   LLVMBasicBlockRef degil = append_bb(backend, fn, "mg.degil");
-  LLVMValueRef o = emit_dizgi_mi(backend, xv, nullptr, degil);
   Birlestir s(backend);
+  if (x->type == AST_IDENTIFIER && harf_adlari().count(x->name)) {
+    // Paylasilan tek harf tablosuna (aot_tek_harf) isaret ediyorsa harf
+    // ADRESTEN okunur: bellek yok, LLVM kiyas zincirini tek dala indirir.
+    LLVMBasicBlockRef bb_obj = append_bb(backend, fn, "mg.t1"), bb_tab = append_bb(backend, fn, "mg.t2"),
+                      bb_gen = append_bb(backend, fn, "mg.t3");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildExtractValue(b, xv, 0, "mg.tag"),
+                                     LLVMConstInt(backend->int32_type, 4 /* VM_VAL_OBJ */, 0), "mg.isobj"),
+                    bb_obj, bb_gen);
+    LLVMPositionBuilderAtEnd(b, bb_obj);
+    LLVMValueRef taban = llvm_extract_vm_val_int(backend, emit_tek_harf(backend, k(0)));
+    LLVMValueRef fark = LLVMBuildSub(b, llvm_extract_vm_val_int(backend, xv), taban, "mg.fark");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, fark, k(kTekHarfBoy * (kTekHarfBos + 1)), "mg.tabloda"),
+                    bb_tab, bb_gen);
+    LLVMPositionBuilderAtEnd(b, bb_tab);
+    LLVMValueRef kod = LLVMBuildExactUDiv(b, fark, k(kTekHarfBoy), "mg.kod");
+    if (esitlik && l0) {  // "" (256) hicbir harfe esit degil
+      s.ekle(kiyas(LLVMBuildShl(b, kod, k(1), "mg.b2"), k(l0 * 2 + (ln > 1 ? 1 : 0))));
+    } else {
+      kod = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntEQ, kod, k(kTekHarfBos), "mg.bos"), k(0), kod, "mg.kb");
+      s.ekle(kiyas(LLVMBuildShl(b, kod, k(1), "mg.b2"), k(l0 * 2 + (ln > 1 ? 1 : 0))));
+    }
+    LLVMPositionBuilderAtEnd(b, bb_gen);
+  }
+  LLVMValueRef o = emit_dizgi_mi(backend, xv, nullptr, degil);
   // Ilk harf farkliysa karar verildi; ayniysa ikinciye / strcmp'e bak.
   LLVMValueRef c0 = emit_dizgi_bayt(backend, o, k(0));
   if (l0 == 0) {
@@ -10452,6 +10548,92 @@ static LLVMValueRef codegen_struct_field_raw(LLVMBackend *backend, ASTNode_C *no
   if (!p) return nullptr;
   *ty = t == NUM_FLOAT ? INFERRED_FLOAT : t == NUM_INT ? INFERRED_INT : INFERRED_BOOL;
   return struct_field_load_value(backend, st, p, fi, arr ? "sarr.field" : "struct.field");
+}
+
+// HAM ERISIM (bkz. ham_dongu_uret): sinavi dongu basinda yapilmis okuma.
+struct HamErisim {
+  ASTNode_C *dugum;
+  int bicim;              // 0: a[k], 1: d[i][k], 2: d[k][j]
+  DataType tur;           // TYPE_ARRAY_INT / TYPE_ARRAY_FLOAT
+  const char *ad;
+  ASTNode_C *sabit;       // bicim 1/2'de dongude degismeyen indeks
+  long long kay;          // k + kay
+  LLVMValueRef taban;     // eleman deposu ya da (bicim 2) satir tablosu
+  LLVMValueRef sutun;     // bicim 2: j
+  LLVMValueRef satir;     // bicim 2: bu turun satirinin deposu (ham_tur_basi)
+};
+struct HamDongu {
+  ASTNode_C *dongu;
+  const char *ivar;
+  LLVMBasicBlockRef vazgec;   // satir beklenen depoda degil: genel kopya k'dan surdurur
+  std::vector<HamErisim> e;
+};
+static HamDongu *g_ham = nullptr;
+static const HamErisim *ham_bul(ASTNode_C *n) {
+  if (g_ham)
+    for (const HamErisim &h : g_ham->e)
+      if (h.dugum == n) return &h;
+  return nullptr;
+}
+static LLVMValueRef ham_oku(LLVMBackend *backend, const HamErisim *h) {
+  LLVMBuilderRef b = backend->builder;
+  LLVMTypeRef i64 = backend->int_type;
+  LLVMValueRef k = LLVMBuildLoad2(b, i64, get_local_native(backend, g_ham->ivar), "ham.k");
+  if (h->kay) k = LLVMBuildNSWAdd(b, k, LLVMConstInt(i64, (unsigned long long)h->kay, 1), "ham.i");
+  LLVMValueRef taban = h->taban;
+  if (h->bicim == 2) {
+    taban = h->satir;
+    k = h->sutun;
+  }
+  const bool in = h->tur == TYPE_ARRAY_INT;
+  LLVMTypeRef et = in ? backend->int32_type : backend->float_type;
+  LLVMValueRef v = LLVMBuildLoad2(b, et, LLVMBuildInBoundsGEP2(b, et, taban, &k, 1, "ham.ep"), "ham.e");
+  llvm_tbaa_tag(backend, v, 1);
+  return in ? LLVMBuildSExt(b, v, i64, "ham.sx") : v;
+}
+
+// Tur basi (govdenin hicbir yan etkisi yokken): `d[k][j]`nin satiri bu turda
+// beklenen depoda ve `j` sinirda mi? Degilse genel kopyaya gec.
+static void ham_tur_basi(LLVMBackend *backend, ASTNode_C *dongu) {
+  if (!g_ham || g_ham->dongu != dongu) return;
+  static const bool bozuk = getenv("TULPAR_HAM_MATRIS_SINAMA") != nullptr;  // pozitif kontrol
+  LLVMBuilderRef b = backend->builder;
+  LLVMTypeRef i32t = backend->int32_type, i64 = backend->int_type;
+  auto dal = [&](LLVMValueRef k) {
+    LLVMBasicBlockRef e = append_bb(backend, backend->current_function, "ham.t");
+    set_branch_weights(backend, LLVMBuildCondBr(b, k, e, g_ham->vazgec), 2000, 1);
+    LLVMPositionBuilderAtEnd(b, e);
+  };
+  for (HamErisim &h : g_ham->e) {
+    if (h.bicim != 2) continue;
+    LLVMValueRef k = LLVMBuildLoad2(b, i64, get_local_native(backend, g_ham->ivar), "ham.k");
+    if (h.kay) k = LLVMBuildNSWAdd(b, k, LLVMConstInt(i64, (unsigned long long)h.kay, 1), "ham.i");
+    LLVMValueRef sat = LLVMBuildLoad2(
+        b, backend->vm_value_type,
+        LLVMBuildInBoundsGEP2(b, backend->vm_value_type, h.taban, &k, 1, "ham.sp"), "ham.s");
+    llvm_tbaa_tag(backend, sat, 1);
+    dal(LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildExtractValue(b, sat, 0, "ham.tag"),
+                      LLVMConstInt(i32t, 4 /* VM_VAL_OBJ */, 0), "ham.obj"));
+    LLVMValueRef o = llvm_extract_vm_val_ptr(backend, sat);
+    auto alan = [&](LLVMTypeRef t, unsigned n) {
+      LLVMValueRef v = LLVMBuildLoad2(b, t, LLVMBuildStructGEP2(b, backend->obj_array_type, o, n, "ham.p"), "ham.f");
+      llvm_tbaa_tag(backend, v, 0);
+      return v;
+    };
+    dal(LLVMBuildICmp(b, LLVMIntEQ,
+                      llvm_load_obj_type(backend, LLVMBuildStructGEP2(b, backend->obj_array_type, o, 0, "ham.tp"),
+                                         "ham.ot"),
+                      llvm_obj_type_const(backend, 1 /* OBJ_ARRAY */), "ham.arr"));
+    h.satir = alan(backend->ptr_type, 5);
+    dal(LLVMBuildIsNotNull(b, h.satir, "ham.kutusuz"));   // idata dolu olmadan elem_bits anlamsiz
+    LLVMValueRef c = LLVMBuildICmp(
+        b, LLVMIntEQ, alan(i32t, 6),
+        LLVMConstInt(i32t, (unsigned long long)(long long)(h.tur == TYPE_ARRAY_INT ? 32 : -64), 1), "ham.eb");
+    if (!bozuk)
+      c = LLVMBuildAnd(b, c, LLVMBuildICmp(b, LLVMIntULT, h.sutun, LLVMBuildSExt(b, alan(i32t, 2), i64, "ham.c"),
+                                           "ham.in"), "ham.k2");
+    dal(c);
+  }
 }
 
 TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
@@ -10552,6 +10734,11 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
     // yani statik olarak int diyemeyiz.
     //
     // Float dongu surumunun hizli govdesi: plandaki erisim ham double.
+    if (const HamErisim *h = ham_bul(node)) {
+      result.value = ham_oku(backend, h);
+      result.type = h->tur == TYPE_ARRAY_INT ? INFERRED_INT : INFERRED_FLOAT;
+      return result;
+    }
     {
       int fk = fv_find_access(node);
       if (fk >= 0) {
@@ -14905,6 +15092,9 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
 
   case AST_ARRAY_ACCESS: {
     if (LLVMValueRef mg = emit_harf_degeri(backend, node)) return mg;
+    if (const HamErisim *h = ham_bul(node))
+      return h->tur == TYPE_ARRAY_INT ? llvm_vm_val_int_val(backend, ham_oku(backend, h))
+                                      : llvm_build_vm_val_float(backend, ham_oku(backend, h));
     // Float dongu surumunun hizli govdesi: plandaki erisim tek GEP + double
     // load, sabit FLOAT etiketli. Indeks ifadesi URETILMIYOR — afin ve saf
     // (plan: yalniz ad/sabit/+ - *), degeri B + j olarak elde.
@@ -16437,10 +16627,36 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       LLVMValueRef arg_void = LLVMBuildBitCast(
           backend->builder, arg_ptr, backend->ptr_type, "len_arg_ptr");
       LLVMValueRef args[] = {arg_void};
-      LLVMValueRef result = LLVMBuildCall2(
-          backend->builder, LLVMGlobalGetValueType(backend->func_aot_len),
-          backend->func_aot_len, args, 1, "len_result");
-      return llvm_vm_val_int_val(backend, result);
+      // Dizi: cagrisiz, sayac basliktan (aot_len ile ayni deger).
+      LLVMBuilderRef b = backend->builder;
+      LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(b));
+      LLVMBasicBlockRef bb_obj = append_bb(backend, fn, "len.obj");
+      LLVMBasicBlockRef bb_dizi = append_bb(backend, fn, "len.dizi");
+      LLVMBasicBlockRef bb_genel = append_bb(backend, fn, "len.genel");
+      LLVMBuildCondBr(b,
+                      LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildExtractValue(b, arg, 0, "len.tag"),
+                                    LLVMConstInt(backend->int32_type, 4 /* VM_VAL_OBJ */, 0),
+                                    "len.isobj"),
+                      bb_obj, bb_genel);
+      LLVMPositionBuilderAtEnd(b, bb_obj);
+      LLVMValueRef o = llvm_extract_vm_val_ptr(backend, arg);
+      LLVMValueRef ot = llvm_load_obj_type(
+          backend, LLVMBuildStructGEP2(b, backend->obj_array_type, o, 0, "len.tp"), "len.ot");
+      LLVMBuildCondBr(b,
+                      LLVMBuildICmp(b, LLVMIntEQ, ot, llvm_obj_type_const(backend, 1 /* OBJ_ARRAY */),
+                                    "len.arr"),
+                      bb_dizi, bb_genel);
+      Birlestir bir(backend);
+      LLVMPositionBuilderAtEnd(b, bb_dizi);
+      LLVMValueRef cn = LLVMBuildLoad2(
+          b, backend->int32_type, LLVMBuildStructGEP2(b, backend->obj_array_type, o, 2, "len.cp"),
+          "len.cnt");
+      llvm_tbaa_tag(backend, cn, 0);
+      bir.ekle(LLVMBuildSExt(b, cn, backend->int_type, "len.n"));
+      LLVMPositionBuilderAtEnd(b, bb_genel);
+      bir.ekle(LLVMBuildCall2(b, LLVMGlobalGetValueType(backend->func_aot_len),
+                              backend->func_aot_len, args, 1, "len_result"));
+      return llvm_vm_val_int_val(backend, bir.bitir());
     }
 
     // length(value) -> int (alias for len)
@@ -16929,8 +17145,11 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
       return llvm_call_vmvalue_func(backend, backend->func_aot_chr, args, 1,
                                     "chr_res");
     }
-    if (strcmp(bi_name, "sort") == 0)
+    if (strcmp(bi_name, "sort") == 0) {
       if (LLVMValueRef r = codegen_struct_sort(backend, node)) return r;
+      if (LLVMValueRef r = codegen_anahtar_sort(backend, node)) return r;
+    }
+    if (LLVMValueRef r = codegen_seq_lambda(backend, node, bi_name)) return r;
     if (*bi_name) {
       if (const TabloBuiltin *sb = std_builtin_lookup(bi_name)) {
         LLVMValueRef sb_fn = LLVMGetNamedFunction(backend->module, sb->sym);
@@ -19073,6 +19292,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
         env_val = LLVMConstNull(backend->ptr_type);
       }
     }
+    g_son_lambda = {func, env_val};
     LLVMValueRef arity_val = LLVMConstInt(backend->int32_type, user_param_count, 0);
     LLVMValueRef create_args[] = {void_func_ptr, env_val, arity_val};
     LLVMValueRef closure_ptr = LLVMBuildCall2(
@@ -20102,6 +20322,718 @@ static bool metin_dongusu_uret(LLVMBackend *backend, ASTNode_C *node) {
   if (g_acik_metin.size() == once) return false;
   codegen_statement(backend, node);
   g_acik_metin.resize(once);
+  return true;
+}
+
+// `map(d, x => ..)`, `filter`, `reduce`: geri cagri cagri yerinde yazili lambda ise
+// dongu burada uretilir ve lambda DOGRUDAN cagrilir (LLVM satir icine alir).
+// Runtime dongusu eleman basina kutulu bir dolayli cagri yapiyordu.
+//
+// Yalniz girdi kutusuz int32 ya da double depodayken; o an baska her sey
+// (kutulu/dizgi/64 bit/struct dizisi, dizi olmayan) eski islev. Kosul HER
+// elemanda yeniden sinanir (lambda diziyi degistirebilir); bozulursa kalan
+// elemanlar `aot_*_devam_ptr`de ayni sirayla biter. Sonuc dizisi lambda'ya
+// gorunmez, sayaci/deposu bu yuzden yazmacta tutulur.
+// TULPAR_NO_SEQ_SATIRICI=1 kapatir.
+static LLVMValueRef codegen_seq_lambda(LLVMBackend *backend, ASTNode_C *node, const char *ad) {
+  static const bool kapali = getenv("TULPAR_NO_SEQ_SATIRICI") != nullptr;
+  const bool azalt = strcmp(ad, "reduce") == 0, esle = strcmp(ad, "map") == 0;
+  if (kapali || (!azalt && !esle && strcmp(ad, "filter") != 0)) return nullptr;
+  const int nd = azalt ? 2 : 1;   // lambda parametre sayisi
+  if (node->argument_count != nd + 1) return nullptr;
+  ASTNode_C *lam = node->arguments[1];
+  if (!lam || lam->type != AST_LAMBDA || lam->param_count != nd || !lam->body || lam->is_async)
+    return nullptr;
+  for (int i = 0; i < nd; i++)
+    if (!lam->parameters[i] || lam->parameters[i]->init) return nullptr;
+
+  LLVMBuilderRef b = backend->builder;
+  LLVMTypeRef vt = backend->vm_value_type, i32t = backend->int32_type, i64 = backend->int_type,
+              pt = backend->ptr_type;
+  auto yuva = [&](LLVMTypeRef t, const char *n) { return llvm_build_alloca_at_entry(backend, t, n); };
+  LLVMValueRef d_y = yuva(vt, "seq.d"), f_y = yuva(vt, "seq.f"), ilk_y = yuva(vt, "seq.ilk");
+  LLVMBuildStore(b, codegen_expression(backend, node->arguments[0]), d_y);
+  g_son_lambda = {nullptr, nullptr};
+  LLVMValueRef fv = codegen_expression(backend, lam);
+  const LLVMValueRef lfn = g_son_lambda.fn, env = g_son_lambda.env;
+  LLVMBuildStore(b, fv, f_y);
+  if (azalt) LLVMBuildStore(b, codegen_expression(backend, node->arguments[2]), ilk_y);
+
+  LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(b));
+  auto blok = [&](const char *n) { return append_bb(backend, fn, n); };
+  auto git = [&](LLVMBasicBlockRef bb) { LLVMPositionBuilderAtEnd(b, bb); };
+  auto k32 = [&](long long v) { return LLVMConstInt(i32t, (unsigned long long)v, 1); };
+  auto esit = [&](LLVMValueRef x, LLVMValueRef y) { return LLVMBuildICmp(b, LLVMIntEQ, x, y, "seq.eq"); };
+  auto alan = [&](LLVMValueRef o, LLVMTypeRef t, unsigned k) {
+    LLVMValueRef v = LLVMBuildLoad2(b, t, LLVMBuildStructGEP2(b, backend->obj_array_type, o, k, "seq.p"), "seq.a");
+    llvm_tbaa_tag(backend, v, 0);
+    return v;
+  };
+  auto runtime = [&](const char *sym) {   // void (ptr, ptr, ptr, i64)
+    LLVMValueRef r = LLVMGetNamedFunction(backend->module, sym);
+    LLVMTypeRef p4[] = {pt, pt, pt, i64};
+    return r ? r : LLVMAddFunction(backend->module, sym, LLVMFunctionType(backend->void_type, p4, 4, 0));
+  };
+  auto cagir = [&](LLVMValueRef f, LLVMValueRef *a, unsigned n) {
+    LLVMBuildCall2(b, LLVMGlobalGetValueType(f), f, a, n, "");
+  };
+
+  LLVMBasicBlockRef b_nesne = blok("seq.nesne"), b_dizi = blok("seq.dizi"), b_i32 = blok("seq.i32"),
+                    b_f64mu = blok("seq.f64mu"), b_f64 = blok("seq.f64"), b_eski = blok("seq.eski");
+  Birlestir s(backend);
+  LLVMValueRef dv = LLVMBuildLoad2(b, vt, d_y, "seq.dv");
+  LLVMBuildCondBr(b, esit(LLVMBuildExtractValue(b, dv, 0, "seq.tag"), k32(4 /* VM_VAL_OBJ */)), b_nesne, b_eski);
+  git(b_nesne);
+  LLVMValueRef d = llvm_extract_vm_val_ptr(backend, dv);
+  LLVMValueRef ot = llvm_load_obj_type(
+      backend, LLVMBuildStructGEP2(b, backend->obj_array_type, d, 0, "seq.tp"), "seq.t");
+  LLVMBuildCondBr(b, esit(ot, llvm_obj_type_const(backend, 1 /* OBJ_ARRAY */)), b_dizi, b_eski);
+  git(b_dizi);
+  LLVMValueRef dolu = LLVMBuildIsNotNull(b, alan(d, pt, 5), "seq.dolu"), eb = alan(d, i32t, 6);
+  LLVMBuildCondBr(b, LLVMBuildAnd(b, dolu, esit(eb, k32(32)), "seq.k"), b_i32, b_f64mu);
+  git(b_f64mu);
+  LLVMBuildCondBr(b, LLVMBuildAnd(b, dolu, esit(eb, k32(kArrElemF64)), "seq.k"), b_f64, b_eski);
+
+  // out: sonuc dizisinin yazmactaki hali (data32/data64'ten biri dolu).
+  LLVMValueRef o_data = yuva(pt, "seq.od"), o_tur = yuva(i32t, "seq.ot"), o_say = yuva(i64, "seq.on"),
+               o_kap = yuva(i64, "seq.ok"), i_y = yuva(i64, "seq.i"), acc = yuva(vt, "seq.acc");
+  LLVMValueRef out_y = yuva(vt, "seq.out"), gec_y = yuva(vt, "seq.gec");   // runtime'a giden kopyalar
+  LLVMValueRef a_y = yuva(vt, "seq.a0"), x_y = yuva(vt, "seq.a1"), r_y = yuva(vt, "seq.r");
+
+  for (int tur = 0; tur < 2; tur++) {
+    const bool f64 = tur == 1;
+    git(f64 ? b_f64 : b_i32);
+    LLVMValueRef o = nullptr;
+    if (azalt) {
+      LLVMBuildStore(b, LLVMBuildLoad2(b, vt, ilk_y, "seq.ilk"), acc);
+    } else {
+      LLVMValueRef bos[] = {LLVMConstNull(pt)};
+      o = LLVMBuildCall2(b, LLVMGlobalGetValueType(backend->func_vm_allocate_array),
+                         backend->func_vm_allocate_array, bos, 1, "seq.out");
+      LLVMBuildStore(b, llvm_build_vm_val_obj(backend, o), out_y);
+      LLVMBuildStore(b, LLVMConstNull(pt), o_data);
+      LLVMBuildStore(b, k32(0), o_tur);
+      LLVMBuildStore(b, LLVMConstInt(i64, 0, 0), o_say);
+      LLVMBuildStore(b, LLVMConstInt(i64, 0, 0), o_kap);
+    }
+    LLVMBuildStore(b, LLVMConstInt(i64, 0, 0), i_y);
+    LLVMBasicBlockRef b_kos = blok("seq.kos"), b_tur = blok("seq.tur"), b_govde = blok("seq.govde"),
+                      b_art = blok("seq.art"), b_devam = blok("seq.devam"), b_bit = blok("seq.bit");
+    LLVMBuildBr(b, b_kos);
+    git(b_kos);
+    LLVMValueRef i = LLVMBuildLoad2(b, i64, i_y, "seq.i");
+    LLVMValueRef n = LLVMBuildSExt(b, alan(d, i32t, 2), i64, "seq.n");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntSLT, i, n, "seq.lt"), b_tur, b_bit);
+    git(b_tur);
+    LLVMValueRef data = alan(d, pt, 5);
+    LLVMValueRef depo = LLVMBuildAnd(b, LLVMBuildIsNotNull(b, data, "seq.dolu"),
+                                     esit(alan(d, i32t, 6), k32(f64 ? kArrElemF64 : 32)), "seq.k");
+    // Pozitif kontrol (tests/dongu_surum_rastgele.py): genisleme gorulmez.
+    static const bool bozuk = getenv("TULPAR_SEQ_SATIRICI_SINAMA") != nullptr;
+    if (bozuk) depo = LLVMBuildIsNotNull(b, data, "seq.k");
+    set_branch_weights(backend, LLVMBuildCondBr(b, depo, b_govde, b_devam), 2000, 1);
+    git(b_govde);
+    LLVMTypeRef et = f64 ? backend->float_type : i32t;
+    LLVMValueRef e = LLVMBuildLoad2(b, et, LLVMBuildGEP2(b, et, data, &i, 1, "seq.ep"), "seq.e");
+    llvm_tbaa_tag(backend, e, 1);
+    LLVMValueRef x = f64 ? llvm_build_vm_val_float(backend, e)
+                         : llvm_vm_val_int_val(backend, LLVMBuildSExt(b, e, i64, "seq.sx"));
+    LLVMBuildStore(b, x, x_y);
+    LLVMBuildStore(b, llvm_vm_val_int(backend, 0), r_y);
+    if (azalt) LLVMBuildStore(b, LLVMBuildLoad2(b, vt, acc, "seq.acc"), a_y);
+    LLVMValueRef la[] = {r_y, env, azalt ? a_y : x_y, x_y};
+    cagir(lfn, la, azalt ? 4 : 3);
+    LLVMValueRef r = LLVMBuildLoad2(b, vt, r_y, "seq.r");
+    if (azalt) {
+      LLVMBuildStore(b, r, acc);
+      LLVMBuildBr(b, b_art);
+    } else {
+      LLVMValueRef ek = x;
+      if (!esle) {   // seq_dogru: bool ise 32 bit alan, degilse yukun tamami
+        LLVMValueRef yuk = llvm_extract_vm_val_int(backend, r);
+        LLVMValueRef bl = LLVMBuildAnd(b, yuk, LLVMConstInt(i64, 0xFFFFFFFFull, 0), "seq.b32");
+        LLVMValueRef v = LLVMBuildSelect(
+            b, esit(LLVMBuildExtractValue(b, r, 0, "seq.rt"), k32(2 /* VM_VAL_BOOL */)), bl, yuk, "seq.dogru");
+        LLVMBasicBlockRef b_ek = blok("seq.ek");
+        LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, v, LLVMConstInt(i64, 0, 0), "seq.d"), b_ek, b_art);
+        git(b_ek);
+      } else {
+        ek = r;
+      }
+      LLVMBasicBlockRef b_yer = blok("seq.yer"), b_kisa = blok("seq.kisa"), b_mu = blok("seq.mu"),
+                        b_y32 = blok("seq.y32"), b_y64 = blok("seq.y64"), b_uzun = blok("seq.uzun"),
+                        b_eklendi = blok("seq.eklendi");
+      LLVMValueRef on = LLVMBuildLoad2(b, i64, o_say, "seq.on");
+      LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntSLT, on, LLVMBuildLoad2(b, i64, o_kap, "seq.ok"), "seq.yv"),
+                      b_yer, b_uzun);
+      git(b_yer);
+      LLVMValueRef ek_tag = LLVMBuildExtractValue(b, ek, 0, "seq.et");
+      LLVMValueRef ek_yuk = llvm_extract_vm_val_int(backend, ek);
+      LLVMValueRef otur = LLVMBuildLoad2(b, i32t, o_tur, "seq.otv"), od = LLVMBuildLoad2(b, pt, o_data, "seq.odv");
+      LLVMBuildCondBr(b, esit(otur, k32(32)), b_kisa, b_mu);
+      git(b_kisa);
+      LLVMValueRef t32 = LLVMBuildTrunc(b, ek_yuk, i32t, "seq.t32");
+      LLVMBuildCondBr(b, LLVMBuildAnd(b, esit(ek_tag, k32(0 /* VM_VAL_INT */)),
+                                      esit(LLVMBuildSExt(b, t32, i64, "seq.s"), ek_yuk), "seq.k"),
+                      b_y32, b_uzun);
+      git(b_mu);
+      LLVMBuildCondBr(b, LLVMBuildAnd(b, esit(ek_tag, k32(1 /* VM_VAL_FLOAT */)), esit(otur, k32(kArrElemF64)), "seq.k"),
+                      b_y64, b_uzun);
+      auto yaz = [&](LLVMTypeRef t, LLVMValueRef v) {
+        llvm_tbaa_tag(backend, LLVMBuildStore(b, v, LLVMBuildGEP2(b, t, od, &on, 1, "seq.yp")), 1);
+        LLVMBuildBr(b, b_eklendi);
+      };
+      git(b_y32);
+      yaz(i32t, t32);
+      git(b_y64);
+      yaz(i64, ek_yuk);
+      git(b_eklendi);
+      LLVMBuildStore(b, LLVMBuildAdd(b, on, LLVMConstInt(i64, 1, 0), "seq.on1"), o_say);
+      LLVMBuildBr(b, b_art);
+      // Ilk eleman, buyume, tur/genislik degisimi: basligi yaz, runtime eklesin, geri oku.
+      git(b_uzun);
+      auto say_yaz = [&] {
+        LLVMValueRef v = LLVMBuildTrunc(b, LLVMBuildLoad2(b, i64, o_say, "seq.on"), i32t, "seq.on32");
+        llvm_tbaa_tag(backend, LLVMBuildStore(b, v, LLVMBuildStructGEP2(b, backend->obj_array_type, o, 2, "seq.cp")), 0);
+      };
+      say_yaz();
+      LLVMBuildStore(b, ek, gec_y);
+      LLVMTypeRef p3[] = {pt, pt, i64};
+      LLVMValueRef ef = LLVMGetNamedFunction(backend->module, "aot_seq_ekle_ptr");
+      if (!ef) ef = LLVMAddFunction(backend->module, "aot_seq_ekle_ptr", LLVMFunctionType(backend->void_type, p3, 3, 0));
+      LLVMValueRef ea[] = {out_y, gec_y, esle ? n : LLVMConstInt(i64, 0, 0)};
+      cagir(ef, ea, 3);
+      LLVMValueRef yd = alan(o, pt, 5);
+      LLVMBuildStore(b, yd, o_data);
+      LLVMBuildStore(b, alan(o, i32t, 6), o_tur);
+      LLVMBuildStore(b, LLVMBuildSExt(b, alan(o, i32t, 2), i64, "seq.on"), o_say);
+      // Kutulu depo: kapasite 0 gorunur, her ekleme runtime'dan.
+      LLVMBuildStore(b, LLVMBuildSelect(b, LLVMBuildIsNull(b, yd, "seq.kutulu"), LLVMConstInt(i64, 0, 0),
+                                        LLVMBuildSExt(b, alan(o, i32t, 3), i64, "seq.kap"), "seq.ok"), o_kap);
+      LLVMBuildBr(b, b_art);
+    }
+    git(b_art);
+    LLVMBuildStore(b, LLVMBuildAdd(b, i, LLVMConstInt(i64, 1, 0), "seq.i1"), i_y);
+    LLVMBuildBr(b, b_kos);
+    auto kapat = [&] {
+      if (o) {
+        LLVMValueRef v = LLVMBuildTrunc(b, LLVMBuildLoad2(b, i64, o_say, "seq.on"), i32t, "seq.on32");
+        llvm_tbaa_tag(backend, LLVMBuildStore(b, v, LLVMBuildStructGEP2(b, backend->obj_array_type, o, 2, "seq.cp")), 0);
+      }
+    };
+    git(b_devam);
+    kapat();
+    LLVMValueRef sonuc_y = out_y;
+    if (azalt) {
+      LLVMBuildStore(b, LLVMBuildLoad2(b, vt, acc, "seq.acc"), gec_y);
+      sonuc_y = gec_y;
+    }
+    LLVMValueRef da[] = {sonuc_y, d_y, f_y, i};
+    cagir(runtime(azalt ? "aot_reduce_devam_ptr" : esle ? "aot_map_devam_ptr" : "aot_filter_devam_ptr"), da, 4);
+    s.ekle(LLVMBuildLoad2(b, vt, sonuc_y, "seq.son"));
+    git(b_bit);
+    kapat();
+    s.ekle(azalt ? LLVMBuildLoad2(b, vt, acc, "seq.son") : llvm_build_vm_val_obj(backend, o));
+  }
+  git(b_eski);
+  LLVMValueRef ea[] = {d_y, f_y, ilk_y};
+  s.ekle(llvm_call_vmvalue_func(backend, LLVMGetNamedFunction(backend->module, std_builtin_lookup(ad)->sym), ea,
+                                azalt ? 3 : 2, "seq.eski"));
+  return s.bitir();
+}
+
+// ---------------------------------------------------------------------------
+// SATIR DISARI ALMA (2026-12-29) — `d[i][j]`, `i` dongude degismiyorsa
+//
+// Dongu iki kez uretilir: hizli kopyada `d[i]` dongu basinda bir kez okunup
+// `int[] s = d[i]` yerelinde durur ve erisim `s[j]` olur (tek boyutlu dizinin
+// butun surumleri isler); ikinci kopya eski koddur. Kosul:
+//   derlemede: dongude `d`, `i` yeniden baglanmiyor; cagri yalniz saf yerlesik
+//     ya da `push` (ekler, var olan satiri degistirmez); eleman yazmalarinin
+//     hedefi ya disari alinan bir satir ya da yalin bir ad;
+//   dongu basinda: `d` kutulu dizi, `i` sinirda, satir KUTUSUZ dizi, yazilan
+//     yalin ad `d`nin kendisi degil (takma ad `d[i]` yuvasini degistirebilir).
+// Tutmazsa eski kopya kosar: ayni deger, ayni hata, ayni an. Agac kopyalanmaz;
+// erisim dugumunun `left`i uretim suresince degistirilir.
+// TULPAR_NO_SATIR_DISARI=1 kapatir; TULPAR_SATIR_DISARI_SINAMA=takma|bagla
+// iki kosulu bilerek atlar (tests/dongu_surum_rastgele.py pozitif kontrolu).
+// ---------------------------------------------------------------------------
+static int g_ham_soguk = 0;     // > 0: ham dongunun eski kopyasi
+static int g_satir_soguk = 0;   // > 0: eski kopya uretiliyor, ic donguler denenmez
+struct SatirPlan {
+  LLVMBackend *backend;
+  struct Erisim { ASTNode_C *dugum; std::string anahtar; };
+  std::vector<Erisim> erisim;              // `d[i][...]` dugumleri
+  std::vector<ASTNode_C *> yazma;          // eleman yazma hedefleri
+  std::unordered_set<std::string> bagli;   // dongude (yeniden) baglanan adlar
+  bool uygun = true;
+};
+static bool satir_sinama(const char *ad) {
+  static const char *s = getenv("TULPAR_SATIR_DISARI_SINAMA");
+  return s && strcmp(s, ad) == 0;
+}
+static const char *satir_yalin_ad(ASTNode_C *n) {
+  if (!n || n->type != AST_ARRAY_ACCESS) return nullptr;
+  if (n->left) return n->left->type == AST_IDENTIFIER ? n->left->name : nullptr;
+  return n->name;
+}
+// Dongu basinda degerlendirilecek indeks: int adlar, sabitler, + - *.
+static bool satir_indeksi(ASTNode_C *n, std::string *k, std::vector<const char *> *ad, int derin = 0) {
+  if (!n || derin > 4) return false;
+  if (n->type == AST_INT_LITERAL) {
+    *k += std::to_string(n->value.int_value);
+    return true;
+  }
+  if (n->type == AST_IDENTIFIER && n->name) {
+    *k += n->name;
+    ad->push_back(n->name);
+    return true;
+  }
+  if (n->type != AST_BINARY_OP ||
+      (n->op != TOKEN_PLUS && n->op != TOKEN_MINUS && n->op != TOKEN_MULTIPLY))
+    return false;
+  *k += "(";
+  if (!satir_indeksi(n->left, k, ad, derin + 1)) return false;
+  *k += n->op == TOKEN_PLUS ? '+' : n->op == TOKEN_MINUS ? '-' : '*';
+  if (!satir_indeksi(n->right, k, ad, derin + 1)) return false;
+  *k += ")";
+  return true;
+}
+static int satir_topla(ASTNode_C *n, void *p) {
+  SatirPlan *s = static_cast<SatirPlan *>(p);
+  auto bagla = [&](const char *a) { if (a) s->bagli.insert(a); };
+  switch (n->type) {
+  case AST_INT_LITERAL: case AST_FLOAT_LITERAL: case AST_STRING_LITERAL: case AST_BOOL_LITERAL:
+  case AST_NULL_LITERAL: case AST_IDENTIFIER: case AST_BINARY_OP: case AST_UNARY_OP:
+  case AST_TERNARY: case AST_IF: case AST_WHILE: case AST_FOR: case AST_BREAK:
+  case AST_CONTINUE: case AST_BLOCK: case AST_RETURN: case AST_ARRAY_LITERAL:
+    break;
+  case AST_FOR_IN: case AST_VARIABLE_DECL:
+    bagla(n->name);
+    break;
+  case AST_ASSIGNMENT: case AST_COMPOUND_ASSIGN: case AST_INCREMENT: case AST_DECREMENT:
+    if (n->left && n->left->type == AST_ARRAY_ACCESS) s->yazma.push_back(n->left);
+    else if (n->left && n->left->type != AST_IDENTIFIER) return s->uygun = false;
+    else bagla(n->left ? n->left->name : n->name);
+    break;
+  case AST_FUNCTION_CALL:
+    if (!n->name || n->receiver || n->callee || n->argument_names || get_local_var(s->backend, n->name) ||
+        !(shape_pure_call(n->name, s->backend) ||
+          (strcmp(n->name, "push") == 0 && n->argument_count == 2 && [&] {
+            for (int i = 0; i < s->backend->function_count; i++)
+              if (s->backend->functions[i].name && strcmp(s->backend->functions[i].name, "push") == 0)
+                return false;
+            return true;
+          }())))
+      return s->uygun = false;
+    break;
+  case AST_ARRAY_ACCESS: {
+    ASTNode_C *ic = n->left;
+    const char *d = satir_yalin_ad(ic);
+    auto it = d ? satir_ipucu().find(d) : satir_ipucu().end();
+    std::string k = d ? std::string(d) + "[" : "";
+    std::vector<const char *> ad;
+    if (it != satir_ipucu().end() && (it->second == TYPE_ARRAY_INT || it->second == TYPE_ARRAY_FLOAT) &&
+        satir_indeksi(ic->index, &k, &ad))
+      s->erisim.push_back({n, k});
+    break;
+  }
+  default:
+    return s->uygun = false;
+  }
+  return 1;
+}
+// Indeksin i64 degeri (adlar satir_disari_uret'te sinandi).
+static LLVMValueRef satir_indeks_uret(LLVMBackend *backend, ASTNode_C *n, LLVMValueRef *ok) {
+  if (n->type == AST_INT_LITERAL)
+    return LLVMConstInt(backend->int_type, (unsigned long long)n->value.int_value, 1);
+  if (n->type == AST_IDENTIFIER) return load_loop_int(backend, n->name, ok);
+  LLVMValueRef l = satir_indeks_uret(backend, n->left, ok), r = satir_indeks_uret(backend, n->right, ok);
+  if (n->op == TOKEN_PLUS) return LLVMBuildAdd(backend->builder, l, r, "sd.ix");
+  if (n->op == TOKEN_MINUS) return LLVMBuildSub(backend->builder, l, r, "sd.ix");
+  return LLVMBuildMul(backend->builder, l, r, "sd.ix");
+}
+// i64 @tulpar.satir_al(ptr VMValue* d, i64 i): d[i] kutusuz bir diziyse adresi,
+// degilse 0. (0 hicbir `ObjArray *` degil.)
+static LLVMValueRef satir_al_fn(LLVMBackend *backend) {
+  LLVMValueRef fn = LLVMGetNamedFunction(backend->module, "tulpar.satir_al");
+  if (fn) return fn;
+  LLVMBuilderRef b = backend->builder;
+  LLVMBasicBlockRef once = LLVMGetInsertBlock(b);
+  LLVMMetadataRef yer = LLVMGetCurrentDebugLocation2(b);
+  LLVMSetCurrentDebugLocation2(b, nullptr);
+  LLVMTypeRef i32t = backend->int32_type, i64 = backend->int_type;
+  LLVMTypeRef pt[] = {backend->ptr_type, i64};
+  fn = LLVMAddFunction(backend->module, "tulpar.satir_al", LLVMFunctionType(i64, pt, 2, 0));
+  LLVMSetLinkage(fn, LLVMInternalLinkage);
+  LLVMBasicBlockRef yok = append_bb(backend, fn, "yok");
+  LLVMBasicBlockRef bb = append_bb(backend, fn, "entry");
+  LLVMMoveBasicBlockBefore(bb, yok);
+  LLVMPositionBuilderAtEnd(b, bb);
+  auto dal = [&](LLVMValueRef k) {
+    LLVMBasicBlockRef e = append_bb(backend, fn, "e");
+    set_branch_weights(backend, LLVMBuildCondBr(b, k, e, yok), 2000, 1);
+    LLVMPositionBuilderAtEnd(b, e);
+  };
+  auto dizi = [&](LLVMValueRef v) {
+    dal(LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildExtractValue(b, v, 0, "tag"),
+                      LLVMConstInt(i32t, 4 /* VM_VAL_OBJ */, 0), "obj"));
+    LLVMValueRef o = llvm_extract_vm_val_ptr(backend, v);
+    dal(LLVMBuildIsNotNull(b, o, "dolu"));
+    LLVMValueRef t = llvm_load_obj_type(
+        backend, LLVMBuildStructGEP2(b, backend->obj_array_type, o, 0, "tp"), "t");
+    dal(LLVMBuildICmp(b, LLVMIntEQ, t, llvm_obj_type_const(backend, 1 /* OBJ_ARRAY */), "arr"));
+    return o;
+  };
+  auto alan = [&](LLVMValueRef o, LLVMTypeRef t, unsigned k) {
+    LLVMValueRef v = LLVMBuildLoad2(b, t, LLVMBuildStructGEP2(b, backend->obj_array_type, o, k, "p"), "f");
+    llvm_tbaa_tag(backend, v, 0);
+    return v;
+  };
+  LLVMValueRef dv = LLVMBuildLoad2(b, backend->vm_value_type, LLVMGetParam(fn, 0), "d");
+  llvm_tbaa_tag(backend, dv, 0);
+  LLVMValueRef d = dizi(dv), i = LLVMGetParam(fn, 1);
+  dal(LLVMBuildAnd(b, LLVMBuildIsNull(b, alan(d, backend->ptr_type, 5), "kutulu"),
+                   LLVMBuildICmp(b, LLVMIntULT, i, LLVMBuildSExt(b, alan(d, i32t, 2), i64, "n"), "ic"),
+                   "k"));
+  LLVMValueRef e = LLVMBuildLoad2(
+      b, backend->vm_value_type,
+      LLVMBuildGEP2(b, backend->vm_value_type, alan(d, backend->ptr_type, 4), &i, 1, "ep"), "e");
+  llvm_tbaa_tag(backend, e, 1);
+  LLVMValueRef r = dizi(e);
+  dal(LLVMBuildIsNotNull(b, alan(r, backend->ptr_type, 5), "kutusuz"));
+  LLVMBuildRet(b, LLVMBuildPtrToInt(b, r, i64, "adres"));
+  LLVMPositionBuilderAtEnd(b, yok);
+  LLVMBuildRet(b, LLVMConstInt(i64, 0, 0));
+  if (once) LLVMPositionBuilderAtEnd(b, once);
+  LLVMSetCurrentDebugLocation2(b, yer);
+  return fn;
+}
+
+static bool satir_disari_uret(LLVMBackend *backend, ASTNode_C *node) {
+  static const bool kapali = getenv("TULPAR_NO_SATIR_DISARI") != nullptr;
+  if (kapali || g_satir_soguk || g_fv || g_pin || satir_ipucu().empty() || iv_cold()) return false;
+  ASTNode_C *fn = backend->current_function_node;
+  if (!fn || fn->is_async) return false;
+  SatirPlan p;
+  p.backend = backend;
+  tulpar_ast_walk(node, satir_topla, &p);
+  if (!p.uygun || p.erisim.empty()) return false;
+
+  struct Satir { std::string anahtar; ASTNode_C *ic; const char *d; std::vector<ASTNode_C *> yer; };
+  std::vector<Satir> satir;
+  std::unordered_map<ASTNode_C *, bool> disari;   // `d[i][..]` dugumu disari aliniyor
+  auto kutulu_ad = [&](const char *a) {
+    const LocalVar *v = get_local_var(backend, a);
+    LLVMValueRef y = get_local(backend, a);
+    return y && slot_value_type(y) == backend->vm_value_type && !(v && v->struct_type_name);
+  };
+  for (SatirPlan::Erisim &e : p.erisim) {
+    ASTNode_C *ic = e.dugum->left;
+    const char *d = satir_yalin_ad(ic);
+    std::string k;
+    std::vector<const char *> ad;
+    satir_indeksi(ic->index, &k, &ad);
+    bool ok = !p.bagli.count(d) && kutulu_ad(d) && !sfa_lookup(backend, d);
+    for (const char *a : ad)
+      ok = ok && (satir_sinama("bagla") || !p.bagli.count(a)) &&
+           ((get_local_type(backend, a) == INFERRED_INT && get_local_native(backend, a)) || kutulu_ad(a));
+    if (!ok) continue;
+    size_t i = 0;
+    while (i < satir.size() && satir[i].anahtar != e.anahtar) i++;
+    if (i == satir.size()) {
+      if (i == 6) continue;
+      satir.push_back({e.anahtar, ic, d, {}});
+    }
+    satir[i].yer.push_back(e.dugum);
+    disari[e.dugum] = true;
+  }
+  if (satir.empty()) return false;
+  std::vector<const char *> yazilan;
+  for (ASTNode_C *w : p.yazma) {
+    if (disari.count(w)) continue;
+    const char *x = satir_yalin_ad(w);
+    if (!x) return false;
+    if (get_local_struct_type(backend, x) || sfa_lookup(backend, x)) continue;
+    if (p.bagli.count(x) || !kutulu_ad(x)) return false;
+    for (const Satir &s : satir)
+      if (strcmp(s.d, x) == 0) return false;
+    bool var = false;
+    for (const char *y : yazilan) var = var || strcmp(x, y) == 0;
+    if (!var) yazilan.push_back(x);
+  }
+
+  LLVMBuilderRef b = backend->builder;
+  LLVMValueRef ok = nullptr, al = satir_al_fn(backend);
+  auto ve = [&](LLVMValueRef k) { ok = ok ? LLVMBuildAnd(b, ok, k, "sd.ok") : k; };
+  for (const Satir &s : satir) {
+    LLVMValueRef a[] = {get_local(backend, s.d), satir_indeks_uret(backend, s.ic->index, &ok)};
+    LLVMValueRef r = LLVMBuildCall2(b, LLVMGlobalGetValueType(al), al, a, 2, "sd.satir");
+    ve(LLVMBuildICmp(b, LLVMIntNE, r, LLVMConstInt(backend->int_type, 0, 0), "sd.var"));
+  }
+  if (!satir_sinama("takma"))
+    for (const char *x : yazilan) {
+      auto yuk = [&](const char *ad) {
+        LLVMValueRef v = LLVMBuildLoad2(b, backend->vm_value_type, get_local(backend, ad), ad);
+        llvm_tbaa_tag(backend, v, 0);
+        return llvm_extract_vm_val_int(backend, v);
+      };
+      LLVMValueRef xv = yuk(x);
+      for (const Satir &s : satir) ve(LLVMBuildICmp(b, LLVMIntNE, xv, yuk(s.d), "sd.ayri"));
+    }
+  LLVMBasicBlockRef hizli = append_bb(backend, backend->current_function, "sd.hizli"),
+                    eski = append_bb(backend, backend->current_function, "sd.eski"),
+                    son = append_bb(backend, backend->current_function, "sd.son");
+  set_branch_weights(backend, LLVMBuildCondBr(b, ok, hizli, eski), 2000, 1);
+  auto kapat = [&] {
+    if (!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(b))) LLVMBuildBr(b, son);
+  };
+
+  LLVMPositionBuilderAtEnd(b, hizli);
+  enter_scope(backend);
+  static int sayac = 0;
+  struct Geri { ASTNode_C *dugum, *left; };
+  std::vector<Geri> geri;
+  for (Satir &s : satir) {
+    const std::string ad = "__satir_" + std::to_string(sayac++);
+    const DataType tur = satir_ipucu()[s.d];
+    ASTNode_C *bil = ast_node_create(AST_VARIABLE_DECL);
+    bil->name = strdup(ad.c_str());
+    bil->data_type = tur;
+    bil->line = node->line;
+    bil->right = s.ic;
+    (tur == TYPE_ARRAY_INT ? iv_hint_names() : fv_hint_names()).insert(ad);
+    const_cast<FnNumInfo &>(num_info(backend, fn, num_state(backend)->entry_body)).decl[ad] = tur;
+    codegen_statement(backend, bil);
+    ASTNode_C *id = ast_node_create(AST_IDENTIFIER);
+    id->name = strdup(ad.c_str());
+    id->line = s.ic->line;
+    for (ASTNode_C *n : s.yer) {
+      geri.push_back({n, n->left});
+      n->left = id;
+    }
+  }
+  codegen_statement(backend, node);
+  for (const Geri &g : geri) g.dugum->left = g.left;
+  exit_scope(backend);
+  kapat();
+
+  LLVMPositionBuilderAtEnd(b, eski);
+  g_satir_soguk++;
+  codegen_statement(backend, node);
+  g_satir_soguk--;
+  kapat();
+  LLVMPositionBuilderAtEnd(b, son);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// HAM MATRIS DONGUSU (2026-12-29): `for (int k = L; k < U; k++)` icinde yalniz
+// OKUNAN ic ice diziler: `d[i][k]`, `d[k][j]`, `x[k]`. Dongu basinda aralik
+// bir kez sinanir (aot_ham_sina); hizli kopya `d[i][k]` ve `x[k]`yi dalsiz
+// okur, `d[k][j]`nin satirini her turun BASINDA sinar (ham_tur_basi) ve
+// tutmazsa kalan turlari genel govdeye birakir. Sinav tutmazsa ya da tur
+// sayisi 8'den azsa eski kopya kosar. Guvenlik: govdede kaba yazma, `push` ve kullanici
+// cagrisi yok (beyaz liste), yani sinav dongu boyunca gecerli.
+// TULPAR_NO_HAM_MATRIS=1 kapatir; TULPAR_HAM_MATRIS_SINAMA=1 aralik ust
+// sinirini sinamaz (pozitif kontrol).
+// ---------------------------------------------------------------------------
+struct HamTopla {
+  LLVMBackend *backend;
+  ASTNode_C *dongu;
+  const char *ivar;
+  std::unordered_set<std::string> bagli;
+  std::vector<HamErisim> e;
+  bool uygun = true;
+};
+static bool ham_indeks_k(ASTNode_C *n, const char *k, long long *kay) {
+  *kay = 0;
+  if (!n) return false;
+  if (n->type == AST_IDENTIFIER) return n->name && strcmp(n->name, k) == 0;
+  if (n->type != AST_BINARY_OP || (n->op != TOKEN_PLUS && n->op != TOKEN_MINUS) || !n->left ||
+      !n->right || n->right->type != AST_INT_LITERAL || n->left->type != AST_IDENTIFIER ||
+      !n->left->name || strcmp(n->left->name, k) != 0)
+    return false;
+  const long long c = n->right->value.int_value;
+  if (c < 0 || c > 1 << 20) return false;
+  *kay = n->op == TOKEN_PLUS ? c : -c;
+  return true;
+}
+static int ham_topla(ASTNode_C *n, void *p) {
+  HamTopla *t = static_cast<HamTopla *>(p);
+  switch (n->type) {
+  case AST_INT_LITERAL: case AST_FLOAT_LITERAL: case AST_STRING_LITERAL: case AST_BOOL_LITERAL:
+  case AST_NULL_LITERAL: case AST_IDENTIFIER: case AST_BINARY_OP: case AST_UNARY_OP:
+  case AST_TERNARY: case AST_IF: case AST_BREAK: case AST_CONTINUE: case AST_BLOCK:
+    break;
+  case AST_VARIABLE_DECL:
+    if (n->name) t->bagli.insert(n->name);
+    break;
+  case AST_ASSIGNMENT: case AST_COMPOUND_ASSIGN: case AST_INCREMENT: case AST_DECREMENT:
+    if (n->left && n->left->type != AST_IDENTIFIER) return t->uygun = false;
+    if (const char *a = n->left ? n->left->name : n->name) t->bagli.insert(a);
+    else return t->uygun = false;
+    break;
+  case AST_FUNCTION_CALL:
+    if (!n->name || n->receiver || n->callee || n->argument_names || get_local_var(t->backend, n->name) ||
+        !shape_pure_call(n->name, t->backend))
+      return t->uygun = false;
+    break;
+  case AST_ARRAY_ACCESS: {
+    HamErisim h{n, 0, TYPE_UNKNOWN, nullptr, nullptr, 0, nullptr, nullptr, nullptr};
+    std::string k;
+    std::vector<const char *> ad;
+    if (const char *x = satir_yalin_ad(n)) {
+      h.ad = x;
+      h.tur = iv_hint_names().count(x) ? TYPE_ARRAY_INT
+              : fv_hint_names().count(x) ? TYPE_ARRAY_FLOAT : TYPE_UNKNOWN;
+      if (h.tur != TYPE_UNKNOWN && ham_indeks_k(n->index, t->ivar, &h.kay)) t->e.push_back(h);
+      break;
+    }
+    const char *d = satir_yalin_ad(n->left);
+    auto it = d ? satir_ipucu().find(d) : satir_ipucu().end();
+    if (it == satir_ipucu().end() || (it->second != TYPE_ARRAY_INT && it->second != TYPE_ARRAY_FLOAT)) break;
+    h.ad = d;
+    h.tur = it->second;
+    if (ham_indeks_k(n->index, t->ivar, &h.kay) && satir_indeksi(n->left->index, &k, &ad)) {
+      h.bicim = 1;
+      h.sabit = n->left->index;
+    } else if (ham_indeks_k(n->left->index, t->ivar, &h.kay) && satir_indeksi(n->index, &k, &ad)) {
+      h.bicim = 2;
+      h.sabit = n->index;
+    } else {
+      break;
+    }
+    t->e.push_back(h);
+    break;
+  }
+  default:
+    return t->uygun = false;
+  }
+  return 1;
+}
+static bool ham_dongu_uret(LLVMBackend *backend, ASTNode_C *node) {
+  static const bool kapali = getenv("TULPAR_NO_HAM_MATRIS") != nullptr;
+  if (kapali || g_ham || g_satir_soguk || g_ham_soguk || g_fv || g_pin || satir_ipucu().empty() || iv_cold())
+    return false;
+  ASTNode_C *in = node->init, *ko = node->condition, *ar = node->increment;
+  if (!backend->current_function_node || !in || in->type != AST_VARIABLE_DECL || in->data_type != TYPE_INT ||
+      !in->name || !ko || ko->type != AST_BINARY_OP || (ko->op != TOKEN_LESS && ko->op != TOKEN_LESS_EQUAL) ||
+      !ko->left || ko->left->type != AST_IDENTIFIER || !ko->left->name ||
+      strcmp(ko->left->name, in->name) != 0 || !ar || !node->body)
+    return false;
+  // Artim: k++, k += 1, k = k + 1.
+  const char *aad = ar->left && ar->left->type == AST_IDENTIFIER ? ar->left->name : ar->left ? nullptr : ar->name;
+  auto bir_mi = [](ASTNode_C *n) { return n && n->type == AST_INT_LITERAL && n->value.int_value == 1; };
+  long long bir = 0;
+  if (!aad || strcmp(aad, in->name) != 0 ||
+      !(ar->type == AST_INCREMENT || (ar->type == AST_COMPOUND_ASSIGN && ar->op == TOKEN_PLUS_EQUAL && bir_mi(ar->right)) ||
+        (ar->type == AST_ASSIGNMENT && ham_indeks_k(ar->right, in->name, &bir) && bir == 1)))
+    return false;
+  HamTopla t;
+  t.backend = backend;
+  t.dongu = node;
+  t.ivar = in->name;
+  tulpar_ast_walk(node->body, ham_topla, &t);
+  if (!t.uygun || t.bagli.count(in->name)) return false;
+  auto kutulu_ad = [&](const char *a) {
+    const LocalVar *v = get_local_var(backend, a);
+    LLVMValueRef y = get_local(backend, a);
+    return y && slot_value_type(y) == backend->vm_value_type && !(v && v->struct_type_name) &&
+           !sfa_lookup(backend, a);
+  };
+  auto degismez = [&](ASTNode_C *n) {
+    std::string k;
+    std::vector<const char *> ad;
+    if (!satir_indeksi(n, &k, &ad)) return false;
+    for (const char *a : ad)
+      if (t.bagli.count(a) || strcmp(a, in->name) == 0 ||
+          !((get_local_type(backend, a) == INFERRED_INT && get_local_native(backend, a)) || kutulu_ad(a)))
+        return false;
+    return true;
+  };
+  ASTNode_C *ust = ko->right;
+  const bool uzunluk = ust && ust->type == AST_FUNCTION_CALL && ust->name && !ust->receiver && !ust->callee &&
+                       strcmp(ust->name, "len") == 0 && ust->argument_count == 1 &&
+                       shape_pure_call("len", backend) && ust->arguments[0]->type == AST_IDENTIFIER &&
+                       !t.bagli.count(ust->arguments[0]->name) &&
+                       strcmp(ust->arguments[0]->name, in->name) != 0;
+  if (!degismez(in->right) || (!uzunluk && !degismez(ust))) return false;
+  bool ic_ice = false;
+  std::vector<HamErisim> e;
+  for (HamErisim &h : t.e) {
+    if (t.bagli.count(h.ad) || !kutulu_ad(h.ad) || (h.sabit && !degismez(h.sabit))) continue;
+    if (e.size() == 6) break;
+    ic_ice = ic_ice || h.bicim;
+    e.push_back(h);
+  }
+  if (!ic_ice) return false;
+
+  LLVMBuilderRef b = backend->builder;
+  LLVMTypeRef i64 = backend->int_type, i32t = backend->int32_type;
+  LLVMBasicBlockRef hizli = append_bb(backend, backend->current_function, "ham.hizli"),
+                    eski = append_bb(backend, backend->current_function, "ham.eski"),
+                    son = append_bb(backend, backend->current_function, "ham.son");
+  enter_scope(backend);
+  codegen_statement(backend, in);
+  bool uretildi = false;
+  if (get_local_type(backend, in->name) == INFERRED_INT && get_local_native(backend, in->name)) {
+    LLVMValueRef ok = nullptr;
+    auto sinif = [&](LLVMValueRef k) { ok = ok ? LLVMBuildAnd(b, ok, k, "ham.ok") : k; };
+    LLVMValueRef lo = load_loop_int(backend, in->name, &ok), hi;
+    if (uzunluk) {
+      TypedValue tv = codegen_typed_expr(backend, ust);
+      hi = tv.type == INFERRED_INT && tv.value && !tv.boxed
+               ? tv.value : llvm_extract_vm_val_int(backend, box_typed_value(backend, tv));
+    } else {
+      hi = satir_indeks_uret(backend, ust, &ok);
+    }
+    // [lo, hi): 0..2^31 araliginda; `<=` icin hi + 1.
+    LLVMValueRef sinir = LLVMConstInt(i64, 1ull << 31, 0);
+    sinif(LLVMBuildICmp(b, LLVMIntULT, lo, sinir, "ham.lo"));
+    sinif(LLVMBuildICmp(b, LLVMIntULT, hi, sinir, "ham.hi"));
+    if (ko->op == TOKEN_LESS_EQUAL) hi = LLVMBuildAdd(b, hi, LLVMConstInt(i64, 1, 0), "ham.ust");
+    sinif(LLVMBuildICmp(b, LLVMIntSGE, LLVMBuildSub(b, hi, lo, "ham.n"), LLVMConstInt(i64, 8, 0), "ham.cok"));
+    for (HamErisim &h : e) {
+      LLVMBasicBlockRef bb = append_bb(backend, backend->current_function, "ham.sina");
+      LLVMBuildCondBr(b, ok, bb, eski);
+      LLVMPositionBuilderAtEnd(b, bb);
+      ok = nullptr;
+      LLVMValueRef kay = LLVMConstInt(i64, (unsigned long long)h.kay, 1);
+      LLVMValueRef sab = h.sabit ? satir_indeks_uret(backend, h.sabit, &ok) : LLVMConstInt(i64, 0, 0);
+      LLVMTypeRef pt[] = {backend->ptr_type, i64, i64, i64, i32t, i32t};
+      LLVMValueRef a[] = {get_local(backend, h.ad), LLVMBuildAdd(b, lo, kay, "ham.l"),
+                          LLVMBuildAdd(b, hi, kay, "ham.h"), sab, LLVMConstInt(i32t, (unsigned)h.bicim, 0),
+                          LLVMConstInt(i32t, (unsigned long long)(long long)(h.tur == TYPE_ARRAY_INT ? 32 : kArrElemF64), 1)};
+      LLVMTypeRef ft = LLVMFunctionType(backend->ptr_type, pt, 6, 0);
+      LLVMValueRef f = LLVMGetNamedFunction(backend->module, "aot_ham_sina");
+      if (!f) f = LLVMAddFunction(backend->module, "aot_ham_sina", ft);
+      h.taban = LLVMBuildCall2(b, ft, f, a, 6, "ham.taban");
+      h.sutun = sab;
+      sinif(LLVMBuildIsNotNull(b, h.taban, "ham.var"));
+    }
+    LLVMBuildCondBr(b, ok, hizli, eski);
+    LLVMPositionBuilderAtEnd(b, hizli);
+    LLVMBasicBlockRef vazgec = append_bb(backend, backend->current_function, "ham.vazgec");
+    HamDongu hd{node, in->name, vazgec, std::move(e)};
+    g_ham = &hd;
+    codegen_for_body(backend, node, son);
+    g_ham = nullptr;
+    // Satir tutmadi: ayni dongu, kalan turlar genel yoldan (`k` yuvasinda).
+    LLVMPositionBuilderAtEnd(b, vazgec);
+    g_ham_soguk++;
+    codegen_for_body(backend, node, son);
+    g_ham_soguk--;
+    uretildi = true;
+  }
+  exit_scope(backend);
+  if (!uretildi) LLVMBuildBr(b, eski);
+  LLVMPositionBuilderAtEnd(b, eski);
+  g_ham_soguk++;
+  codegen_statement(backend, node);
+  g_ham_soguk--;
+  if (!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(b))) LLVMBuildBr(b, son);
+  LLVMPositionBuilderAtEnd(b, son);
   return true;
 }
 
@@ -21431,6 +22363,7 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       loop_env_pop(backend);
       return nullptr;
     }
+    if (satir_disari_uret(backend, node)) return nullptr;
     // Int yerel golge surumu (2026-10-01): uygunsa iki kopya burada uretilir,
     // her biri bu dugumu yeniden dagitir (g_iv dolu: ikinci kez denenmez).
     if (iv_try_version(backend, node)) return nullptr;
@@ -21626,6 +22559,8 @@ LLVMValueRef codegen_statement(LLVMBackend *backend, ASTNode_C *node) {
       exit_scope(backend);
       return nullptr;
     }
+    if (satir_disari_uret(backend, node)) return nullptr;
+    if (ham_dongu_uret(backend, node)) return nullptr;
     // Int yerel golge surumu: init'ten ONCE (her kopya init'i kendisi kosar).
     if (iv_try_version(backend, node)) return nullptr;
     // for (init; condition; increment) { body }
@@ -25012,6 +25947,7 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
   float_acilim().clear();
   ElemanAcilim::kos(node);
   satir_ipucu().clear();
+  harf_adlari().clear();
   if (!getenv("TULPAR_NO_SATIR_IPUCU")) tulpar_ast_walk(node, satir_ipucu_topla, nullptr);
   nesne_kalip_basla();
   nesne_literal_topla(node);
@@ -26726,6 +27662,7 @@ static void codegen_for_body(LLVMBackend *backend, ASTNode_C *node,
 
   LLVMPositionBuilderAtEnd(backend->builder, bodyB);
   dongu_geri_tur(backend, node);
+  ham_tur_basi(backend, node);
   if (backend->loop_depth < 32) {
     backend->loop_stack[backend->loop_depth].continue_block = incrB;
     backend->loop_stack[backend->loop_depth].break_block = exitB;
