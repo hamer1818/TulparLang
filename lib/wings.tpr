@@ -114,7 +114,9 @@ int _wings_evented_workers = 1;
 // `wings_sse_headers()` akisin BASLADIGI tek noktadir; orasi bu bayragi
 // kaldiriyor, dispatch her istekte sifirliyor. Bayrak kalkmissa catch yolu
 // zarf YAZMAZ — yalniz loglar ve baglantiyi kapatir.
-int _wings_stream_started = 0;
+// THREAD-LOCAL (2026-12-29): listen_pool / listen_async'te bir iscinin yeni
+// istegi bayragi sifirlayip otekinin suren akisina 500 zarfi yazdirabiliyordu.
+@thread_local int _wings_stream_started = 0;
 
 // Pulls config overrides from the environment. Today honours
 // `TULPAR_HTTP_MAX_BODY` (bytes) and `TULPAR_HTTP_QUIET` (any

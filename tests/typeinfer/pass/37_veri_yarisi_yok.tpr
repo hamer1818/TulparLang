@@ -1,0 +1,22 @@
+// Yaris yok: once ilkleme, mutex altinda yazma, kendi elemanina yazma,
+// thread_join'den sonra okuma, salt okunan global.
+array liste = [];
+int[] parca = [0, 0];
+json ayar = {"adim": 2};
+var kilit = mutex_create();
+
+push(liste, 0);
+
+func isci(int id) {
+    mutex_lock(kilit);
+    push(liste, id);
+    mutex_unlock(kilit);
+    parca[id] = id * 2 + ayar["adim"];
+    return 0;
+}
+
+int t1 = thread_create(isci, 0);
+int t2 = thread_create(isci, 1);
+thread_join(t1);
+thread_join(t2);
+print(len(liste), parca[0] + parca[1]);

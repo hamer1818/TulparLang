@@ -234,9 +234,9 @@ func _thr_yaz(int id) {
 func run_thread_anahtari() {
     g_paylas = {};
     g_thr_bitti = 0;
-    for (int t = 0; t < 4; t = t + 1) { thread_create(_thr_yaz, t); }
-    int tur = 0;
-    while (g_thr_bitti < 4 && tur < 400) { sleep(10); tur = tur + 1; }
+    int[] ts = [];
+    for (int t = 0; t < 4; t = t + 1) { push(ts, thread_create(_thr_yaz, t)); }
+    for (int t = 0; t < 4; t = t + 1) { thread_join(ts[t]); }
     assert_eq_int(g_thr_bitti, 4);
     _cople();
     assert_eq_int(len(g_paylas), 400);

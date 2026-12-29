@@ -19,5 +19,13 @@
 // arkasinda (vm.hpp). Yerel eklenti cagrisi (K303) `str` parametresini bu
 // ofsetle KOPYASIZ gecirir; runtime_bindings.cpp static_assert ile kilitli.
 #define TULPAR_OBJSTRING_CHARS_OFFSET 16
+// Obj::is_moved (@2) degeri: "yalniz bu thread'in malloc'lu kabi". Isci varken
+// ilk yazmada kap_paylasimli koyar, kap kalicilasinca derinlik_indir siler;
+// kodgenin satir ici push'u buna bakip runtime'a gitmeden yazar.
+#define TULPAR_OBJ_IS_MOVED_OFFSET 2
+#define KAP_OZEL 3
+// Kalici kap (hicbir noktanin/iscinin degil): her thread gorebilir, isaret bir
+// kez konur ve silinmez (+1: kilitli dizi). Yalniz runtime bakar.
+#define KAP_ORTAK 4
 
 #endif

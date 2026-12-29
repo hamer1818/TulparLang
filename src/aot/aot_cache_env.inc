@@ -52,6 +52,7 @@ ONBELLEK_CALISMA_ZAMANI_ONEK("TULPAR_MOTOR_", "motor editoru (tulpar-engine): ha
 ONBELLEK_CALISMA_ZAMANI_SONEK("_TANI", "runtime tani sayaclari (src/vm: CALL/OBJ/SPLIT_TANI)")
 ONBELLEK_CALISMA_ZAMANI_SONEK("_ZORUNLU", "test duzenegi: atlama yerine dusme (DIST/TLS/DAP_ZORUNLU)")
 ONBELLEK_CALISMA_ZAMANI_AD("TULPAR_ARENA_ZEHIR", "runtime: geri sarilan arenayi 0xDB ile doldurur (sarkan isaretci kapisi)")
+ONBELLEK_CALISMA_ZAMANI_AD("TULPAR_KAP_KORUMA_SINAMA", "runtime: paylasilan kap korumasini kapatir (tests/yaris_bellek.sh pozitif kontrolu)")
 ONBELLEK_CALISMA_ZAMANI_AD("TULPAR_TEST_JOBS", "build.sh: paralel isci sayisi")
 ONBELLEK_CALISMA_ZAMANI_AD("TULPAR_COMPILE_TIMEOUT", "build.sh: derleme zaman siniri")
 ONBELLEK_CALISMA_ZAMANI_AD("TULPAR_RUN_TIMEOUT", "build.sh: kosu zaman siniri")
@@ -88,6 +89,7 @@ ONBELLEK_GOZLEM_AD("TULPAR_AOT_STRIP_DEBUG", "ayiklama karar satirlari")
 ONBELLEK_GOZLEM_AD("TULPAR_AOT_BOLUM_KORU", "bolum nesnelerini birakir (llvm_bolum.cpp): isabette nesne yazilmazdi")
 ONBELLEK_GOZLEM_AD("TULPAR_DBG_VER", "dongu surumu karar satirlari")
 ONBELLEK_GOZLEM_AD("TULPAR_DBG_TE", "yerel giris (t_<ad>.n) aday satirlari")
+ONBELLEK_GOZLEM_AD("TULPAR_PAYLASIM_DENETLE", "kap okuma sirasi denetimi (llvm_paylasim.cpp)")
 ONBELLEK_GOZLEM_AD("TULPAR_PERF_HINTS", "performans ipuclari")
 
 #undef ONBELLEK_CALISMA_ZAMANI_ONEK

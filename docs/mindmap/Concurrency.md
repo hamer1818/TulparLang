@@ -49,7 +49,56 @@ yerleşiklerle erişilmelidir:
 | `mutex_create/lock/unlock/destroy` | kritik bölge | `tests/muteks.test.tpr` (8 × 50 000 → 400 000; kilitler silinince ~70 000 — sabotaj kırmızı), mutex altında kaba yazma, bekleme döngüsü |
 | `atomic_load/store/add/sub/xchg/cas` | üst düzey `int` global; son argüman bellek sırası | `tests/atomik.test.tpr` (4 × 50 000 `atomic_add` → 200 000, release/acquire yayını), `tests/atomik_hatalari.sh` |
 | `@thread_local int x` | thread başına global (int/float/bool, üst düzey) | aynı test |
-| `thread_lint.cpp` | worker'da yazılıp senkronizasyonsuz okunan global | 2026-09-11'den beri |
+| `thread_lint.cpp` | iki bağlamdan ortak mutex'siz erişilen, en az bir yazmalı global (2026-12-29'dan beri; önce yalnız "işçi atıyor, ana okuyor") | `tests/yaris_denetimi.sh` (59 örnek: yakalanan, temiz ve bilinen kör nokta biçimleri) |
+
+### Yarış belleği neden bozmuyor (2026-12-29)
+
+Kurallar `runtime_bindings.cpp` "PAYLASILAN KAPLAR" yorumunda, kodgen payı `src/aot/llvm_paylasim.cpp`'de:
+
+- **Yazanlar** kabın kilidini alır (dizide başlıktaki bayt, ötekilerde adrese göre 64 parça): `push`, `pop`, `remove_at`, `sort`, eleman/anahtar yazma, depo
+  dönüşümü, `StringBuilder`. Yalnız canlı işçi varken (`aot_canli_isci`) ve kap başka thread'e görünebiliyorsa; işçinin
+  kendi kabı ve kontrol noktasındaki kap kilitsiz. Kodgenin satır içi yazma yolları da işçi varken runtime'a gider.
+- **Okuyanlar kilitsiz.** Eski tampon bırakılmaz (geometrik büyüme: toplam en çok 2 kat); yazan önce tamponu, sonra
+  uzunluğu yayınlar, okuyan önce uzunluğu okur (`TULPAR_PAYLASIM_DENETLE=1` üretilen IR'de denetler). Paylaşılan dizide 32→64 bit genişletme yok, doğrudan kutulu depo.
+- **Kutulu değer** 16 bayt tek komutla okunur/yazılır; etiket bir yazarın, yük ötekinin olamaz.
+
+Reddedilen seçenek: Go'nun "concurrent map writes"i (saptayıp bitirmek). Saptama en iyi çabadır, bozulma saptamadan önce
+olabilir; ayrıca okuyanı da işaretlemek gerekir, yani her okumaya bedel. Seçilen tasarımda okuma bedelsiz.
+
+**Bedel** (4 çekirdekli bulut makinesi, 4 işçi, 5 dönüşümlü koşumun aralığı; eski = f901c660, bu koruma olmayan son
+commit). Thread'siz programda `gerileme.py` fark bulmadı; komut sayısı `strcat`'te +%4, `parse`'ta +%2 (`sb_append` başına
+"işçi var mı" sorusu). Thread'li: dizi okuma 54–62 → 54–63 ms; işçinin kendi dizisine `push` 9–10 → 5–8, dizgi `push`'u
+7–11 → 13–14, kendi `json`'u 9–13 → 8–11; ortak `json` alanı okuma 31–33 → 36–51 (10M okuma/işçi); mutex altında ortak
+diziye `push` 101–109 → 154–172 (2M push). Wings `evented_workers(4)`: istek/sn gürültü içinde (küçük GET −%1, POST +%4,
+`/big` +%4; aynı ikilinin iki kopyası arasında %1–4), istek başına komut +%4, +%2, −%4.
+
+Kilit dizinin kendi başlığındaki bayttadır: parçalı `std::mutex` tablosunda mutexli `push` 204–218 ms idi, ikinci önbellek
+satırı da çekirdekler arasında gidip geliyordu. İşçinin kendi dizisi `Obj::is_moved = KAP_OZEL`, kalıcı kap `KAP_ORTAK` ile
+işaretlenir; işaretsiz ilk deneme `push`'u 3–5 kat yavaşlatmıştı.
+
+**Kalan açıklar:** 16 baytlık erişimi AVX'siz x86 ve LSE2'siz ARM atomik saymaz (pratikte tek yol birimi, garanti yok);
+kutusuz dizide satır içi eleman yazma, o anda büyüyen diziye denk gelirse eski tampona gider (güncelleme kaybı, bozulma
+değil); paylaşılan kabın büyümesi eski tamponu süreç sonuna kadar tutar; eklentinin (C) açtığı thread sayaca girmez;
+aynı TLS bağlantısında eşzamanlı okuma **ve** yazma OpenSSL'de yasaktır, korunmaz. Kapı: `tests/yaris_bellek.sh`
+(24 program; f901c660'ta 60 koşumla 22'si düştü,
+33–60/60; `sil_sirala` ve `metin_ekle` orada da düşmedi, kanıt değerleri yok).
+
+**ThreadSanitizer** çalışıyor: runtime'ı `-fsanitize=thread` ile ayrı dizine kur (`cmake --target tulpar_runtime`),
+`tulpar` ikilisini o dizine kopyala (derleyici önce kendi dizinindeki arşivi bağlar, `TULPAR_RUNTIME_DIR` sonra gelir) ve
+`TULPAR_CC="g++ -fsanitize=thread"` ile derle. Üretilen kod işlenmez, yalnız runtime. Bulduğu gerçek kusur: `toString` /
+`toJson` / `==` json değerini iki parça okuyordu (200 koşumda ~%7 çökme). Kalan raporlar biçimsel: 16 baytlık vektör
+erişimini ve veri bağımlılığıyla sıralanan okumayı TSan atomik saymıyor.
+
+### Yarış denetimi nasıl çalışıyor (2026-12-29)
+
+`thread_lint.cpp` programı soyut olarak koşar: önce modüllerin, sonra ana dosyanın üst düzeyi, çağrıların içine girerek.
+Her global erişimini bağlam (ana / hangi işçi), tutulan mutex kümesi ve o an canlı işçilerle kaydeder;
+`thread_create` canlı ekler, `thread_join` çıkarır. Kör noktaların listesi dosyanın başında, kapıda `K` örnekleri:
+`g[<parametre>]` ile kendi elemanına yazma, `if (<parametre>)` ile bölüşme, değişkende tutulan mutex, `atomic_load` ile
+okunan bayrak, bilinmeyen tutamaçla `thread_join`, değişkende duran fonksiyonun çağrısı, kapanışın yakaladıkları,
+eklentilerin açtığı thread'ler. `TULPAR_LINT_DEBUG=1` erişimleri döker, `TULPAR_LINT_HEPSI=1` iki ucu da modülde olan
+yarışı da basar. Denetimin ilk koşusu gerçek bir kitaplık yarışı buldu: `_wings_stream_started` işçiler arasında
+paylaşılıyordu, `@thread_local` oldu.
 
 > **Özet (2026-09-10'da DÜZELTİLDİ): dilde MUTEKS var ve çalışıyor.**
 > `thread_create` ile paylaşılan değişebilir durum korumasız kullanılırsa ne

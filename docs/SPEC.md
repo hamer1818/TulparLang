@@ -739,6 +739,7 @@ try { print(toJson(a)); } catch (e) { print("yakalandi"); }
 
 - `thread_create(isci, arg)` yeni işletim sistemi iş parçacığı (işçinin birinciden sonraki parametreleri `null`); `arg` **derin kopyalanır**,
   sonuç `thread_join` ile **kopya** olarak döner. İş parçacığı başına arena.
+  İstisna kapanış: argüman olarak verilen kapanışın yakaladığı değişkenler **paylaşılır**, kopyalanmaz.
 - **Üç ömür:** süreç > iş parçacığı > kontrol noktası. İşçide kontrol noktası dışında kurulan
   her değer **iş parçacığı ömürlüdür** ve iş parçacığı bitince bırakılır (arena, kaplar,
   argüman kopyası, async bağlamı — 2026-11-30). Bir değer, kabından kısa yaşıyorsa yazılırken
@@ -748,9 +749,15 @@ try { print(toJson(a)); } catch (e) { print("yakalandi"); }
   önbellek). Kopya olduğu için yazmadan sonra işçideki aslını değiştirmek globaldekine
   yansımaz (zaten §8.1'e göre tanımsız).
 - Paylaşılan değişebilir global'e `mutex_*` ya da `atomic_*` ile erişilir; korumasız erişim
-  tanımsızdır ve **bellek güvenliği kapsamı dışıdır**: aynı dizi, `json` ya da `StringBuilder`'a kilitsiz
-  eşzamanlı yazmak belleği bozar, programı çökertebilir. Tip denetimi yalnız işçide atanıp ana akışta kilitsiz okunan
-  global'i uyarır (`--strict` ile hata); iki işçinin aynı kaba yazmasını ve `push`'u görmez. `@thread_local` iş parçacığı başına global.
+  veri yarışıdır: hangi değerin görüleceği tanımsızdır (güncelleme kaybolabilir, bekleme döngüsü sonsuza kadar dönebilir).
+  Yarış **belleği bozmaz**: aynı dizi, `json` ya da `StringBuilder`'a kilitsiz eşzamanlı yazmak programı çökertmez,
+  eşzamanlı `push` ve yeni anahtar ekleme kaybolmaz; okuyan eski ya da yeni değeri görür, ikisinin karışımını değil.
+  Bunun dışında kalan: eklentinin (C) kendi açtığı iş parçacıkları. `@thread_local` iş parçacığı başına global.
+- **Yarış denetimi:** derleyici, iki iş parçacığı bağlamının (aynı işçinin iki kopyası dahil) ortak bir mutex olmadan
+  eriştiği ve en az birinin yazdığı global'i uyarır (`DATA RACE`; `--strict` ile hata). Yazma: atama, `++`, eleman/alan
+  yazma, `push`/`pop`/`sort` gibi yerinde değiştiren yerleşikler ve bunları yapan bir fonksiyona argüman vermek. Emin
+  olamadığı yerde susar; `g[<işçinin parametresi>] = ..` her işçinin kendi elemanı sayılır. Kapanışın yakaladığı
+  değişkenlere bakmaz.
 - `async func` + `await`: tek iş parçacığında kooperatif coroutine'ler (masaüstü, web ve Android).
 
 **Async bellek kuralları** (Async Bellek RFC, 2026-11-27):

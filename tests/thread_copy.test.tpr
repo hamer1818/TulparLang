@@ -67,9 +67,9 @@ func _artir(id) {
 }
 func run_muteks_kopya_sonrasi() {
     _sayac = 0; _biten = 0;
-    int t = 0;
-    while (t < 8) { thread_create(_artir, t); t = t + 1; }
-    sleep(6000);
+    int[] ts = [];
+    for (int t = 0; t < 8; t++) { push(ts, thread_create(_artir, t)); }
+    for (int t = 0; t < 8; t++) { thread_join(ts[t]); }
     assert_eq_int(_biten, 8);
     assert_eq_int(_sayac, 160000);      // 8 * 20000, kayip YOK
 }

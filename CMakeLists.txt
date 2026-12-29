@@ -274,6 +274,8 @@ set(AOT_SOURCES
     src/aot/llvm_bolum.hpp
     src/aot/llvm_ozyineleme.cpp
     src/aot/llvm_ozyineleme.hpp
+    src/aot/llvm_paylasim.cpp
+    src/aot/llvm_paylasim.hpp
 )
 # llvm_bolum.cpp ve llvm_ozyineleme.cpp LLVM'in C++ API'sini kullaniyor
 # (tembel bitcode okuma, alias; satir ici acma, gecis hatti).
@@ -283,7 +285,8 @@ set(AOT_SOURCES
 # sembollerine baglanir ve link duser.
 if(NOT LLVM_ENABLE_RTTI AND NOT MSVC)
     set_source_files_properties(src/aot/llvm_bolum.cpp
-        src/aot/llvm_ozyineleme.cpp PROPERTIES COMPILE_OPTIONS "-fno-rtti")
+        src/aot/llvm_ozyineleme.cpp
+        src/aot/llvm_paylasim.cpp PROPERTIES COMPILE_OPTIONS "-fno-rtti")
 endif()
 
 # Type Inference

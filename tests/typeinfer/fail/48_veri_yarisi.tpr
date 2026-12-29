@@ -1,0 +1,19 @@
+// Ayni iscinin iki kopyasi ayni diziye kilitsiz ekliyor; sayac da korumasiz.
+array liste = [];
+int sayac = 0;
+
+func ekle(var kap, int x) { push(kap, x); }
+
+func isci(int id) {
+    ekle(liste, id);
+    sayac++;
+    return 0;
+}
+
+int t1 = thread_create(isci, 1);
+int t2 = thread_create(isci, 2);
+thread_join(t1);
+thread_join(t2);
+print(len(liste), sayac);
+// EXPECT: DATA RACE: global 'liste'
+// EXPECT: DATA RACE: global 'sayac'

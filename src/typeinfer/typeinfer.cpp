@@ -3194,6 +3194,7 @@ static void register_module_exports(TypeInferContext *ctx,
   }
   // fn_decls modulun FunctionDecl'lerini isaret ediyor (K041): AST yasamali.
   ctx->module_asts.push_back(std::move(module_ast));
+  ctx->module_asts_ad.emplace_back(path, alias);
 }
 
 // ---- K041 (2026-09-28): `@no_alloc` — statik, gecisli ayirma denetimi -------
@@ -3849,11 +3850,15 @@ void typeinfer_program(TypeInferContext *ctx, const ASTNode *program) {
     }
   }
 
-  // Paylasilan-global lint'i: tip cikarimindan BAGIMSIZ bir analiz (kendi
+  // Veri yarisi denetimi: tip cikarimindan BAGIMSIZ bir analiz (kendi
   // gezicisi var), ama ayni tani kapisindan cikiyor. Ana gezintiden ONCE
   // kosuyor ki tanilari kaynak sirasinda gorunsun.
+  std::vector<tulpar::LintModul> lint_mod;
+  for (size_t i = 0; i < ctx->module_asts.size(); i++)
+    lint_mod.push_back({ctx->module_asts[i].get(), ctx->module_asts_ad[i].first,
+                        ctx->module_asts_ad[i].second});
   ctx->error_count += tulpar::thread_lint_run(program, ctx->source_path,
-                                              ctx->warning_mode);
+                                              ctx->warning_mode, lint_mod);
 
   for (const auto &stmt : prog->statements) {
     infer_stmt(ctx, stmt.get());

@@ -22,6 +22,7 @@
 #include "../ext/extensions.hpp"  // yerel eklentiler (K303)
 #include "aot_cache.hpp"          // onbellek oz denetimi (import okumalari)
 #include "llvm_ozyineleme.hpp"    // kalan oz-cagriyi acma (O3 sonrasi)
+#include "llvm_paylasim.hpp"      // thread'li programin paylasilan erisimleri
 #include "llvm_bolum.hpp"         // bolumlu (paralel) nesne uretimi
 #include <llvm-c/Analysis.h>
 #include <llvm-c/IRReader.h>
@@ -4696,6 +4697,31 @@ static LLVMValueRef sarr_new_value_layout(LLVMBackend *backend, StructTypeEntry 
   return llvm_call_vmvalue_func(backend, fn, args, 5, "sarr.new");
 }
 
+// Kaynakta (moduller dahil) `thread_create` geciyor mu? On taramadan sonra
+// belli olur; satir ici yazma yollari isci calisirken calisma zamanina gider.
+static bool g_program_thread_acar = false;
+static LLVMValueRef isci_yok(LLVMBackend *backend) {
+  LLVMValueRef g = LLVMGetNamedGlobal(backend->module, "aot_canli_isci");
+  if (!g) g = LLVMAddGlobal(backend->module, backend->int32_type, "aot_canli_isci");
+  LLVMValueRef n = LLVMBuildLoad2(backend->builder, backend->int32_type, g, "isci.n");
+  LLVMSetOrdering(n, LLVMAtomicOrderingAcquire);
+  LLVMSetAlignment(n, 4);
+  return LLVMBuildICmp(backend->builder, LLVMIntEQ, n, LLVMConstInt(backend->int32_type, 0, 0),
+                       "isci.yok");
+}
+// Dizi basligi `o`ya satir ici yazilabilir mi: isci yok ya da kap bu thread'in.
+static void emit_ozel_mi(LLVMBackend *backend, LLVMValueRef fn, LLVMValueRef o,
+                         LLVMBasicBlockRef evet, LLVMBasicBlockRef hayir) {
+  LLVMBuilderRef b = backend->builder;
+  LLVMTypeRef i8 = LLVMInt8TypeInContext(backend->context);
+  LLVMBasicBlockRef var = append_bb(backend, fn, "isci.var");
+  LLVMBuildCondBr(b, isci_yok(backend), evet, var);
+  LLVMPositionBuilderAtEnd(b, var);
+  LLVMValueRef off = LLVMConstInt(backend->int_type, TULPAR_OBJ_IS_MOVED_OFFSET, 0);
+  LLVMValueRef m = LLVMBuildLoad2(b, i8, LLVMBuildInBoundsGEP2(b, i8, o, &off, 1, "ozel.p"), "ozel.m");
+  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, m, LLVMConstInt(i8, KAP_OZEL, 0), "ozel"), evet, hayir);
+}
+
 // push: dizi tutamaci (VMValue) + kaynak yerlesim isaretcisi.
 static void sarr_push(LLVMBackend *backend, LLVMValueRef arr_val, LLVMValueRef src_ptr) {
   LLVMValueRef tmp = llvm_build_alloca_at_entry(backend, backend->vm_value_type, "sarr.push.arr");
@@ -4747,6 +4773,11 @@ static void sarr_push_inline(LLVMBackend *backend, LLVMValueRef arr_val, LLVMVal
                   b_cap, b_slow);
 
   LLVMPositionBuilderAtEnd(backend->builder, b_cap);
+  if (g_program_thread_acar) {
+    LLVMBasicBlockRef tek = append_bb(backend, fn, "spush.tek");
+    emit_ozel_mi(backend, fn, objp, tek, b_slow);
+    LLVMPositionBuilderAtEnd(backend->builder, tek);
+  }
   LLVMValueRef cntp = LLVMBuildStructGEP2(backend->builder, backend->obj_sarr_type, objp, 6, "spush.cntp");
   LLVMValueRef cnt = LLVMBuildLoad2(backend->builder, i32t, cntp, "spush.cnt");
   LLVMValueRef cap = LLVMBuildLoad2(
@@ -10452,7 +10483,9 @@ static LLVMValueRef emit_metin_kiyas(LLVMBackend *backend, ASTNode_C *n) {
     // ilk harf esitse uzun olan buyuk; X hicbir zaman bir harften uzun degil.
     HarfOku h = emit_harf(backend, x, ad);
     Birlestir s(backend);
-    s.ekle(kiyas(LLVMBuildShl(b, h.bayt, k(1), "mg.b2"), k(l0 * 2 + (ln > 1 ? 1 : 0))));
+    // "" ile: bayta degil sinira bak (harf NUL olabilir).
+    if (l0 == 0) s.ekle(kiyas(LLVMBuildZExt(b, h.icerde, i64, "mg.var"), k(0)));
+    else s.ekle(kiyas(LLVMBuildShl(b, h.bayt, k(1), "mg.b2"), k(l0 * 2 + (ln > 1 ? 1 : 0))));
     LLVMPositionBuilderAtEnd(b, h.yavas);
     s.ekle(genel(harf_yavas(backend, x, h)));
     return s.bitir();
@@ -10481,7 +10514,9 @@ static LLVMValueRef emit_metin_kiyas(LLVMBackend *backend, ASTNode_C *n) {
                     bb_tab, bb_gen);
     LLVMPositionBuilderAtEnd(b, bb_tab);
     LLVMValueRef kod = LLVMBuildExactUDiv(b, fark, k(kTekHarfBoy), "mg.kod");
-    if (esitlik && l0) {  // "" (256) hicbir harfe esit degil
+    if (l0 == 0) {  // "" ile: harf NUL olabilir, bos mu diye bakilir
+      s.ekle(kiyas(LLVMBuildZExt(b, LLVMBuildICmp(b, LLVMIntNE, kod, k(kTekHarfBos), "mg.dolu"), i64, "mg.doluz"), k(0)));
+    } else if (esitlik) {  // "" (256) hicbir harfe esit degil
       s.ekle(kiyas(LLVMBuildShl(b, kod, k(1), "mg.b2"), k(l0 * 2 + (ln > 1 ? 1 : 0))));
     } else {
       kod = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntEQ, kod, k(kTekHarfBos), "mg.bos"), k(0), kod, "mg.kb");
@@ -10490,11 +10525,12 @@ static LLVMValueRef emit_metin_kiyas(LLVMBackend *backend, ASTNode_C *n) {
     LLVMPositionBuilderAtEnd(b, bb_gen);
   }
   LLVMValueRef o = emit_dizgi_mi(backend, xv, nullptr, degil);
-  // Ilk harf farkliysa karar verildi; ayniysa ikinciye / strcmp'e bak.
-  LLVMValueRef c0 = emit_dizgi_bayt(backend, o, k(0));
+  // Ilk harf farkliysa karar verildi; ayniysa uzunluga / strcmp'e bak. Sabitte
+  // NUL yok ama X'te olabilir: "sabit + NUL + .." esit degil, buyuktur.
   if (l0 == 0) {
-    s.ekle(kiyas(c0, k(0)));
+    s.ekle(kiyas(emit_dizgi_uzunluk(backend, o), k(0)));
   } else {
+    LLVMValueRef c0 = emit_dizgi_bayt(backend, o, k(0));
     LLVMBasicBlockRef ayni = append_bb(backend, fn, "mg.ayni");
     LLVMBasicBlockRef farkli = append_bb(backend, fn, "mg.farkli");
     LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, c0, k(l0), "mg.c0eq"), ayni, farkli);
@@ -10502,7 +10538,7 @@ static LLVMValueRef emit_metin_kiyas(LLVMBackend *backend, ASTNode_C *n) {
     s.ekle(kiyas(c0, k(l0)));
     LLVMPositionBuilderAtEnd(b, ayni);
     if (ln == 1) {
-      s.ekle(kiyas(emit_dizgi_bayt(backend, o, k(1)), k(0)));
+      s.ekle(kiyas(emit_dizgi_uzunluk(backend, o), k(1)));
     } else {
       LLVMTypeRef pt[] = {backend->ptr_type, backend->ptr_type};
       LLVMTypeRef ft = LLVMFunctionType(backend->int32_type, pt, 2, 0);
@@ -10519,7 +10555,10 @@ static LLVMValueRef emit_metin_kiyas(LLVMBackend *backend, ASTNode_C *n) {
       LLVMValueRef args[] = {
           LLVMBuildInBoundsGEP2(b, LLVMInt8TypeInContext(backend->context), o, &off, 1, "mg.xs"),
           LLVMBuildGlobalStringPtr(b, ls, "mg.lit")};
-      s.ekle(kiyas(LLVMBuildSExt(b, LLVMBuildCall2(b, ft, f, args, 2, "mg.sc"), i64, "mg.scx"),
+      LLVMValueRef sc = LLVMBuildSExt(b, LLVMBuildCall2(b, ft, f, args, 2, "mg.sc"), i64, "mg.scx");
+      LLVMValueRef art = LLVMBuildSub(b, emit_dizgi_uzunluk(backend, o), k(ln), "mg.art");
+      s.ekle(kiyas(LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntEQ, sc, k(0), "mg.sc0"), art, sc,
+                                   "mg.scn"),
                    k(0)));
     }
   }
@@ -10624,13 +10663,16 @@ static void ham_tur_basi(LLVMBackend *backend, ASTNode_C *dongu) {
                       llvm_load_obj_type(backend, LLVMBuildStructGEP2(b, backend->obj_array_type, o, 0, "ham.tp"),
                                          "ham.ot"),
                       llvm_obj_type_const(backend, 1 /* OBJ_ARRAY */), "ham.arr"));
+    // Uzunluk depodan ONCE okunur: baska bir thread diziyi buyutuyorsa eski
+    // tampona yeni uzunluk eslesmesin (llvm_paylasim.cpp, kural 2).
+    LLVMValueRef say = alan(i32t, 2);
     h.satir = alan(backend->ptr_type, 5);
     dal(LLVMBuildIsNotNull(b, h.satir, "ham.kutusuz"));   // idata dolu olmadan elem_bits anlamsiz
     LLVMValueRef c = LLVMBuildICmp(
         b, LLVMIntEQ, alan(i32t, 6),
         LLVMConstInt(i32t, (unsigned long long)(long long)(h.tur == TYPE_ARRAY_INT ? 32 : -64), 1), "ham.eb");
     if (!bozuk)
-      c = LLVMBuildAnd(b, c, LLVMBuildICmp(b, LLVMIntULT, h.sutun, LLVMBuildSExt(b, alan(i32t, 2), i64, "ham.c"),
+      c = LLVMBuildAnd(b, c, LLVMBuildICmp(b, LLVMIntULT, h.sutun, LLVMBuildSExt(b, say, i64, "ham.c"),
                                            "ham.in"), "ham.k2");
     dal(c);
   }
@@ -14335,6 +14377,11 @@ static LLVMValueRef get_push_fn(LLVMBackend *backend, PushTur tur) {
                                 LLVMConstInt(i32t, 4 /* VM_VAL_OBJ */, 0), "isobj"),
                   b_ty, b_yavas);
   LLVMPositionBuilderAtEnd(b, b_ty);
+  if (g_program_thread_acar) {
+    LLVMBasicBlockRef tek = append_bb(backend, fn, "tek");
+    emit_ozel_mi(backend, fn, llvm_extract_vm_val_ptr(backend, arr), tek, b_yavas);
+    LLVMPositionBuilderAtEnd(b, tek);
+  }
   LLVMValueRef o = llvm_extract_vm_val_ptr(backend, arr);
   LLVMValueRef ot = llvm_load_obj_type(
       backend, LLVMBuildStructGEP2(b, backend->obj_array_type, o, 0, "otp"), "ot");
@@ -14748,6 +14795,8 @@ static void emit_nesne_yavas(LLVMBackend *backend, LLVMValueRef hedef, const cha
 static LLVMValueRef emit_nesne_oku(LLVMBackend *backend, LLVMValueRef hedef, const char *ad,
                                    int tahmin) {
   LLVMBuilderRef b = backend->builder;
+  // Thread acan programda deger tek parca okunur (llvm_paylasim.cpp).
+  const bool tek_parca = g_program_thread_acar;
   LLVMBasicBlockRef yavas = nullptr, son = nullptr, hizli_bb = nullptr;
   LLVMValueRef hizli = nullptr;
   if (tahmin >= 0) {
@@ -14758,7 +14807,11 @@ static LLVMValueRef emit_nesne_oku(LLVMBackend *backend, LLVMValueRef hedef, con
     // Etiket + yuk ayri: dolgu (alan 1) hic okunmaz. Okunsa ilklendirilmemis
     // dolgu yuklemesi nesneyi canli tutar, ayirma silinmezdi.
     hizli = LLVMConstNull(backend->vm_value_type);
-    for (unsigned alan : {0u, 2u}) {
+    if (tek_parca) {
+      hizli = LLVMBuildLoad2(b, backend->vm_value_type, p, "nesne.deger");
+      llvm_tbaa_tag(backend, hizli, 1);
+    }
+    else for (unsigned alan : {0u, 2u}) {
       LLVMValueRef y = LLVMBuildLoad2(
           b, alan ? backend->int_type : backend->int32_type,
           LLVMBuildStructGEP2(b, backend->vm_value_type, p, alan, "nesne.ap"), "nesne.deger");
@@ -14800,6 +14853,11 @@ static void emit_nesne_yaz(LLVMBackend *backend, LLVMValueRef hedef, const char 
                                   "nesne.vobj"),
                     yavas, sayi);
     LLVMPositionBuilderAtEnd(b, sayi);
+    if (g_program_thread_acar) {
+      LLVMBasicBlockRef tek = append_bb(backend, fn, "nesne.tek");
+      LLVMBuildCondBr(b, isci_yok(backend), tek, yavas);
+      LLVMPositionBuilderAtEnd(b, tek);
+    }
     LLVMValueRef p = emit_nesne_yuva(backend, hedef, ad, tahmin, yavas);
     llvm_tbaa_tag(backend, LLVMBuildStore(b, v, p), 1);
     LLVMBuildBr(b, son);
@@ -24912,6 +24970,7 @@ static void emit_pin_dispatch(LLVMBackend *backend, ASTNode_C *node, LLVMValueRe
     adim(LLVMBuildICmp(backend->builder, LLVMIntEQ, ot,
                        llvm_obj_type_const(backend, 1 /* OBJ_ARRAY */), "ss.isarr"),
          "ss.ld");
+    LLVMValueRef cn = alan(o, 2, i32t, "ss.cn");  // once uzunluk (llvm_paylasim.cpp)
     LLVMValueRef id = alan(o, 5, backend->ptr_type, "ss.id");
     // POZITIF KONTROL: `=genislik` 64-bit depoyu da `.s`ye sokar.
     const char *sab = getenv("TULPAR_SABIT_SEKIL_SINAMA");
@@ -24928,7 +24987,7 @@ static void emit_pin_dispatch(LLVMBackend *backend, ASTNode_C *node, LLVMValueRe
          "ss.go");
     a.push_back(o);
     a.push_back(id);
-    a.push_back(LLVMBuildZExt(backend->builder, alan(o, 2, i32t, "ss.cn"), backend->int_type,
+    a.push_back(LLVMBuildZExt(backend->builder, cn, backend->int_type,
                               "ss.cn64"));
   }
   emit_boxed_fn_return(
@@ -26072,6 +26131,10 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
         visited.insert(tulpar::imports::identity(backend->source_filename));
       prescan_import_types(backend, node, 0, visited, node->line, nullptr);
     }
+    g_program_thread_acar =
+        backend->source_text && strstr(backend->source_text, "thread_create");
+    for (const auto &m : import_state_of(backend)->modules)
+      if (m.second.source.find("thread_create") != std::string::npos) g_program_thread_acar = true;
 
     // Pass 0.1: Pre-scan for Global Variables (Forward Declaration)
     // (predeclare_top_level_global — imported modules use the same rule).
@@ -27012,6 +27075,7 @@ static void optimize_modul(LLVMBackend *backend) {
              "[AOT] Warning: TULPAR_AOT_OPT must be 0, 1, 2 or 3; using 3.\n"));
   }
   if (backend->emit_debug_info || opt_seviye == 0) {
+    tulpar_paylasim_isle(backend->module);
     LLVMErrorRef error =
         LLVMRunPasses(backend->module, "verify", nullptr, options);
     if (error) {
@@ -27033,6 +27097,7 @@ static void optimize_modul(LLVMBackend *backend) {
   // O3 → O2 → O1 on a fresh clone of the codegen IR and keep the first level
   // that verifies clean; only use the unoptimized module if every level fails.
   strip_unused_embedded(backend);
+  tulpar_paylasim_isle(backend->module);
   if (opt_seviye == 3) backend->module = tulpar_ozyineleme_dallan(backend->module);
   LLVMModuleRef codegen_ir = backend->module;
 
