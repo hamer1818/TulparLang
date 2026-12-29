@@ -22,9 +22,15 @@ tag still works;
 - `int[][]` / `float[][]` okuması ~2 kat, `t[i] == u[j]` karşılaştırması ~1,5 kat, büyük `json` sözlüğü %25'e kadar,
   `map`/`filter`/`reduce` 1,7 kat hızlı.
 - `toString(float)` ve `toFloat(metin)` 18 kat, `toJson` 2 kat hızlı; yazılan metin ve okunan değer bit bit aynı.
+- İç içe dizi döngüleri: `for k` içinde değişmeyen satır (`d[i]`) bir kez çözülüyor; yalnız okuyan döngüde `d[k][j]` de
+  denetimi tur başında yapılarak doğrudan okunuyor (matris çarpımı 117 → 56 ms, `lcs` 206 → 135 ms).
+- Lambda verilen `map` / `filter` / `reduce` sayı dizisinde çağrısız satır içi döngü (2,5 kat). `sort(d, (a, b) => a.yas - b.yas)`
+  gibi alan karşılaştıran sıralama alanı eleman başına bir kez okuyor (5,6 kat); karşılaştırıcısız `sort(int[])` ve
+  `sort(str[])` 3,7 kat hızlı. Sıra (kararlılık dahil) ve hatalar aynı.
+- Döngüde kurulup bırakılan küçük dizi ve nesnelerin belleği yeniden kullanılıyor (`TULPAR_NO_HAVUZ=1` kapatır).
 - Yeni kıyas takımı `benchmarks/genis` (26 gündelik kalıp; Tulpar, C, Rust, Go). Kapılar:
   `tests/gundelik_kaliplar.test.tpr`, `tests/gundelik_rastgele.py`, `tests/eleman_acilim_rastgele.py`,
-  `tests/float_metin.sh`.
+  `tests/float_metin.sh`, `tests/dongu_surum_rastgele.py`, `tests/havuz_omru.py`.
 
 ### Düzeltildi — bellek güvenliği
 

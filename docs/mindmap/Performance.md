@@ -2973,22 +2973,43 @@ yeni Tulpar / en hızlı rakip. "Önce" sütunu ayrı bir eski/yeni oturumundan:
 - **Sözlük karması** 8 baytlık adım + son yuva ipucu (iş parçacığı yereli; nesneye yazılmaz). **map/filter/reduce**
   hedefi bir kez çözer, int/float sonucu satır içi ekler. **`t[i] op u[j]`** ayırmasız.
 
+2\. tur (2026-12-29), hepsinin kapatma anahtarı ve bozuk (pozitif kontrol) kipi var:
+
+- **SATIRI DIŞARI ALMA** (`satir_disari_uret`). Döngüde `i` ve `d` değişmiyorsa `d[i]` satırı döngüden önce bir kez okunur.
+  ve `int[] s` yereli olur (tek boyutlu dizinin bütün sürümleri işler). Derlemede: çağrı yalnız saf yerleşik ya da
+  `push`, yazma hedefi satır ya da yalın ad; döngü başında: satır kutusuz, yazılan ad `d`nin takma adı değil. Tutmazsa
+  eski kopya koşar. `TULPAR_NO_SATIR_DISARI=1`.
+- **HAM MATRİS DÖNGÜSÜ** (`ham_dongu_uret`). Yalnız okuyan `for k` gövdesinde `d[i][k]`, `x[k]` döngü başında
+  (`aot_ham_sina`), `d[k][j]` satırı tur başında sınanır; tutmazsa kalan turları genel gövde sürdürür. Bütün satırları
+  baştan gezmek 97 ms'de kaldı, tur başı sınama 56 ms. 8 turdan kısa döngüde açılmaz. `TULPAR_NO_HAM_MATRIS=1`.
+- **SATIR İÇİ map/filter/reduce** (`codegen_seq_lambda`): kutusuz int32/double dizi ve lambda. Beklenmeyen depo ya da
+  taşan sonuçta kaldığı yerden runtime sürdürür. `TULPAR_NO_SEQ_SATIRICI=1`.
+- **ANAHTARLA SIRALAMA** (`aot_sort_anahtar_ptr`): karşılaştırıcı iki elemanın aynı alanını karşılaştırıyorsa 64 bitlik
+  anahtar + eski yer sıralanır. Anahtarlar tek türden değilse, NaN varsa ya da fark taşabiliyorsa eski yol.
+  Karşılaştırıcısız `int[]` basamak sıralaması (≥ 1024 eleman), `str[]` 8 baytlık önekle. `TULPAR_NO_ANAHTAR_SIRALA=1`.
+- **KÜÇÜK BLOK HAVUZU** (`Havuz`, `runtime_bindings.cpp`): geri sarmanın bıraktığı ≤ 264 baytlık bloklar iş parçacığının
+  listesinde bekler. Ömür kuralı değişmedi, yalnız `malloc`/`free` çifti kalktı. `TULPAR_NO_HAVUZ=1`.
+
 Derleme süresi: sıradan programlarda %0–3 (gürültü); `histogram` 165 → 262 ms (döngüler artık sürümleniyor),
 `lcs` 167 → 137 ms.
 
-Denenip bırakılanlar: 64-bit çarpımı `h >> 32` ile katlamak (5–8. harfler tablo indeksine girmiyor, yoklama uzuyor);
+Denenip bırakılanlar: **sözlük yuvasında kısa anahtarın kendisi** (≤ 7 bayt, dizgi okunmaz): `sozlukint` 0,74 kat süre, ama yuva
+8 → 12 bayt; `hashmap` eklemesi 1M anahtarda 125 → 150 ms (`fair` toplamı %5–12), `kelimesay` %6–11 yavaş, bellek +%12. 16 baytlık
+yuva `tests/sozluk_indeksi.sh` bellek eşiğini aştı. Kısa anahtara ayrı karma tek başına kazandırmadı. `hashmap` süresi büyük sayfa
+şansına göre iki tepeli (arama 100 ya da 185 ms): tek koşuya bakma. 64-bit çarpımı `h >> 32` ile katlamak (5–8. harfler tablo indeksine girmiyor, yoklama uzuyor);
 son harfi de karıştırmak (1M ardışık anahtarda arama %10 yavaş, TLB); `aot_dongu_geri`'nin boş tur sınavını ayırmak
 %8 komut azalttı, `cizge` süresinde gürültü içinde kaldı (kod duruyor).
 
 Açık kalanlar ve olası çözüm:
 
-- `sozlukint`: anahtar metni ayrı nesnede, arama başına 2–3 önbellek ıskası. Yuvada anahtar ön eki ya da dilde `int` anahtar.
-- `duzenleme`, `nesnekur`: küçük dizi/nesne başına `malloc` + kayıt. Kaçmayan küçük kaplar için arena tamponu.
-- `mapfilter`: ara diziler + eleman başına iki dolaylı kutulu çağrı. Lambda'yı çağrı yerine açmak.
-- `kayit`: `a.ad < b.ad` alan araması + `vm_binary_op`. `str` alanlı struct'ı kutusuz yerleştirmek.
+- `sozlukint`: her arama anahtar metni kuruyor (`"" + i`). Dilde `int` anahtar olmadan rakiplerle denk değil.
+- `duzenleme`: hücre başına ~120 komut; `push` olan döngüde dizi şekli önbelleğe alınmıyor, üç okuma ve `push` her turda
+  tür/sayaç/depo sınıyor. Çözüm: `push`'tan sonra tazelenen şekil önbelleği + diziler ayrı mı sınaması.
+- `nesnekur`: 1M canlı nesne; süre bölge kaydı ve bırakmada.
+- `mapfilter`: ara diziler gerçekten kuruluyor (Rust yineleyicisi kurmuyor). Zinciri tek döngüde birleştirmek.
 - `agacenum`: enum düğümü genel nesne. Sabit yerleşimli düğüm.
-- `matris2b`, `lcs`, `cizge`: döngüde değişmeyen satırı (`d[i]`) dışarı almak; elle yapılınca `matris2b` 16 ms, `lcs` 131 ms.
+- `matris2b`: `t += a * b` 64 bit ve denetimli; C vektörleştiriyor. `cizge`: `push` ve kuyruk okumaları genel yolda.
 - Fonksiyonlardan da kullanılan global `str` ve `r["m"] = r["m"] + x` hâlâ her eklemede kopyalıyor.
 
-Kapılar: `tests/gundelik_kaliplar.test.tpr`, `tests/gundelik_rastgele.py`, `tests/eleman_acilim_rastgele.py` (420 tohum),
+Kapılar: `tests/dongu_surum_rastgele.py`, `tests/havuz_omru.py`, `tests/gundelik_kaliplar.test.tpr`, `tests/gundelik_rastgele.py`, `tests/eleman_acilim_rastgele.py` (420 tohum),
 `tests/float_metin.sh` (13M sınama), genişletilmiş `tests/metin_tampon_rastgele.py`.

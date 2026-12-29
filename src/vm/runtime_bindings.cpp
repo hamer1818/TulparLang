@@ -5000,14 +5000,13 @@ struct ObjIndex {
   int32_t cap;      // 2'nin kuvveti
   int32_t covered;  // keys[0..covered) indekste
   uint8_t heap;     // 1: malloc, 0: arena
-  struct Slot {     // 12 bayt
-    uint32_t iz[2]; // en cok 7 baytlik anahtarin KENDISI (obj_onek); uzunsa {karma, 0}
+  struct Slot {
+    uint32_t hash;
     int32_t pos1;   // konum + 1; 0: bos (sifirli bellek = bos tablo, calloc)
-    uint64_t oku() const { uint64_t x; memcpy(&x, iz, 8); return x; }
   } slots[1];
 };
 static const int kObjIndexMin = 16;
-static const int32_t kObjIndexBig = 1 << 20; // yuva (12 MB): ustunde x2 buyume
+static const int32_t kObjIndexBig = 1 << 20; // yuva (8 MB): ustunde x2 buyume
 
 // Anahtar karmasi: 8 baytlik adim (2026-12-29; eskiden bayt bayt FNV-1a, 11 harfli anahtarda
 // ~45 cevrim). `*len` girerken dizginin boyu, cikarken anahtarin boyu: gomulu NUL'dan sonrasi
@@ -5027,24 +5026,6 @@ static inline uint64_t obj_karistir(uint64_t a) {
   return a ^ (a >> 29);
 #endif
 }
-// Kisa anahtar (en cok 7 bayt) yuvanin icinde: baytlar + ust baytta boy + 1.
-// Iki kisa iz esitse anahtarlar ESIT — `keys[]` ve dizgi okunmaz (buyuk tabloda
-// aramanin dort onbellek iskasindan ikisi oydu). Uzun anahtarin izinde ust
-// bayt 0: kisayla karismaz, metin ayrica karsilastirilir.
-static inline uint64_t obj_onek(const char *s, size_t len) {
-  if (len > 7) return 0;
-  uint64_t x = 0;
-  if (len >= 4) {
-    uint32_t a, b;
-    memcpy(&a, s, 4);
-    memcpy(&b, s + len - 4, 4);
-    x = a | (uint64_t)b << (8 * (len - 4));
-  } else if (len) {
-    x = (unsigned char)s[0] | (uint64_t)(unsigned char)s[len >> 1] << (8 * (len >> 1)) |
-        (uint64_t)(unsigned char)s[len - 1] << (8 * (len - 1));
-  }
-  return x | (uint64_t)(len + 1) << 56;
-}
 // Son harf ayri: `k1230..k1239` gibi ardisik anahtarlar tabloda ayni sayfaya duser (FNV'nin son
 // adimi). Son harf de karistirilinca 1M ardisik anahtarda arama %10 yavasladi (TLB).
 static inline uint32_t obj_key_hash(const char *s, size_t *len) {
@@ -5053,13 +5034,6 @@ static inline uint32_t obj_key_hash(const char *s, size_t *len) {
     if (*len == 0) return 0;
     const size_t n = *len - 1;
     const unsigned char son = (unsigned char)s[n];
-    if (n < 7) {  // kisa anahtar: onegin kendisi karistirilir
-      const uint64_t o = obj_onek(s, n + 1), dolu = o | ~0ull << (8 * n + 7);
-      if (__builtin_expect(((dolu - BIR) & ~dolu & UST) == 0 && son, 1))
-        return ((uint32_t)obj_karistir(o ^ (uint64_t)son << (8 * n)) ^ son) * 16777619u;
-      *len = strlen(s);
-      continue;
-    }
     uint64_t h = (uint64_t)n << 56, x, sifir = son == 0;
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
@@ -5085,25 +5059,6 @@ static inline uint32_t obj_key_hash(const char *s, size_t *len) {
     if (__builtin_expect(sifir == 0, 1)) return ((uint32_t)h ^ son) * 16777619u;
     *len = strlen(s);  // gomulu NUL: anahtar orada biter
   }
-}
-
-// Sakli anahtarin oneki; gomulu NUL varsa anahtar orada biter (strcmp anlami).
-static inline uint64_t anahtar_oneki(const char *s, size_t len) {
-  const uint64_t BIR = 0x0101010101010101ull, UST = 0x8080808080808080ull;
-  uint64_t x, onek = 0;
-  if (len > 7) memcpy(&x, s, 8);
-  else x = (onek = obj_onek(s, len)) | ~0ull << (8 * len);
-  if (__builtin_expect(((x - BIR) & ~x & UST) == 0, 1)) return onek;
-  return obj_onek(s, strnlen(s, 8));
-}
-static inline bool iz_kisa(uint64_t iz) { return iz >> 56 != 0; }
-// Izden karma: kisa anahtarda obj_key_hash'in kisa daliyla AYNI hesap.
-static inline uint32_t iz_karma(uint64_t iz) {
-  const int boy = (int)(iz >> 56) - 1;
-  if (boy < 0) return (uint32_t)iz;
-  if (boy == 0) return 0;
-  const uint64_t son = iz >> (8 * (boy - 1)) & 255;
-  return ((uint32_t)obj_karistir(iz ^ son << (8 * (boy - 1))) ^ (uint32_t)son) * 16777619u;
 }
 
 static inline uint32_t obj_string_hash(const ObjString *k) {
@@ -5177,11 +5132,10 @@ static void obj_index_insert_h(ObjIndex *ix, const ObjObject *o, int32_t pos,
                                uint32_t h) {
   const char *kc = o->keys[pos]->chars;
   uint32_t m = (uint32_t)ix->cap - 1;
-  const uint64_t onek = anahtar_oneki(kc, (size_t)o->keys[pos]->length), iz = onek ? onek : h;
   for (uint32_t i = h & m;; i = (i + 1) & m) {
     ObjIndex::Slot &sl = ix->slots[i];
-    if (sl.pos1 == 0) { memcpy(sl.iz, &iz, 8); sl.pos1 = pos + 1; return; }
-    if (sl.oku() == iz && (onek || strcmp(o->keys[sl.pos1 - 1]->chars, kc) == 0)) return; // ilki kalir
+    if (sl.pos1 == 0) { sl.hash = h; sl.pos1 = pos + 1; return; }
+    if (sl.hash == h && strcmp(o->keys[sl.pos1 - 1]->chars, kc) == 0) return; // ilki kalir
   }
 }
 
@@ -5195,14 +5149,14 @@ static void obj_index_insert_h(ObjIndex *ix, const ObjObject *o, int32_t pos,
 // (b) butun anahtarlari BASTAN hash'liyordu: her anahtar icin keys[p] ->
 // ObjString -> chars isaretci kovalamasi + FNV. Simdi:
 //   * kapasite = anahtarin en az 2 kati (doluluk <= 0,5; C kiyasindaki
-//     tabloyla ayni). Kucuk tabloda (kObjIndexBig = 1M yuva = 12 MB altinda)
+//     tabloyla ayni). Kucuk tabloda (kObjIndexBig = 1M yuva = 8 MB altinda)
 //     eskisi gibi 4 kat: orada bellek onemsiz, seyrek buyume onemli —
 //     her buyume taze bellek ister ve 300k anahtarda x2 buyume eklemeyi
 //     %26 YAVASLATTI (olculdu, sayfa hatalari + iki kat yeniden kurma).
 //   * eski indeksin yuvalari (hash'leriyle) yeni tabloya TASINIYOR: anahtar
 //     dizgisine dokunulmuyor, esitlik karsilastirmasi yok (eski indekste her
 //     anahtar zaten tekti, "ilki kalir" kurali korunuyor).
-// 1M anahtarda indeks 32 -> 16 MB (yuva 12 bayt olunca 24). Olcum: docs/mindmap/Performance.md
+// 1M anahtarda indeks 32 -> 16 MB. Olcum: docs/mindmap/Performance.md
 // "hashmap ... 2026-10-02". Tani: TULPAR_OBJ_TANI=1 (tests/sozluk_indeksi.sh).
 static std::atomic<int> g_obj_tani{-1};
 static std::atomic<long long> g_obj_tani_buyume{0}, g_obj_tani_tasinan{0},
@@ -5252,7 +5206,7 @@ static void obj_index_note_h(ObjObject *o, uint32_t last_h, bool has_last) {
       for (int32_t j = 0; j < ix->cap; j++) {
         const ObjIndex::Slot &os = ix->slots[j];
         if (os.pos1 == 0) continue;
-        uint32_t i = iz_karma(os.oku()) & m;
+        uint32_t i = os.hash & m;
         while (nx->slots[i].pos1 != 0) i = (i + 1) & m;
         nx->slots[i] = os;
         tasinan++;
@@ -5318,22 +5272,17 @@ static int obj_find_h(const ObjObject *o, const char *key, size_t boy, uint32_t 
     // anahtar bellegi yeniden kullanildi): anahtar METNI her seferinde karsilastirilir, ve
     // indeks yinelenen anahtarin yalniz ilkini tuttugu icin eslesen yuva dogru cevaptir.
     ObjIpucu &ip = g_obj_ipucu;
-    uint64_t onek = obj_onek(key, len);
     if (ip.ix == ix && ip.key == key && ip.yuva < (uint32_t)ix->cap) {
-      const ObjIndex::Slot &sl = ix->slots[ip.yuva];
-      if (sl.pos1 != 0 && (onek ? sl.oku() == onek : !iz_kisa(sl.oku()) && obj_key_eq(o->keys[sl.pos1 - 1], key, len)))
-        return sl.pos1 - 1;
+      const int32_t p1 = ix->slots[ip.yuva].pos1;
+      if (p1 != 0 && obj_key_eq(o->keys[p1 - 1], key, len)) return p1 - 1;
     }
-    const size_t boy0 = len;
     uint32_t h = obj_key_hash(key, &len);
-    if (UNLIKELY(len != boy0)) onek = obj_onek(key, len);  // gomulu NUL
     if (h_out) { *h_out = h; *h_ok = true; }
     uint32_t m = (uint32_t)ix->cap - 1;
-    const uint64_t iz = onek ? onek : h;
     for (uint32_t i = h & m;; i = (i + 1) & m) {
       const ObjIndex::Slot &sl = ix->slots[i];
       if (sl.pos1 == 0) break;
-      if (sl.oku() == iz && (onek || obj_key_eq(o->keys[sl.pos1 - 1], key, len))) {
+      if (sl.hash == h && obj_key_eq(o->keys[sl.pos1 - 1], key, len)) {
         ip.ix = ix; ip.key = key; ip.yuva = i;
         return sl.pos1 - 1;
       }
