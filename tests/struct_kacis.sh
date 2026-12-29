@@ -51,7 +51,7 @@ EOF
 # `@<ad>(`, kutulu `@t_<ad>(` ve deger ABI'li ikizi `@t_<ad>.f(`.
 fn_body() {
   awk -v f="$2" '
-    /^define/ { on = ($0 ~ ("@(t_)?" f "(\\.f)?\\(")) }
+    /^define/ { on = ($0 ~ ("@(tn?_)?" f "(\\.f)?\\(")) }
     on { print }
     on && /^}/ { on = 0 }' "$1"
 }

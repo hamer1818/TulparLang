@@ -73,7 +73,7 @@ wait
 say() {
   local ll="$1" desen="$2" f g r=""; shift 2
   for f in "$@"; do
-    g=$(sed -n "/^define .*@\(t_\)\{0,1\}$f\(\.[nf]\)\{0,1\}(/,/^}/p" "$ll")
+    g=$(sed -n "/^define .*@\(tn\{0,1\}_\)\{0,1\}$f\(\.[nf]\)\{0,1\}(/,/^}/p" "$ll")
     [ -n "$g" ] || { r="$r $f:govde-yok"; continue; }
     if grep -q "$desen" <<<"$g"; then r="$r $f"; fi
   done

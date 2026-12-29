@@ -17,7 +17,7 @@
 #      argumani VM_FLOAT verir, donusumu cagrilan yapar)
 #   3. kayitsiz ama disari acik `t_<ad>` -> dlsym yedegi, arite -1
 #   4. bilinmeyen ad / bos ad / sigmayan ad -> nullptr, arite -1
-#   5. TUMU-int `func yerel(int x): int` yerel ABI'li: ciplak `yerel` sembolu
+#   5. TUMU-int `func yerel(int x): int` yerel ABI'li: `tn_yerel` sembolu
 #      VAR ama arama onu DONDURMEZ (call()'in ikinci dlsym'i dondururdu ve
 #      kutulu imzayla cagirirdi — isaretci ABI'si karisirdi). K092'den beri
 #      derleyicinin urettigi kutulu sarmalayiciyi (`tb_yerel`, onbellekte)
@@ -54,7 +54,7 @@ trap 'rm -rf "$TMP"' EXIT
 cat > "$TMP/prog.tpr" <<'TPREOF'
 // Uc kutulu sekil: iki parametre, parametresiz, tipli parametre (motorun
 // `func kanca(int id)` bicimi). `yerel` TUMU-int: kutulu giris noktasi YOK,
-// yalniz yerel ABI'li ciplak `yerel` sembolu var (cagri hedefi degil).
+// yalniz yerel ABI'li `tn_yerel` sembolu var (cagri hedefi degil).
 func ikili(a, b) { return a + b; }
 func sifir() { return 42; }
 func tipli(int x) { return x * 3; }
@@ -127,16 +127,18 @@ extern "C" void t_arama_kontrol(VMValue *result) {
     ((F1)pt)(&r, &a);
     denet(sayi(r) == 21.0, "tipli(7.0) == 21 (float -> int donusumu cagrilanda)");
   }
-  // Ciplak ad yedegi YOK: `yerel` sembolu var ama VMValue ABI'si degil;
+  // Yerel sembol yedegi YOK: `tn_yerel` var ama VMValue ABI'si degil;
   // call()'in ikinci dlsym'i onu bulur ve kutulu imzayla cagirirdi. K092
   // (2026-09-27) sonrasi derleyici tumu-int fonksiyona kutulu sarmalayici
   // (`tb_yerel`) uretip ONBELLEGE kaydediyor: arama onu dondurmeli —
   // ciplak sembolu DEGIL — ve kutulu imzayla cagrilabilir olmali.
   ar = 99;
   void *py = aot_func_lookup("yerel", &ar);
-  void *ciplak = dlsym(RTLD_DEFAULT, "yerel");
+  void *ciplak = dlsym(RTLD_DEFAULT, "tn_yerel");
+  denet(dlsym(RTLD_DEFAULT, "yerel") == nullptr,
+        "kullanici fonksiyonu CIPLAK adiyla disa acilmiyor (`func malloc` libc'ninkini ezerdi)");
   denet(ciplak != nullptr && py != nullptr && py != ciplak && ar == 1,
-        "yerel ABI'li `yerel`: ciplak sembol var, arama KUTULU sarmalayiciyi donduruyor (arite 1)");
+        "yerel ABI'li `yerel`: `tn_yerel` sembolu var, arama KUTULU sarmalayiciyi donduruyor (arite 1)");
   if (py && py != ciplak && ar == 1) {
     VMValue r = VM_VOID(), a = VM_FLOAT(7.0);
     ((F1)py)(&r, &a);

@@ -585,7 +585,8 @@ print(biriktir());
   parametre, dönüş değeri ve bir kaba koyma (`push`, `k[i] = x`) **aynı nesneyi** gösterir;
   biri değiştirince öbürü görür.
 - **İstisna, kalıcıya kaçış:** global bir değişkene atama (`g = x`, `g += x`; kaynak yerel de
-  global de olsa) değerin **derin kopyasını** saklar. Thread ve async argümanı/sonucu da kopyadır
+  global de olsa) değerin **derin kopyasını** saklar; aynı iç değer iki yerden görünüyorsa kopyada da tek değerdir
+  (`clone` gibi, 2026-12-29). Thread ve async argümanı/sonucu da kopyadır
   (bölüm 9). **Bildirimdeki ilk değer atama sayılmaz:** üst düzey `int[] h = g;` takma addır
   (`g`'yi paylaşır); yalnız geçici bir değer (kontrol noktası içinde kurulmuş) kopyalanır.
 - **Tanımsız:** global bir kabın elemanına/alanına yazdıktan (`g[i] = x`, `g["k"] = x`) sonra
@@ -705,6 +706,35 @@ print(c[0]);
 // 9
 ```
 
+### 8.2 Kötü girdide ne olur (2026-12-29)
+
+Aşağıdakilerin hepsi yakalanabilir hatadır; program çökmez, bellek bozulmaz:
+
+- Dizgi en çok 2 GB, dizi en çok 2147483647 elemandır. Bunu aşan `repeat`, `replace`, `join`, `+`, `fit_width`,
+  `sb_append`, `array_fill`, `range` hata verir; bellek yetmezse de öyle.
+- `StringBuilder`, `mutex_create`, `thread_create` ve `tls_*` tutamaçları denetlenir: bırakılmış, uydurma ya da başka
+  türden bir tutamaç hatadır. `0` ("açılamadı") sessizce yok sayılır.
+- `randint(alt, ust)`: `alt > ust` hatadır.
+- `call("ad")` yalnız Tulpar fonksiyonu bulur; C kitaplığının fonksiyonlarına bu yolla ulaşılamaz.
+- `toJson`: kendini içeren ya da 512 kattan derin değer hatadır.
+
+Sınırsız özyineleme **yakalanamaz**: Linux ve macOS'ta (`async` ve thread içinde de) `yigin tasmasi` mesajı yazılır
+ve program 1 ile çıkar.
+
+```tpr
+int s = StringBuilder(8);
+sb_append(s, "a");
+sb_free(s);
+try { sb_append(s, "b"); } catch (e) { print("yakalandi"); }
+try { print(length(repeat("abc", 4000000000))); } catch (e) { print("yakalandi"); }
+json a = {}; a["ben"] = a;
+try { print(toJson(a)); } catch (e) { print("yakalandi"); }
+// cikti:
+// yakalandi
+// yakalandi
+// yakalandi
+```
+
 ## 9. Eşzamanlılık (özet)
 
 - `thread_create(isci, arg)` yeni işletim sistemi iş parçacığı (işçinin birinciden sonraki parametreleri `null`); `arg` **derin kopyalanır**,
@@ -718,7 +748,9 @@ print(c[0]);
   önbellek). Kopya olduğu için yazmadan sonra işçideki aslını değiştirmek globaldekine
   yansımaz (zaten §8.1'e göre tanımsız).
 - Paylaşılan değişebilir global'e `mutex_*` ya da `atomic_*` ile erişilir; korumasız erişim
-  tanımsızdır (tip denetimi uyarır). `@thread_local` iş parçacığı başına global.
+  tanımsızdır ve **bellek güvenliği kapsamı dışıdır**: aynı dizi, `json` ya da `StringBuilder`'a kilitsiz
+  eşzamanlı yazmak belleği bozar, programı çökertebilir. Tip denetimi yalnız işçide atanıp ana akışta kilitsiz okunan
+  global'i uyarır (`--strict` ile hata); iki işçinin aynı kaba yazmasını ve `push`'u görmez. `@thread_local` iş parçacığı başına global.
 - `async func` + `await`: tek iş parçacığında kooperatif coroutine'ler (masaüstü, web ve Android).
 
 **Async bellek kuralları** (Async Bellek RFC, 2026-11-27):

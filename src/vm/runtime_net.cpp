@@ -20,6 +20,7 @@
 #include "../common/platform_threads.h"
 #include "vm.hpp"
 #include "runtime_http_obj.hpp"
+#include "tutamac.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -444,7 +445,7 @@ VMValue aot_tls_init(VMValue certVal, VMValue keyVal) {
     SSL_CTX_free(ctx);
     return VM_INT(0);
   }
-  return VM_INT((int64_t)(uintptr_t)ctx);
+  return VM_INT(tutamac_ac(TUTAMAC_TLS_CTX, ctx));
 #else
   (void)certVal; (void)keyVal;
   return VM_INT(0);
@@ -461,7 +462,7 @@ VMValue aot_tls_init(VMValue certVal, VMValue keyVal) {
 VMValue aot_tls_accept(VMValue ctxVal, VMValue clientFdVal) {
 #if defined(TULPAR_HAS_TLS)
   if (!IS_INT(ctxVal) || !IS_INT(clientFdVal)) return VM_INT(0);
-  SSL_CTX *ctx = (SSL_CTX *)(uintptr_t)AS_INT(ctxVal);
+  SSL_CTX *ctx = (SSL_CTX *)tutamac_bul(AS_INT(ctxVal), TUTAMAC_TLS_CTX);
   tulpar_socket fd = (tulpar_socket)AS_INT(clientFdVal);
   if (!ctx) return VM_INT(0);
   SSL *ssl = SSL_new(ctx);
@@ -478,7 +479,7 @@ VMValue aot_tls_accept(VMValue ctxVal, VMValue clientFdVal) {
     tulpar_close(fd);
     return VM_INT(0);
   }
-  return VM_INT((int64_t)(uintptr_t)ssl);
+  return VM_INT(tutamac_ac(TUTAMAC_TLS, ssl));
 #else
   (void)ctxVal; (void)clientFdVal;
   return VM_INT(0);
@@ -494,7 +495,7 @@ VMValue aot_tls_recv(VMValue sslVal, VMValue maxVal) {
   if (!IS_INT(sslVal) || !IS_INT(maxVal)) {
     return VM_OBJ((Obj *)aot_allocate_string("", 0));
   }
-  SSL *ssl = (SSL *)(uintptr_t)AS_INT(sslVal);
+  SSL *ssl = (SSL *)tutamac_bul(AS_INT(sslVal), TUTAMAC_TLS);
   int max_bytes = (int)AS_INT(maxVal);
   if (!ssl || max_bytes <= 0 || max_bytes > 16 * 1024 * 1024) {
     return VM_OBJ((Obj *)aot_allocate_string("", 0));
@@ -523,7 +524,7 @@ VMValue aot_tls_recv(VMValue sslVal, VMValue maxVal) {
 VMValue aot_tls_send(VMValue sslVal, VMValue dataVal) {
 #if defined(TULPAR_HAS_TLS)
   if (!IS_INT(sslVal) || !IS_STRING(dataVal)) return VM_INT(-1);
-  SSL *ssl = (SSL *)(uintptr_t)AS_INT(sslVal);
+  SSL *ssl = (SSL *)tutamac_bul(AS_INT(sslVal), TUTAMAC_TLS);
   ObjString *s = AS_STRING(dataVal);
   if (!ssl || !s) return VM_INT(-1);
   int n = SSL_write(ssl, s->chars, (int)s->length);
@@ -540,7 +541,7 @@ VMValue aot_tls_send(VMValue sslVal, VMValue dataVal) {
 VMValue aot_tls_close(VMValue sslVal) {
 #if defined(TULPAR_HAS_TLS)
   if (!IS_INT(sslVal)) return VM_INT(0);
-  SSL *ssl = (SSL *)(uintptr_t)AS_INT(sslVal);
+  SSL *ssl = (SSL *)tutamac_kapat(AS_INT(sslVal), TUTAMAC_TLS);
   if (!ssl) return VM_INT(0);
   // Best-effort graceful shutdown — clients that already closed don't
   // need a response, and SSL_shutdown returning 0 is normal in that case.
@@ -561,7 +562,7 @@ VMValue aot_tls_close(VMValue sslVal) {
 VMValue aot_tls_ctx_free(VMValue ctxVal) {
 #if defined(TULPAR_HAS_TLS)
   if (!IS_INT(ctxVal)) return VM_INT(0);
-  SSL_CTX *ctx = (SSL_CTX *)(uintptr_t)AS_INT(ctxVal);
+  SSL_CTX *ctx = (SSL_CTX *)tutamac_kapat(AS_INT(ctxVal), TUTAMAC_TLS_CTX);
   if (ctx) SSL_CTX_free(ctx);
   return VM_INT(0);
 #else
@@ -623,7 +624,7 @@ VMValue aot_tls_connect_ptr(VMValue *hostv, VMValue *portv) {
     tulpar_close(fd);
     return VM_INT(0);
   }
-  return VM_INT((int64_t)(uintptr_t)ssl);
+  return VM_INT(tutamac_ac(TUTAMAC_TLS, ssl));
 #else
   g_tls_last_error = "TLS destegi olmadan derlendi (OpenSSL yok)";
   return VM_INT(0);
@@ -647,7 +648,7 @@ VMValue aot_tls_starttls_ptr(VMValue *fdv, VMValue *hostv) {
     g_tls_last_error = err;
     return VM_INT(0);
   }
-  return VM_INT((int64_t)(uintptr_t)ssl);
+  return VM_INT(tutamac_ac(TUTAMAC_TLS, ssl));
 }
 
 // tls_error() -> str: bu iplikteki son tls_connect/tls_starttls hatasi.

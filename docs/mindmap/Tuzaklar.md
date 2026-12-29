@@ -2892,3 +2892,21 @@ Push'tan önce yerelde dene: PATH'in başına çıktıyı dolduran bir `wc` sarm
 test (1) her kap türünde (kutusuz dizi, `json`, struct dizisi), (2) iç katta yazmalı, (3) kaynağı okumalı.
 **Aynı turda:** `g["n"]++` ve `var x = "a"; x++` işaretçiye 1 ekliyordu; etiketi `OBJ` olan yükü sayı sayan her
 adım/negatif/karşılaştırma yolu önce etikete bakmalı (`emit_adim_denetimi`). Kapı: `tests/clone_derin.test.tpr`.
+
+## 7aw. Runtime'a kullanıcıdan gelen her sayı bir gün `2^62` olur (2026-12-29)
+
+Yerleşik tablosundaki imzalardan üretilen fuzz (52 uç değer, bütün ikililer) 12 yerleşikte SIGSEGV/SIGFPE/SIGABRT buldu.
+Ortak kökler ve **kurallar**:
+(1) Boy hesabı `int` ile yapılmaz: `length * count` sarıyor, küçük ayırmaya büyük `memcpy` gidiyordu. `int64` hesapla,
+`dizgi_boyu` / `DIZGI_EN_COK` ile sına.
+(2) Kullanıcıya ham işaretçi verilmez: `tutamac.hpp` (kuşak + dizin). Yeni kaynak türü = yeni `TutamacTuru`.
+(3) Kullanıcının seçtiği ad sembol tablosuna çıplak çıkmaz: `t_` (kutulu), `tn_` (`ysym`, tümü-int), `tpr_g_` (global).
+`dlsym`'e çıplak ad verilmez.
+(4) Kullanıcı değeri üstünde özyineleme derinliği kullanıcının elindedir: iş yığını ya da sınır (`persist_kap`, `js_derin`).
+(5) `longjmp` üstünden atladığı `std::string`'i sızdırır: dev sonucu önce sına, sonra kur.
+**Ölçüm tuzağı:** eski derleyiciyi yeni ağacın kökünden çalıştırmak yeni `libtulpar_runtime.a`'yı bağlar, test "eskide de
+yeşil" görünür. Karşılaştırmayı başka dizinden yap.
+**Hız:** `persist` her iç kapta harita tutunca büyük `json`'da 2,8 kat yavaşladı; harita yalnız derin, kapanışlı ya da
+bir kabı iki kez içeren değerde açılıyor. Paylaşımı ön geçişte bir adres bit kümesi saptıyor (`kap_haritali`; 300 bin
+nesnede ~+%26, küçük değerde ~+%6). Ön geçişe yalnız derinlik sınırı koymak YETMEZ: 40 kat `[a, a]` sığdır ama 2^40 yol
+içerir; adım bütçesi de yetmedi, bütçenin altında şişen ağaç sonraki her atamada yeniden kopyalandı. Kapılar: `tests/guvenlik.test.tpr`, `tests/libc_adlari.test.tpr`, `tests/yigin_tasmasi.sh`.

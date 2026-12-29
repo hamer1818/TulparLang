@@ -1,0 +1,77 @@
+// Kullanici fonksiyonunun adi C kitapligininkiyle cakisabilir (2026-12-29).
+// `func malloc(int a, int b): int` ciplak `malloc` semboluyle uretiliyor,
+// runtime'in kendi cagrilari ona baglaniyordu: SIGSEGV, `strtod` adinda sessiz
+// yanlis sayi, `printf` adinda derleyicinin kendisi cokuyordu.
+import "test";
+
+func malloc(int a, int b): int { return a * 2 + b; }
+func calloc(int a, int b): int { return a * 3 + b; }
+func realloc(int a, int b): int { return a * 4 + b; }
+func free(int a, int b): int { return a * 5 + b; }
+func strlen(int a, int b): int { return a * 6 + b; }
+func strcmp(int a, int b): int { return a * 7 + b; }
+func strtod(int a, int b): int { return a * 8 + b; }
+func memcpy(int a, int b): int { return a * 9 + b; }
+func memmove(int a, int b): int { return a * 10 + b; }
+func memset(int a, int b): int { return a * 11 + b; }
+func memcmp(int a, int b): int { return a * 12 + b; }
+func getenv(int a, int b): int { return a * 13 + b; }
+func printf(int a, int b): int { return a * 14 + b; }
+func snprintf(int a, int b): int { return a * 15 + b; }
+func puts(int a, int b): int { return a * 16 + b; }
+func write(int a, int b): int { return a * 17 + b; }
+func read(int a, int b): int { return a * 18 + b; }
+func open(int a, int b): int { return a * 19 + b; }
+func close(int a, int b): int { return a * 20 + b; }
+func abort(int a, int b): int { return a * 22 + b; }
+func time(int a, int b): int { return a * 23 + b; }
+func index(int a, int b): int { return a * 24 + b; }
+func rename(int a, int b): int { return a * 29 + b; }
+func remove(int a, int b): int { return a * 30 + b; }
+func poll(int a, int b): int { return a * 31 + b; }
+
+func test_runtime_etkilenmez() {
+    json o = {"a": 1, "b": [1, 2.5, "x"]};
+    str s = toString(o) + "q";
+    for (int i = 0; i < 1000; i++) { push(o["b"], s + toString(i)); }
+    assert_eq_int(length(o["b"]), 1003);
+    assert_eq_float(fromJson(toJson(o))["b"][1], 2.5);
+    assert_eq_float(toFloat("2.75"), 2.75);
+    assert_eq_str(toUpper("abc"), "ABC");
+    assert_eq_bool("abc" == "ab" + "c", true);
+    assert_eq_bool(length(env("PATH")) >= 0, true);
+}
+
+func test_kullanici_fonksiyonu_cagrilir() {
+    assert_eq_int(malloc(3, 4), 10);
+    assert_eq_int(calloc(3, 4), 13);
+    assert_eq_int(realloc(3, 4), 16);
+    assert_eq_int(free(3, 4), 19);
+    assert_eq_int(strlen(3, 4), 22);
+    assert_eq_int(strcmp(3, 4), 25);
+    assert_eq_int(strtod(3, 4), 28);
+    assert_eq_int(memcpy(3, 4), 31);
+    assert_eq_int(memmove(3, 4), 34);
+    assert_eq_int(memset(3, 4), 37);
+    assert_eq_int(memcmp(3, 4), 40);
+    assert_eq_int(getenv(3, 4), 43);
+    assert_eq_int(printf(3, 4), 46);
+    assert_eq_int(snprintf(3, 4), 49);
+    assert_eq_int(puts(3, 4), 52);
+    assert_eq_int(write(3, 4), 55);
+    assert_eq_int(read(3, 4), 58);
+    assert_eq_int(open(3, 4), 61);
+    assert_eq_int(close(3, 4), 64);
+    assert_eq_int(abort(3, 4), 70);
+    assert_eq_int(time(3, 4), 73);
+    assert_eq_int(index(3, 4), 76);
+    assert_eq_int(rename(3, 4), 91);
+    assert_eq_int(remove(3, 4), 94);
+    assert_eq_int(poll(3, 4), 97);
+    assert_eq_int(call("malloc", 3, 4), 10);
+    assert_eq_int(call(strlen, 3, 4), 22);
+}
+
+test("runtime kendi C fonksiyonlarini kullanir", "test_runtime_etkilenmez");
+test("kullanici fonksiyonu cagrilir", "test_kullanici_fonksiyonu_cagrilir");
+test_summary();

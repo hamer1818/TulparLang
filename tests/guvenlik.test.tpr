@@ -1,0 +1,279 @@
+// Bellek guvenligi (2026-12-29): kotu girdi ya dogru sonuc ya yakalanabilir
+// hata vermeli. Bu dosyadaki her test eski derleyicide ya cokuyordu (SIGSEGV /
+// SIGFPE / SIGABRT) ya da sessizce yanlis deger veriyordu.
+import "test";
+
+json g_kap = {};
+json g_liste = null;
+
+// ---- kalici kopya: kendini iceren ve cok derin deger ------------------------
+
+func test_dongulu_deger_globale() {
+    int n = arena_save();
+    json a = {"ad": "kok"};
+    a["ben"] = a;
+    json d = [1];
+    push(d, d);
+    a["d"] = d;
+    g_kap = a;
+    arena_restore(n);
+    assert_eq_str(g_kap["ben"]["ben"]["ad"], "kok");
+    assert_eq_int(g_kap["d"][1][1][0], 1);
+    // Kopya da kendine baglidir, kaynaga degil.
+    g_kap["ad"] = "yeni";
+    assert_eq_str(g_kap["ben"]["ad"], "yeni");
+}
+
+func test_derin_deger_globale() {
+    int n = arena_save();
+    json bas = {"i": 0, "s": null};
+    for (int i = 1; i <= 300000; i++) { bas = {"i": i, "s": bas}; }
+    g_liste = bas;
+    arena_restore(n);
+    int say = 0;
+    int top = 0;
+    json p = g_liste;
+    while (p != null) { say++; top += p["i"]; p = p["s"]; }
+    assert_eq_int(say, 300001);
+    assert_eq_int(top, 45000150000);
+}
+
+func isci_derin(json p): int {
+    int say = 0;
+    while (p != null) { say++; p = p["s"]; }
+    return say;
+}
+
+func test_derin_deger_threade() {
+    json bas = null;
+    for (int i = 0; i < 200000; i++) { bas = {"s": bas}; }
+    assert_eq_int(thread_join(thread_create("isci_derin", bas)), 200000);
+}
+
+func test_siradan_deger_kopyasi() {
+    int n = arena_save();
+    json ic = {"x": [1, 2.5, "u", true]};
+    g_kap = {"a": ic, "b": [ic, ic], "c": "m" + toString(7)};
+    arena_restore(n);
+    assert_eq_str(toJson(g_kap),
+        "{\"a\":{\"x\":[1,2.5,\"u\",true]},\"b\":[{\"x\":[1,2.5,\"u\",true]},{\"x\":[1,2.5,\"u\",true]}],\"c\":\"m7\"}");
+}
+
+// ---- dev boylar --------------------------------------------------------------
+
+func dev_repeat() { str s = repeat("abc", 1431655766); print(length(s)); }
+func dev_repeat64() { str s = repeat("a", 9223372036854775807); print(length(s)); }
+func dev_fill() { json a = array_fill(4611686018427387904, 1); print(length(a)); }
+func dev_fill32() { json a = array_fill(2147483648, 0); print(length(a)); }
+func dev_range() { json a = range(4611686018427387904); print(length(a)); }
+func dev_width() { str s = fit_width("abc", 9223372036854775807); print(length(s)); }
+func dev_replace() { str a = repeat("x", 100000); str b = replace(a, "x", a); print(length(b)); }
+
+func test_dev_boylar() {
+    assert_throws("dev_repeat", "2 GB");
+    assert_throws("dev_repeat64", "2 GB");
+    assert_throws("dev_fill", "2147483647");
+    assert_throws("dev_fill32", "2147483647");
+    assert_throws("dev_range", "range()");
+    assert_throws("dev_width", "2 GB");
+    assert_throws("dev_replace", "2 GB");
+    assert_eq_int(length(repeat("", 9223372036854775807)), 0);
+    assert_eq_int(length(array_fill(-5, 1)), 0);
+}
+
+// ---- randint -----------------------------------------------------------------
+
+func ters_randint() { print(randint(5, 1)); }
+func sifir_randint() { print(randint(0, -1)); }
+
+func test_randint() {
+    assert_throws("ters_randint", "randint");
+    assert_throws("sifir_randint", "randint");
+    assert_eq_int(randint(7, 7), 7);
+    bool uygun = true;
+    bool buyuk = false;
+    for (int i = 0; i < 1000; i++) {
+        int r = randint(-3, 3);
+        if (r < -3 || r > 3) { uygun = false; }
+        int b = randint(0, 1000000000000);
+        if (b < 0 || b > 1000000000000) { uygun = false; }
+        if (b > 4294967296) { buyuk = true; }
+        int t = randint(-9223372036854775807, 9223372036854775807);
+        if (t == 0 && i > 10) { uygun = false; }
+    }
+    assert_eq_bool(uygun, true);
+    assert_eq_bool(buyuk, true);
+}
+
+// ---- tutamaclar --------------------------------------------------------------
+
+func sb_uydurma() { sb_append(5, "x"); }
+func sb_eksi() { sb_append(-1, "x"); }
+func sb_uydurma_int() { sb_append(123456789, 7); }
+func sb_birakilmis() { int s = StringBuilder(8); sb_append(s, "x"); sb_free(s); sb_append(s, "y"); }
+func sb_iki_kez() { int s = StringBuilder(8); sb_free(s); sb_free(s); }
+func sb_metin() { int s = StringBuilder(8); sb_free(s); print(sb_tostring(s)); }
+func mu_uydurma() { mutex_unlock(12345); }
+func mu_iki_kez() { int m = mutex_create(); mutex_destroy(m); mutex_destroy(m); }
+func th_uydurma() { thread_join(777); }
+func th_uydurma2() { thread_detach(4096); }
+func baska_tur() { int m = mutex_create(); sb_append(m, "a"); }
+
+func test_tutamaclar() {
+    assert_throws("sb_uydurma", "StringBuilder");
+    assert_throws("sb_uydurma_int", "StringBuilder");
+    assert_throws("sb_birakilmis", "StringBuilder");
+    assert_throws("sb_iki_kez", "StringBuilder");
+    assert_throws("sb_metin", "StringBuilder");
+    assert_throws("mu_uydurma", "mutex");
+    assert_throws("mu_iki_kez", "mutex");
+    assert_throws("th_uydurma", "thread");
+    assert_throws("th_uydurma2", "thread");
+    assert_throws("baska_tur", "StringBuilder");
+}
+
+func test_tutamac_yeniden_kullanim() {
+    // Birakilan yuva yeni kaynaga verilir, eski tutamac gecersiz kalir.
+    json eski = [];
+    for (int i = 0; i < 3000; i++) { push(eski, StringBuilder(8)); sb_append(eski[i], i); }
+    for (int i = 0; i < 3000; i++) { sb_free(eski[i]); }
+    int y = StringBuilder(8);
+    sb_append(y, "yeni");
+    int yakalanan = 0;
+    for (int i = 0; i < 3000; i++) { try { sb_append(eski[i], "Z"); } catch (e) { yakalanan++; } }
+    assert_eq_int(yakalanan, 3000);
+    assert_eq_str(sb_tostring(y), "yeni");
+    sb_free(y);
+    // 0 ("acilamadi") yuvalar bosaldiktan sonra da sessizce yok sayilir; -1 hata.
+    sb_append(0, "x");
+    sb_append(0, 5);
+    assert_eq_str(sb_tostring(0), "");
+    sb_free(0);
+    assert_throws("sb_eksi", "StringBuilder");
+}
+
+func test_sb_boylari() {
+    // Kisa parcalar satir ici kopyalanir (1..3, 4..7, 8..16), uzunu memcpy.
+    str k = "abcdefghijklmnopqrstuvwxyz";
+    bool ayni = true;
+    for (int n = 0; n <= 26; n++) {
+        int s = StringBuilder(8);
+        sb_append(s, "<"); sb_append(s, substring(k, 0, n)); sb_append(s, ">");
+        if (sb_tostring(s) != "<" + substring(k, 0, n) + ">") { ayni = false; }
+        sb_free(s);
+    }
+    assert_eq_bool(ayni, true);
+}
+
+// ---- Paylasilan parca: persist her gorundugu yerde yeniden kopyalamaz.
+// Haritasiz kopya 2^40 dugum gezerdi (bellek bitip SIGSEGV).
+json g_pay = null;
+func paylasimli(int kat, int en): json {
+    json a = [1];
+    for (int i = 0; i < kat; i++) {
+        json b = [];
+        for (int k = 0; k < en; k++) { push(b, a); }
+        a = b;
+    }
+    return a;
+}
+func test_paylasimli_deger() {
+    int an = arena_save();
+    g_pay = paylasimli(40, 2);
+    arena_restore(an);
+    json p = g_pay;
+    int kat = 0;
+    while (length(p) == 2) { p = p[1]; kat++; }
+    assert_eq_int(kat, 40);
+    assert_eq_int(p[0], 1);
+    g_pay = paylasimli(5, 1000);
+    assert_eq_int(g_pay[999][0][999][0][999][0], 1);
+    int[] buyuk = array_fill(1000000, 7);
+    json cok = [];
+    for (int i = 0; i < 20000; i++) { push(cok, buyuk); }
+    g_pay = cok;
+    assert_eq_int(g_pay[19999][999999], 7);
+    // Paylasim her boyda korunur (yerel deger ve clone gibi), ayri ayri kalir.
+    for (int boy = 2; boy < 5000; boy = boy * 7) {
+        int an2 = arena_save();
+        json x = {"n": 1};
+        json l = [];
+        for (int i = 0; i < boy; i++) { push(l, {"n": i}); }
+        push(l, x); push(l, x);
+        g_pay = l;
+        arena_restore(an2);
+        g_pay[boy]["n"] = 5;
+        assert_eq_int(g_pay[boy + 1]["n"], 5);
+        assert_eq_int(g_pay[boy - 1]["n"], boy - 1);
+    }
+    g_pay = null;
+}
+
+// ---- call() yalniz Tulpar fonksiyonu bulur -----------------------------------
+
+// Ad VERIDEN gelir (istek govdesi gibi); sabit ad zaten derlemede uyari alir.
+json istek = {"a": "abort", "p": "puts", "m": "malloc"};
+func c_abort() { call(istek["a"]); }
+func c_puts() { call(istek["p"], 5); }
+func c_malloc() { call(istek["m"], 8, 9); }
+
+func test_call_c_fonksiyonu_bulmaz() {
+    assert_throws("c_abort", "abort");
+    assert_throws("c_puts", "puts");
+    assert_throws("c_malloc", "malloc");
+}
+
+// ---- toJson derinlik / dongu -------------------------------------------------
+
+func json_dongu() { json a = {}; a["x"] = a; a["y"] = a; print(toJson(a)); }
+func json_cok_derin() { json a = [1]; for (int i = 0; i < 2000; i++) { a = [a]; } print(toJson(a)); }
+
+func test_tojson_derin() {
+    json a = [7];
+    for (int i = 0; i < 100; i++) { a = [a]; }
+    str s = toJson(a);
+    assert_eq_int(length(s), 203);
+    assert_eq_bool(fromJson(s) == a, true);
+    assert_throws("json_dongu", "toJson");
+    assert_throws("json_cok_derin", "toJson");
+    json k = [1];
+    assert_eq_str(toJson([k, k, {"z": k}]), "[[1],[1],{\"z\":[1]}]");
+}
+
+// ---- uygun NUL bayti olan dizgi ---------------------------------------------
+
+func test_nul_bayti() {
+    str a = "a" + chr(0) + "b";
+    str b = "a" + chr(0) + "c";
+    assert_eq_bool(a == b, false);
+    assert_eq_bool(a != b, true);
+    assert_eq_bool(a < b, true);
+    assert_eq_bool(a >= b, false);
+    assert_eq_bool([a] == [b], false);
+    assert_eq_bool(contains(a, "b"), true);
+    assert_eq_bool(contains(a, "c"), false);
+    assert_eq_int(indexOf(a, "b"), 2);
+    assert_eq_int(count(a + a, "b"), 2);
+    assert_eq_bool(startsWith(a, b), false);
+    str r = replace(a, "b", "ZZ");
+    assert_eq_int(length(r), 4);
+    assert_eq_int(ord(r[2]), 90);
+    assert_eq_str(replace("a-b-c", "-", ""), "abc");
+    assert_eq_str(replace("aaa", "a", "bb"), "bbbbbb");
+    assert_eq_str(replace("xyz", "q", "w"), "xyz");
+}
+
+test("kendini iceren deger global'e kopyalanir", "test_dongulu_deger_globale");
+test("300 bin kat ic ice deger global'e kopyalanir", "test_derin_deger_globale");
+test("derin deger thread argumani olur", "test_derin_deger_threade");
+test("siradan degerin kopyasi degismedi", "test_siradan_deger_kopyasi");
+test("dev boylar yakalanabilir hata", "test_dev_boylar");
+test("randint uclari", "test_randint");
+test("gecersiz tutamaclar yakalanabilir hata", "test_tutamaclar");
+test("birakilan tutamac yeni kaynagi gostermez", "test_tutamac_yeniden_kullanim");
+test("sb_append her boyda dogru", "test_sb_boylari");
+test("paylasilan parca bir kez kopyalanir", "test_paylasimli_deger");
+test("call() C fonksiyonu bulmaz", "test_call_c_fonksiyonu_bulmaz");
+test("toJson derin ve dongulu deger", "test_tojson_derin");
+test("NUL baytli dizgi", "test_nul_bayti");
+test_summary();

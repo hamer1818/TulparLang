@@ -354,6 +354,15 @@ static std::string gsym(const char *name) {
   return std::string("tpr_g_") + (name ? name : "");
 }
 
+// Tumu-int kullanici fonksiyonunun (yerel i64 ABI) sembol adi. Kutulu
+// fonksiyonlar oteden beri `t_<ad>`; bunlar CIPLAK adla yaziliyordu ve
+// `func malloc(int a, int b): int` runtime'in kendi malloc cagrilarini
+// kullanicinin fonksiyonuna bagliyordu: SIGSEGV, `strtod` adinda sessiz yanlis
+// sayi, `printf` adinda derleyicinin kendisi cokuyordu (2026-12-29).
+static std::string ysym(const char *name) {
+  return std::string("tn_") + (name ? name : "");
+}
+
 
 // TEMEL BLOK YARATMA — HER ZAMAN MODULUN BAGLAMINDA.
 //
@@ -4997,7 +5006,7 @@ static bool user_function_declared(LLVMBackend *backend, const char *raw) {
   char prefixed[300];
   snprintf(prefixed, sizeof(prefixed), "t_%s", raw);
   return LLVMGetNamedFunction(backend->module, prefixed) ||
-         LLVMGetNamedFunction(backend->module, raw);
+         LLVMGetNamedFunction(backend->module, ysym(raw).c_str());
 }
 
 // Alici ifadenin STATIK struct tipi (K003): tipli yerel/parametre, struct
@@ -5059,7 +5068,7 @@ static void resolve_call_receiver(LLVMBackend *backend, ASTNode_C *node) {
     snprintf(prefixed, sizeof(prefixed), "t_%s", raw);
     LLVMModuleRef m = static_cast<LLVMModuleRef>(ctx);
     if (LLVMGetNamedFunction(m, prefixed)) return 1;
-    if (LLVMGetNamedFunction(m, raw)) return 1;
+    if (LLVMGetNamedFunction(m, ysym(raw).c_str())) return 1;
     return 0;
   };
   if (resolve_qualified_call(node, func_in_module, backend->module) == 2)
@@ -7648,7 +7657,7 @@ static LLVMValueRef ext_callback_ptr(LLVMBackend *backend, ASTNode_C *arg,
     std::string shim = std::string("t_") + ad;
     if (LLVMValueRef t = LLVMGetNamedFunction(backend->module, shim.c_str()))
       ar = (int)LLVMCountParamTypes(LLVMGlobalGetValueType(t)) - 1;
-    else if (LLVMValueRef bare = LLVMGetNamedFunction(backend->module, ad))
+    else if (LLVMValueRef bare = LLVMGetNamedFunction(backend->module, ysym(ad).c_str()))
       ar = (int)LLVMCountParamTypes(LLVMGlobalGetValueType(bare));
     else
       ar = backend->functions[fi].param_count;
@@ -10403,7 +10412,7 @@ static LLVMValueRef emit_metin_kiyas(LLVMBackend *backend, ASTNode_C *n) {
       LLVMTypeRef ft = LLVMFunctionType(backend->int32_type, pt, 2, 0);
       LLVMValueRef f = LLVMGetNamedFunction(backend->module, "strcmp");
       if (!f) f = LLVMAddFunction(backend->module, "strcmp", ft);
-      // Kullanicinin `func strcmp(int, int): int`i ayni adi tasir: onu cagirma.
+      // Bir eklenti (--ext) C'nin strcmp'ini baska imzayla baglamis olabilir.
       if (LLVMGlobalGetValueType(f) != ft) {
         s.ekle(genel(xv));
         LLVMPositionBuilderAtEnd(b, degil);
@@ -10635,7 +10644,7 @@ TypedValue codegen_typed_expr(LLVMBackend *backend, ASTNode_C *node) {
     // `int z = f(4)` yereli atlayip ust duzey native `f`yi cagiriyordu.
     LLVMValueRef func = get_local_var(backend, node->name)
                             ? nullptr
-                            : LLVMGetNamedFunction(backend->module, node->name);
+                            : LLVMGetNamedFunction(backend->module, ysym(node->name).c_str());
     if (func) {
       LLVMTypeRef func_type = LLVMGlobalGetValueType(func);
       LLVMTypeRef ret_type = LLVMGetReturnType(func_type);
@@ -17459,7 +17468,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
           //
           // Dogru duzeltme her aday icin shim uretmek; o ayri bir is. Bu arada
           // SESSIZ COP yerine DERLEME ZAMANI HATASI veriyoruz.
-          if (LLVMGetNamedFunction(backend->module, raw)) {
+          if (LLVMGetNamedFunction(backend->module, ysym(raw).c_str())) {
             report_plain_error(backend, node->line, tulpar::i18n::tr_en(
                 "Hata: thread_create() TAM TIPLI bir fonksiyonla kullanilamaz "
                 "('%s'). Donus/parametre tipini kaldirin: `func %s(x) { ... }`\n",
@@ -18423,7 +18432,7 @@ LLVMValueRef codegen_expression(LLVMBackend *backend, ASTNode_C *node) {
     LLVMValueRef func = LLVMGetNamedFunction(backend->module, func_name);
     // Fallback: Check original name (for builtins or non-prefixed)
     if (!func) {
-      func = LLVMGetNamedFunction(backend->module, node->name);
+      func = LLVMGetNamedFunction(backend->module, ysym(node->name).c_str());
     }
     // Govdesi ve kaydi olmayan ad = calisma zamaninin ic C bildirimi
     // (`printf`, `aot_*`): kullanici adi degil. Eskiden asagidaki LEGACY ABI
@@ -22833,8 +22842,8 @@ static bool native_abi_eligible(LLVMBackend *backend, ASTNode_C *node) {
   if (node->is_async) return false;
   if (!backend->use_static_typing) return false;
   if (node->return_type != TYPE_INT) return false;
-  // `main` kutulu ABI'ye zorlanir: native yol fonksiyonu ciplak adiyla
-  // adlandirir, bu da uretilen C `int main()` girisiyle carpisir.
+  // `main` kutulu ABI'de kalir (yerel sembol ciplak adken C `int main()`
+  // girisiyle carpisiyordu).
   if (strcmp(node->name, "main") == 0) return false;
   for (int i = 0; i < node->param_count; i++) {
     if (!node->parameters[i] ||
@@ -22900,7 +22909,7 @@ void codegen_native_func_def(LLVMBackend *backend, ASTNode_C *node) {
 
   // Use existing pre-declared function if available (Pass 1a),
   // otherwise create the signature now.
-  LLVMValueRef func = LLVMGetNamedFunction(backend->module, node->name);
+  LLVMValueRef func = LLVMGetNamedFunction(backend->module, ysym(node->name).c_str());
   LLVMTypeRef func_type;
 
   if (func) {
@@ -22920,7 +22929,7 @@ void codegen_native_func_def(LLVMBackend *backend, ASTNode_C *node) {
         LLVMFunctionType(backend->int_type, param_types, param_count, 0);
 
     // Use original name for function (not _native_ prefix) so calls can find it
-    func = LLVMAddFunction(backend->module, node->name, func_type);
+    func = LLVMAddFunction(backend->module, ysym(node->name).c_str(), func_type);
     register_function(backend, node->name, func_type); // Register for lookups
     varsayilan_isle(&backend->functions[backend->function_count - 1], node);
     free(param_types);
@@ -23441,7 +23450,7 @@ static bool spec_int_valued(LLVMBackend *backend, ASTNode_C *e, ASTNode_C *fn,
       if (!spec_int_valued(backend, e->arguments[i], fn, ints)) return false;
     if (strcmp(e->name, fn->name) == 0) return e->argument_count == fn->param_count;
     // Baska bir native-int kullanici fonksiyonu (ciplak i64 imza).
-    LLVMValueRef f = LLVMGetNamedFunction(backend->module, e->name);
+    LLVMValueRef f = LLVMGetNamedFunction(backend->module, ysym(e->name).c_str());
     if (!f) return false;
     LLVMTypeRef ft = LLVMGlobalGetValueType(f);
     return LLVMGetReturnType(ft) == backend->int_type &&
@@ -23547,7 +23556,7 @@ static void emit_int_spec_clone(LLVMBackend *backend, ASTNode_C *fn) {
   oz_cagri_bagla(fn->body, cname.c_str(), saved_name);
   fn->return_type = saved_rt;
   for (int i = 0; i < fn->param_count; i++) fn->parameters[i]->data_type = saved_pt[i];
-  int_spec_clones()[saved_name] = LLVMGetNamedFunction(backend->module, cname.c_str());
+  int_spec_clones()[saved_name] = LLVMGetNamedFunction(backend->module, ysym(cname.c_str()).c_str());
 }
 
 // ---- YEREL GIRIS NOKTASI `t_<ad>.n` (2026-10-06) -----------------------------
@@ -24767,13 +24776,13 @@ static void predeclare_func_signature(LLVMBackend *backend, ASTNode_C *node) {
   bool native_eligible = native_abi_eligible(backend, node);
 
   if (native_eligible) {
-    if (LLVMGetNamedFunction(backend->module, node->name)) return;
+    if (LLVMGetNamedFunction(backend->module, ysym(node->name).c_str())) return;
     int pc = node->param_count;
     LLVMTypeRef *pt =
         static_cast<LLVMTypeRef*>(malloc(sizeof(LLVMTypeRef) * pc));
     for (int i = 0; i < pc; i++) pt[i] = backend->int_type;
     LLVMTypeRef ft = LLVMFunctionType(backend->int_type, pt, pc, 0);
-    LLVMValueRef f = LLVMAddFunction(backend->module, node->name, ft);
+    LLVMValueRef f = LLVMAddFunction(backend->module, ysym(node->name).c_str(), ft);
     register_function(backend, node->name, ft);
     varsayilan_isle(&backend->functions[backend->function_count - 1], node);
     LLVMAddAttributeAtIndex(
@@ -24846,7 +24855,7 @@ static void predeclare_func_signature(LLVMBackend *backend, ASTNode_C *node) {
 // argumani kesilir, bit deseni gecmez), donus int olarak kutulanir. Yerel
 // fonksiyon degilse nullptr. K092 / Tuzaklar 7g.
 static LLVMValueRef native_boxed_wrapper(LLVMBackend *backend, const char *fname) {
-  LLVMValueRef bare = LLVMGetNamedFunction(backend->module, fname);
+  LLVMValueRef bare = LLVMGetNamedFunction(backend->module, ysym(fname).c_str());
   if (!bare) return nullptr;
   LLVMTypeRef bft = LLVMGlobalGetValueType(bare);
   if (LLVMGetTypeKind(bft) != LLVMFunctionTypeKind ||
@@ -25295,13 +25304,13 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
       snprintf(boxed, sizeof(boxed), "t_%s", fname);
       LLVMValueRef target = LLVMGetNamedFunction(backend->module, boxed);
       // Tumu-int `func f(int x): int` yerel (i64) ABI'li: kutulu `t_f` YOK,
-      // disa acilan sembol ciplak `f`. call() onbellekte bulamayinca
-      // `dlsym("t_f")`e, o da yoksa `dlsym("f")`e dusuyor ve i64 f(i64)'i
+      // disa acilan sembol `tn_f` (ysym). Sembol ciplak `f` iken call()
+      // onbellekte bulamayinca `dlsym("f")`e dusuyor ve i64 f(i64)'i
       // void(VMValue*, VMValue*) diye cagiriyordu: sonuc yuvasi hic
       // yazilmiyor, donus SESSIZCE null (Tuzaklar 7g, K092). Kutulu bir
       // sarmalayici (`tb_<ad>`, thread_create'in `tw_<ad>`i gibi) uretip
       // onu onbellege kaydediyoruz: call() / aot_func_lookup ad aramasinda
-      // once onbellege baktigi icin ciplak ada hic inmiyor. Dogrudan cagrilar
+      // once onbellege bakiyor. Dogrudan cagrilar
       // (`f(7)`) sarmalayiciyi GORMEZ — yerel yol ayni kalir.
       bool native_target = false;
       if (!target) {
@@ -25341,7 +25350,7 @@ void llvm_backend_compile(LLVMBackend *backend, ASTNode_C *node) {
       // yolu argumanlar INT ise sarmalayiciyi atlayip onu cagirir (bkz.
       // "call(f, ...) SATIR ICI HIZLI YOL"). Yol 8 argumana kadar.
       if (native_target && arity <= 8 && call_native_enabled(backend)) {
-        LLVMValueRef bare = LLVMGetNamedFunction(backend->module, fname);
+        LLVMValueRef bare = LLVMGetNamedFunction(backend->module, ysym(fname).c_str());
         LLVMValueRef rn = LLVMGetNamedFunction(backend->module, "aot_register_func_native");
         if (!rn) {
           LLVMTypeRef rp[] = {backend->ptr_type, backend->ptr_type};
@@ -25798,7 +25807,7 @@ static void strip_unused_embedded(LLVMBackend *backend) {
   };
   for (const auto &f : atilabilir) {
     ic_yap("t_" + f);
-    ic_yap(f);
+    ic_yap(ysym(f.c_str()));
     ic_yap("tb_" + f);
     ic_yap("tc_" + f);
   }
@@ -25913,7 +25922,7 @@ static void instrument_profile(LLVMBackend *backend) {
     // ekleri soyularak: `.f` dagitici (tur 1), digerleri (`.n` native donus,
     // `$i` uzmanlasma) tur 2.
     const bool tpre = n.compare(0, 2, "t_") == 0;
-    std::string core = tpre ? n.substr(2) : n;
+    std::string core = tpre ? n.substr(2) : n.compare(0, 3, "tn_") == 0 ? n.substr(3) : n;
     if (tulpar_fn.count(core)) {
       base = core;
       if (tpre && LLVMGetNamedFunction(m, (n + ".f").c_str())) continue;  // ince sarmalayici

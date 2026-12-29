@@ -78,7 +78,7 @@ fn_body() {  # <ll> <ad>: yerel giris t_<ad>.n (varsa asil govde orada), kutulu 
   if grep -q "^define .*@t_$2\.n(" "$1"; then
     sed -n "/^define .*@t_$2\.n(/,/^}/p" "$1"; return
   fi
-  sed -n "/^define .*@\(t_\)\{0,1\}$2\(\.f\)\{0,1\}(/,/^}/p" "$1"
+  sed -n "/^define .*@\(tn\{0,1\}_\)\{0,1\}$2\(\.f\)\{0,1\}(/,/^}/p" "$1"
 }
 
 if ! derle yeni; then

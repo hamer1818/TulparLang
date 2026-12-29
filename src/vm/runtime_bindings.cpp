@@ -14,6 +14,7 @@
 #include "obj_layout.h"   // Obj basligi duzeni — codegen ile tek kaynak
 #include "runtime_http_obj.hpp"
 #include "boxed_call.hpp"
+#include "tutamac.hpp"
 
 // Windows MSVC compatibility: ssize_t is not standard on Windows
 #if defined(_MSC_VER) && !defined(ssize_t)
@@ -37,6 +38,7 @@ typedef SSIZE_T ssize_t;
 #include <atomic>
 #include <filesystem>
 #include <mutex>
+#include <new>
 #include <regex>
 #include <unordered_set>
 #include <unordered_map>
@@ -46,6 +48,10 @@ typedef SSIZE_T ssize_t;
 #ifdef _WIN32
 #include <conio.h>     // _getch — single-key (raw) input for read_key
 #else
+#include <signal.h>
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
+#include <sys/ucontext.h>
+#endif
 #include <sys/wait.h>  // WEXITSTATUS — decode system() status in aot_sys_run
 #include <termios.h>   // raw-mode single-key input for read_key
 #include <unistd.h>    // read / STDIN_FILENO
@@ -593,6 +599,34 @@ extern "C" VMValue aot_call_closure(ObjClosure *cls, VMValue *args, int argc);
 VMValue aot_call_dynamic_n(VMValue func_name, VMValue *args, int argc);
 
 // AOT Dynamic Call Support
+// call("ad", ..): once kayit onbellegi (aot_register_func), sonra `t_<ad>`
+// sembolu. CIPLAK ada dusulmez: ad veriden gelebilir (`call(istek["f"])`) ve
+// surecteki her C fonksiyonu o adla bulunuyordu — `call("abort")` programi
+// kapatiyor, `call("puts", 5)` VMValue isaretcisini char* diye okuyordu.
+// Bulunamazsa hata firlatir ve nullptr doner.
+static void (*adla_cagri_hedefi(const ObjString *ad, int *arity))(VMValue *) {
+  // Onbellek anahtari oneksiz ad: her isabette onekli tampon kurulmaz.
+  const uint32_t hash = aot_call_hash(ad->chars, (size_t)ad->length);
+  void (*fp)(VMValue *) = aot_call_cache_lookup(ad->chars, (size_t)ad->length, hash, arity);
+  if (fp) return fp;
+  char sembol[256];
+  const int n = snprintf(sembol, sizeof sembol, "t_%s", ad->chars);
+  if (n > 0 && (size_t)n < sizeof sembol)
+    fp = (void (*)(VMValue *))tulpar_dlsym(TULPAR_RTLD_DEFAULT, sembol);
+  if (!fp) {
+    char b[512];
+    snprintf(b, sizeof b, "%s '%s' (AOT)",
+             tulpar::i18n::tr_en("Calisma Zamani Hatasi: Fonksiyon bulunamadi",
+                                 "Runtime Error: Function not found"),
+             sembol);
+    aot_runtime_error(b);
+    return nullptr;
+  }
+  // Arite bilinmiyor (-1). wasm'da buraya inilmez: her fonksiyon kayitli.
+  aot_call_cache_insert(ad->chars, (size_t)ad->length, hash, fp, -1);
+  return fp;
+}
+
 VMValue aot_call_dynamic(VMValue func_name) {
   if (IS_OBJ(func_name) && AS_OBJ(func_name)) {
     if (AOTFnRef *e = fnref_of(AS_OBJ(func_name))) {
@@ -609,48 +643,9 @@ VMValue aot_call_dynamic(VMValue func_name) {
     return VM_VOID();
   }
 
-  ObjString *str = AS_STRING(func_name);
-  char *original_name = str->chars;
-  size_t orig_len = (size_t)str->length;
-
-  // Hash the original name; cache key is the unprefixed form so we don't
-  // need to allocate the prefixed buffer on every cache hit.
-  uint32_t hash = aot_call_hash(original_name, orig_len);
   int arity = -1;
-  void (*func_ptr)(VMValue *) =
-      aot_call_cache_lookup(original_name, orig_len, hash, &arity);
-
-  if (!func_ptr) {
-    char name[256];
-    if (strcmp(original_name, "main") == 0) {
-      snprintf(name, sizeof(name), "main");
-    } else {
-      snprintf(name, sizeof(name), "t_%s", original_name);
-    }
-    func_ptr = (void (*)(VMValue *))tulpar_dlsym(TULPAR_RTLD_DEFAULT, name);
-    if (!func_ptr) {
-      func_ptr = (void (*)(VMValue *))tulpar_dlsym(TULPAR_RTLD_DEFAULT, original_name);
-    }
-    if (!func_ptr) {
-      {
-        char _b[512];
-        std::snprintf(_b, sizeof _b, "%s '%s' (AOT)",
-                      tulpar::i18n::tr_en(
-                          "Calisma Zamani Hatasi: Fonksiyon bulunamadi",
-                          "Runtime Error: Function not found"),
-                      name);
-        aot_runtime_error(_b);
-      }
-      const char *error = tulpar_dlerror();
-      if (error) {
-        std::fprintf(stderr, "  Detail: %s\n", error);
-      }
-      return VM_VOID();
-    }
-    // Native dlsym fallback: arity unknown (-1). This path is never taken on
-    // wasm, where aot_register_func pre-seeds every function with a real arity.
-    aot_call_cache_insert(original_name, orig_len, hash, func_ptr, -1);
-  }
+  void (*func_ptr)(VMValue *) = adla_cagri_hedefi(AS_STRING(func_name), &arity);
+  if (!func_ptr) return VM_VOID();
 
   // No-argument dispatch: a 0-param callee is invoked as void(VMValue*); a
   // 1-param callee (called with no arg) gets a VOID placeholder so the wasm
@@ -685,42 +680,9 @@ VMValue aot_call_dynamic_1(VMValue func_name, VMValue arg) {
     return VM_VOID();
   }
 
-  ObjString *str = AS_STRING(func_name);
-  char *original_name = str->chars;
-  size_t orig_len = (size_t)str->length;
-
-  uint32_t hash = aot_call_hash(original_name, orig_len);
   int arity = -1;
-  void (*func_ptr)(VMValue *) =
-      aot_call_cache_lookup(original_name, orig_len, hash, &arity);
-
-  if (!func_ptr) {
-    char name[256];
-    if (strcmp(original_name, "main") == 0) {
-      snprintf(name, sizeof(name), "main");
-    } else {
-      snprintf(name, sizeof(name), "t_%s", original_name);
-    }
-    func_ptr = (void (*)(VMValue *))tulpar_dlsym(TULPAR_RTLD_DEFAULT, name);
-    if (!func_ptr) {
-      func_ptr = (void (*)(VMValue *))tulpar_dlsym(TULPAR_RTLD_DEFAULT, original_name);
-    }
-    if (!func_ptr) {
-      {
-        char _b[512];
-        std::snprintf(_b, sizeof _b, "%s '%s' (AOT)",
-                      tulpar::i18n::tr_en(
-                          "Calisma Zamani Hatasi: Fonksiyon bulunamadi",
-                          "Runtime Error: Function not found"),
-                      name);
-        aot_runtime_error(_b);
-      }
-      return VM_VOID();
-    }
-    // Native dlsym fallback: arity unknown (-1) → invoke with the 1-arg shape,
-    // matching the historical ABI-slack behaviour. Never reached on wasm.
-    aot_call_cache_insert(original_name, orig_len, hash, func_ptr, -1);
-  }
+  void (*func_ptr)(VMValue *) = adla_cagri_hedefi(AS_STRING(func_name), &arity);
+  if (!func_ptr) return VM_VOID();
 
   return aot_invoke_boxed(func_ptr, arity, &arg);
 }
@@ -747,40 +709,9 @@ VMValue aot_call_dynamic_n(VMValue func_name, VMValue *args, int argc) {
     return VM_VOID();
   }
 
-  ObjString *str = AS_STRING(func_name);
-  char *original_name = str->chars;
-  size_t orig_len = (size_t)str->length;
-
-  uint32_t hash = aot_call_hash(original_name, orig_len);
   int arity = -1;
-  void (*func_ptr)(VMValue *) =
-      aot_call_cache_lookup(original_name, orig_len, hash, &arity);
-
-  if (!func_ptr) {
-    char name[256];
-    if (strcmp(original_name, "main") == 0) {
-      snprintf(name, sizeof(name), "main");
-    } else {
-      snprintf(name, sizeof(name), "t_%s", original_name);
-    }
-    func_ptr = (void (*)(VMValue *))tulpar_dlsym(TULPAR_RTLD_DEFAULT, name);
-    if (!func_ptr) {
-      func_ptr = (void (*)(VMValue *))tulpar_dlsym(TULPAR_RTLD_DEFAULT, original_name);
-    }
-    if (!func_ptr) {
-      {
-        char _b[512];
-        std::snprintf(_b, sizeof _b, "%s '%s' (AOT)",
-                      tulpar::i18n::tr_en(
-                          "Calisma Zamani Hatasi: Fonksiyon bulunamadi",
-                          "Runtime Error: Function not found"),
-                      name);
-        aot_runtime_error(_b);
-      }
-      return VM_VOID();
-    }
-    aot_call_cache_insert(original_name, orig_len, hash, func_ptr, -1);
-  }
+  void (*func_ptr)(VMValue *) = adla_cagri_hedefi(AS_STRING(func_name), &arity);
+  if (!func_ptr) return VM_VOID();
 
   return aot_invoke_boxed_n(func_ptr, arity, args, argc);
 }
@@ -906,12 +837,98 @@ extern "C" VMValue aot_func_invoke(void *fn, int arity, VMValue *args,
   return aot_invoke_boxed_n((void (*)(VMValue *))fn, arity, args, argc);
 }
 
+static void yeni_bellek_hatasi();
+
+// ---- YIGIN TASMASI ----------------------------------------------------------
+// Sinirsiz ozyineleme koruma sayfasina carpar; eskiden program mesajsiz
+// SIGSEGV ile oluyordu. Yakalayici yedek yiginda kosar, basip 1 ile cikar.
+// `catch` ile YAKALANMAZ: tasma ayirici kilidi tutulurken olabilir (Rust da
+// programi bitirir). Yalniz tasmayi ustlenir — baska bellek hatasi eskisi gibi
+// SIGSEGV ile olur; baska biri (ASan, gomen) sinyali aldiysa karisilmaz.
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(__ANDROID__) && \
+    !defined(__EMSCRIPTEN__) && (defined(__x86_64__) || defined(__aarch64__))
+#define TULPAR_YIGIN_KORUMA 1
+static const char *g_yigin_mesaji = "";
+static size_t g_yigin_mesaji_n = 0;
+static bool g_yigin_koruma = false;  // yakalayici bizde mi (ASan'da degil)
+static const size_t YEDEK_YIGIN = 64 * 1024;
+
+static uintptr_t baglam_sp(void *uc) {
+#if defined(__APPLE__) && defined(__aarch64__)
+  return (uintptr_t)__darwin_arm_thread_state64_get_sp(((ucontext_t *)uc)->uc_mcontext->__ss);
+#elif defined(__APPLE__)
+  return (uintptr_t)((ucontext_t *)uc)->uc_mcontext->__ss.__rsp;
+#elif defined(__aarch64__)
+  return (uintptr_t)((ucontext_t *)uc)->uc_mcontext.sp;
+#else
+  return (uintptr_t)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RSP];
+#endif
+}
+static void yigin_tasma_yakala(int sig, siginfo_t *si, void *uc) {
+  // Yiginin eslenmis bolumunde hata olmaz: adres yigin isaretcisinin
+  // yanindaysa yigin bitmistir (koruma sayfasi).
+  const uintptr_t a = (uintptr_t)si->si_addr, sp = baglam_sp(uc);
+  if (si->si_code > 0 && a + 64 * 1024 >= sp && a < sp + 64 * 1024) {
+    if (ftrylockfile(stdout) == 0) fflush(stdout);  // o ana kadarki print'ler
+    ssize_t y = write(STDERR_FILENO, g_yigin_mesaji, g_yigin_mesaji_n);
+    (void)y;
+    _exit(1);
+  }
+  // Eski davranis: sinyalle ol. `raise` disaridan gonderilen sinyal icin
+  // (kill -SEGV): donunce yinelenecek hatali komut yok.
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+// Thread basina yedek yigin.
+static void *yigin_koruma_ac(void *yer) {
+  if (!g_yigin_koruma || (!yer && !(yer = malloc(YEDEK_YIGIN)))) return nullptr;
+  stack_t ss;
+  memset(&ss, 0, sizeof ss);
+  ss.ss_sp = yer;
+  ss.ss_size = YEDEK_YIGIN;
+  sigaltstack(&ss, nullptr);
+  return yer;
+}
+static void yigin_koruma_kapat(void *yer) {
+  if (!yer) return;
+  stack_t ss;
+  memset(&ss, 0, sizeof ss);
+  ss.ss_flags = SS_DISABLE;
+  ss.ss_size = YEDEK_YIGIN;
+  sigaltstack(&ss, nullptr);
+  free(yer);
+}
+static void yigin_koruma_kur() {
+  g_yigin_mesaji = tulpar::i18n::tr_en(
+      "Calisma Zamani Hatasi: yigin tasmasi (ozyineleme cok derin)\n",
+      "Runtime Error: stack overflow (recursion is too deep)\n");
+  g_yigin_mesaji_n = strlen(g_yigin_mesaji);
+  static char ana_yedek[YEDEK_YIGIN];
+  for (int sig : {SIGSEGV, SIGBUS}) {
+    struct sigaction eski, yeni;
+    if (sigaction(sig, nullptr, &eski) != 0 || eski.sa_handler != SIG_DFL) continue;
+    memset(&yeni, 0, sizeof yeni);
+    yeni.sa_sigaction = yigin_tasma_yakala;
+    yeni.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&yeni.sa_mask);
+    if (sigaction(sig, &yeni, nullptr) == 0) g_yigin_koruma = true;
+  }
+  yigin_koruma_ac(ana_yedek);
+}
+#else
+static void *yigin_koruma_ac(void *) { return nullptr; }
+static void yigin_koruma_kapat(void *) {}
+static void yigin_koruma_kur() {}
+#endif
+
 // AOT runtime initialization (locale/UTF-8, console modes)
 void aot_runtime_init(void) {
   static int initialized = 0;
   if (initialized)
     return;
   initialized = 1;
+  std::set_new_handler(yeni_bellek_hatasi);
+  yigin_koruma_kur();
 
   setlocale(LC_ALL, ".UTF8");
   // Ondalik ayrac her zaman nokta: Turkce Windows'ta toFloat("2.75") 2,
@@ -973,6 +990,129 @@ static void aot_arena_init(void) {
   g_aot_string_arena->total_allocated = 0;
 }
 
+// Bellek yetmedi. Kucuk bir istek bile karsilanamiyorsa hata metni icin de yer
+// yoktur: basip cik.
+static void kalici_hedef_sifirla();
+static void __attribute__((noinline, cold)) bellek_hatasi(size_t istenen) {
+  kalici_hedef_sifirla();
+  const char *m = tulpar::i18n::tr_en("Calisma Zamani Hatasi: bellek yetmedi",
+                                      "Runtime Error: out of memory");
+  if (istenen < 4096) {
+    fprintf(stderr, "%s\n", m);
+    _exit(70);
+  }
+  aot_runtime_error(m);
+}
+// std::string / std::vector icinden gelen ayirma hatasi (eskiden yakalanmayan
+// std::bad_alloc -> SIGABRT).
+static void yeni_bellek_hatasi() {
+  bellek_hatasi(4096);
+  std::fputs("out of memory\n", stderr);  // yumusak kip: devam edilemez
+  _exit(70);
+}
+// Dizgi boyu int32. Bunu asan sonuc sessizce kirpilmaz / tasmaz: hata.
+static const int64_t DIZGI_EN_COK = INT32_MAX - 64;
+static int __attribute__((noinline, cold)) dizgi_boy_hatasi() {
+  aot_runtime_error(tulpar::i18n::tr_en("Calisma Zamani Hatasi: Metin cok uzun (sinir 2 GB)",
+                                        "Runtime Error: string is too long (limit 2 GB)"));
+  return 0;
+}
+static inline int dizgi_boyu(size_t n) {
+  return __builtin_expect(n > (size_t)DIZGI_EN_COK, 0) ? dizgi_boy_hatasi() : (int)n;
+}
+
+// ---- TUTAMAC TABLOSU (tutamac.hpp) ------------------------------------------
+// Parcalar hic tasinmaz/birakilmaz: arama kilitsiz. Tutamac = (kusak << 3 |
+// tur) << BIT | dizin: turu sinamak kaydi okutmaz. 32 bitlik hedefte (wasm) isaretciye sigsin diye dar.
+static const int TUTAMAC_BIT = sizeof(void *) == 4 ? 20 : 32;
+static const uint32_t TUTAMAC_KUSAK_SON = sizeof(void *) == 4 ? 0xff : 0xfffffff;
+static const int TUTAMAC_PARCA = 1024;
+struct TutamacKaydi {
+  std::atomic<int64_t> h{-1};  // acikken tutamacin kendisi, kapaliyken -1 (0 DEGIL: 0 gecerli girdi)
+  uint32_t kusak = 0;
+  std::atomic<void *> p{nullptr};
+};
+static TutamacKaydi g_tutamac_ilk[TUTAMAC_PARCA];
+static std::atomic<TutamacKaydi *> g_tutamac[1024];  // en cok 1 048 576 acik kaynak
+static std::mutex &tutamac_kilidi() { static std::mutex *m = new std::mutex(); return *m; }
+static std::vector<uint32_t> &tutamac_boslari() {
+  static std::vector<uint32_t> *v = new std::vector<uint32_t>();
+  return *v;
+}
+static inline __attribute__((always_inline)) TutamacKaydi *tutamac_kaydi(int64_t h, TutamacTuru tur) {
+  const uint64_t i = (uint64_t)h & (((uint64_t)1 << TUTAMAC_BIT) - 1);
+  if (__builtin_expect(((uint64_t)h >> TUTAMAC_BIT & 7) != (uint64_t)tur, 0)) return nullptr;
+  TutamacKaydi *d;
+  if (__builtin_expect(i < TUTAMAC_PARCA, 1)) {
+    d = g_tutamac_ilk + i;  // program cogunlukla bunu kullanir: isaretci yuklemesi yok
+  } else {
+    if (i >= 1024u * TUTAMAC_PARCA) return nullptr;
+    d = g_tutamac[i / TUTAMAC_PARCA].load(std::memory_order_acquire);
+    if (!d) return nullptr;
+    d += i % TUTAMAC_PARCA;
+  }
+  return d->h.load(std::memory_order_acquire) == h ? d : nullptr;
+}
+int64_t tutamac_ac(TutamacTuru tur, void *p) {
+  std::lock_guard<std::mutex> g(tutamac_kilidi());
+  static uint32_t son = 0;
+  std::vector<uint32_t> &bos = tutamac_boslari();
+  uint32_t i;
+  if (!bos.empty()) {
+    i = bos.back();
+    bos.pop_back();
+  } else {
+    if (son >= 1024u * TUTAMAC_PARCA) return 0;
+    if (son % TUTAMAC_PARCA == 0) {
+      TutamacKaydi *d = son == 0 ? g_tutamac_ilk : new (std::nothrow) TutamacKaydi[TUTAMAC_PARCA];
+      if (!d) return 0;
+      g_tutamac[son / TUTAMAC_PARCA].store(d, std::memory_order_release);
+    }
+    i = son++;
+  }
+  TutamacKaydi &k = g_tutamac[i / TUTAMAC_PARCA].load(std::memory_order_relaxed)[i % TUTAMAC_PARCA];
+  k.kusak++;  // 1'den baslar: kucuk sayilar (0, 1, 5) hicbir zaman gecerli degil
+  const int64_t h = (int64_t)(((uint64_t)k.kusak << 3 | (uint64_t)tur) << TUTAMAC_BIT | i);
+  k.p.store(p, std::memory_order_relaxed);
+  k.h.store(h, std::memory_order_release);
+  return h;
+}
+static void *__attribute__((noinline, cold)) tutamac_hatasi(int64_t h, TutamacTuru tur) {
+  if (h == 0) return nullptr;  // "acilamadi" degeri: oteden beri sessiz
+  const char *ad = tur == TUTAMAC_SB ? "StringBuilder"
+                   : tur == TUTAMAC_MUTEKS ? "mutex"
+                   : tur == TUTAMAC_THREAD ? "thread" : "TLS";
+  char m[192];
+  snprintf(m, sizeof m,
+           tur == TUTAMAC_THREAD
+               ? tulpar::i18n::tr_en(
+                     "Calisma Zamani Hatasi: gecersiz %s tutamaci (join/detach onu tuketir)",
+                     "Runtime Error: invalid %s handle (join and detach consume it)")
+               : tulpar::i18n::tr_en(
+                     "Calisma Zamani Hatasi: gecersiz %s tutamaci (birakilmis ya da hic acilmamis)",
+                     "Runtime Error: invalid %s handle (already freed or never created)"),
+           ad);
+  aot_runtime_error(m);
+  return nullptr;
+}
+static inline __attribute__((always_inline)) void *tutamac_coz(int64_t h, TutamacTuru tur) {
+  TutamacKaydi *k = tutamac_kaydi(h, tur);
+  return __builtin_expect(k != nullptr, 1) ? k->p.load(std::memory_order_relaxed)
+                                           : tutamac_hatasi(h, tur);
+}
+void *tutamac_bul(int64_t h, TutamacTuru tur) { return tutamac_coz(h, tur); }
+void *tutamac_kapat(int64_t h, TutamacTuru tur) {
+  TutamacKaydi *k = tutamac_kaydi(h, tur);
+  int64_t beklenen = h;
+  if (!k || !k->h.compare_exchange_strong(beklenen, -1)) return tutamac_hatasi(h, tur);
+  void *p = k->p.load(std::memory_order_relaxed);
+  // Kusagi biten yuva bir daha verilmez.
+  std::lock_guard<std::mutex> g(tutamac_kilidi());
+  if (k->kusak < TUTAMAC_KUSAK_SON)
+    tutamac_boslari().push_back((uint32_t)((uint64_t)h & (((uint64_t)1 << TUTAMAC_BIT) - 1)));
+  return p;
+}
+
 // Fast arena allocation - no free needed until arena reset
 void *aot_arena_alloc(size_t size) {
   if (!g_aot_string_arena)
@@ -986,7 +1126,8 @@ void *aot_arena_alloc(size_t size) {
   AOTArenaBlock *block = g_aot_string_arena->current;
 
   // Check if current block has space
-  if (block->used + size > block->size) {
+  // Cikarma bicimi: `used + size` dev istekte sarip sinavi geciyordu.
+  if (size > block->size - block->used) {
     // Re-use the next block in the chain when possible — after a
     // checkpoint restore (`aot_arena_restore`), `block->next` holds an
     // already-allocated 1MB block whose `used` is 0. Plain bump
@@ -999,8 +1140,10 @@ void *aot_arena_alloc(size_t size) {
       block->used = 0;  // defensive — should already be 0 post-restore
     } else {
       AOTArenaBlock *new_block = aot_arena_new_block(size);
-      if (!new_block)
-        return malloc(size); // Fallback
+      if (!new_block) {
+        bellek_hatasi(size);
+        return nullptr;  // yalniz TULPAR_SOFT_RUNTIME
+      }
 
       // Splice into the chain rather than dropping `block->next`.
       new_block->next = block->next;
@@ -1104,6 +1247,7 @@ static thread_local int g_arena_checkpoint_top = 0;
 // survives the next arena_restore. That barrier — value-flow based — is what
 // makes the freeing safe even when a global is aliased through a local.
 VMValue aot_persist(VMValue v); // defined below; used by the write barrier
+static void dizi_bellek_hatasi();
 static VMValue dilim_dizi(const ObjDilim *d);  // split dilimleri -> dizi (aot_split'in yaninda)
 static VMValue dilim_dizgi(const ObjDilim *d, long long i);
 
@@ -1938,26 +2082,24 @@ void aot_arena_destroy(void) {
 // ============================================================
 
 // Helper for AOT string allocation (no GC) - NOW USES ARENA
-ObjString *aot_allocate_string(const char *chars, int length) {
+static inline ObjString *aot_dizgi_yeri(int length) {  // metni cagiran yazar
   // Single arena allocation for struct + chars together (cache friendly)
-  size_t total_size = sizeof(ObjString) + length + 1;
-  char *block = static_cast<char *>(aot_arena_alloc(total_size));
-  if (!block)
+  ObjString *str = (ObjString *)aot_arena_alloc(sizeof(ObjString) + (size_t)length + 1);
+  if (!str)
     return nullptr;
-
-  ObjString *str = (ObjString *)block;
   str->obj.type = OBJ_STRING;
   str->obj.arena_allocated = 1; // Mark as arena allocated
   str->obj.ref_count = 1;
   str->obj.is_moved = 0;
   str->length = length;
-
-  memcpy(str->chars, chars, length);
+  str->hash = 0;  // Lazy hash - compute only when needed
   str->chars[length] = '\0';
-
-  // Lazy hash - compute only when needed
-  str->hash = 0;
-
+  return str;
+}
+ObjString *aot_allocate_string(const char *chars, int length) {
+  if (__builtin_expect(length < 0, 0)) length = dizgi_boy_hatasi();
+  ObjString *str = aot_dizgi_yeri(length);
+  if (str) memcpy(str->chars, chars, (size_t)length);
   return str;
 }
 
@@ -2443,6 +2585,14 @@ void arr_debox(ObjArray *a) {
 // (realloc), yani eszamanli okuyucu sozlesme disi — eski tampon hemen
 // birakilir. Arena dizisinin yeni tamponu da arenadan gelir (sizmaz).
 extern "C" void aot_arr_widen(void *p);
+static void __attribute__((noinline, cold)) dizi_boy_hatasi() {
+  aot_runtime_error(tulpar::i18n::tr_en(
+      "Calisma Zamani Hatasi: Dizi cok uzun (sinir 2147483647 eleman)",
+      "Runtime Error: array is too long (limit 2147483647 elements)"));
+}
+static inline int kap_ikile(int c) {  // 2^30'dan sonra `c * 2` tasiyordu
+  return c < 8 ? 8 : c > INT32_MAX / 2 ? INT32_MAX : c * 2;
+}
 static void __attribute__((noinline, cold)) dizi_bellek_hatasi() {
   aot_runtime_error(tulpar::i18n::tr_en("Calisma Zamani Hatasi: Dizi icin bellek yetmedi",
                              "Runtime Error: Out of memory growing an array"));
@@ -2544,7 +2694,8 @@ static void arr_ekle(ObjArray *a, VMValue item) {
     // birakan bir bozma 500 elemanli dizide bile HICBIR testi kirmiyor,
     // cunku yazma malloc'un bos alanina dusuyor. Testle guvenilir bicimde
     // yakalanamayan bir sinif; o yuzden ihlal imkansiz kilindi.
-    int cap = a->capacity < 8 ? 8 : a->capacity * 2;
+    if (a->count == INT32_MAX) { dizi_boy_hatasi(); return; }
+    int cap = kap_ikile(a->capacity);
     if (cap <= a->count) cap = a->count + 1;
     const size_t esz = a->idata ? arr_unboxed_esz(a) : sizeof(VMValue);
     void *eski = a->idata ? (void *)a->idata : (void *)a->items_, *yeni;
@@ -2741,7 +2892,10 @@ static inline ObjString *tek_karakter_dizgisi(unsigned char c) {
 // aot_persist'in butun ayirmalari buradan: kalici kopya bayti sayilir (mem_stats).
 static inline void *persist_malloc(size_t n) {
   void *p = malloc(n);
-  if (p) g_mem_persist_bytes += n;
+  // Eskiden null doner, cagiran KAYNAGI (gecici degeri) kalici kaba koyardi:
+  // geri sarmadan sonra serbest bellege bakan deger ya da hemen SIGSEGV.
+  if (__builtin_expect(!p, 0)) { bellek_hatasi(n); return p; }
+  g_mem_persist_bytes += n;
   return p;
 }
 
@@ -2756,6 +2910,13 @@ static thread_local std::vector<Obj *> *g_persist_toplayici = nullptr;
 // D3: > 0 ise hedef bir NOKTA derinligi — kopya o derinlikte bolgeye girer
 // (g_region_ek), o derinlik geri sarilinca birakilir.
 static thread_local int g_persist_derin = 0;
+// Kopya yarida hata firlatirsa (longjmp) hedefi eski haline getiren satirlar
+// kosmaz; ic ice hedef yok, en distaki hal hep bu.
+static void kalici_hedef_sifirla() {
+  g_persist_derin = 0;
+  g_persist_thread_hedef = false;
+  g_persist_toplayici = nullptr;
+}
 static inline void derinlige_kaydet(Obj *o, int d) {
   g_region_set[o] = d;
   g_region_ek.push_back(DerinEk{o, d, 0, true});
@@ -2813,237 +2974,387 @@ static ObjString *aot_persist_string_obj(ObjString *src) {
   return p;
 }
 
-VMValue aot_persist(VMValue v) {
+// Kaynak -> kopya, acik adresli (persist ve clone paylasir).
+struct KlonHarita {
+  std::vector<std::pair<Obj *, Obj *>> t;
+  size_t n = 0;
+  static size_t yer(const Obj *o, size_t m) {
+    return (size_t)(((uint64_t)(uintptr_t)o * 0x9E3779B97F4A7C15ull) >> 32) & m;
+  }
+  void koy(Obj *k, Obj *d) {
+    if ((n + 1) * 2 > t.size()) {
+      std::vector<std::pair<Obj *, Obj *>> eski(t.empty() ? 16 : t.size() * 2);
+      eski.swap(t);
+      n = 0;
+      for (auto &e : eski)
+        if (e.first) koy(e.first, e.second);
+    }
+    size_t i = yer(k, t.size() - 1);
+    while (t[i].first) i = (i + 1) & (t.size() - 1);
+    t[i] = {k, d};
+    n++;
+  }
+  Obj *bul(const Obj *k) const {
+    if (t.empty()) return nullptr;
+    for (size_t i = yer(k, t.size() - 1); t[i].first; i = (i + 1) & (t.size() - 1))
+      if (t[i].first == k) return t[i].second;
+    return nullptr;
+  }
+};
+
+// persist'in is yigini. Ozyineleme YOK: bir milyonluk bagli liste C yiginini
+// (ana thread 8 MB, coroutine 256 KB) tasiriyordu, kendini iceren deger
+// (`a["ben"] = a; g = a;`) ise hic bitmiyordu (2026-12-29). Sira derinlik
+// oncelikli: kopyalar eskisi gibi kaynagin gezilme sirasiyla yan yana durur.
+struct KaliciCerceve {
+  VMValue *yuva;     // kopyanin kutulu yuvalari
+  ObjString **anahtar;  // json nesnesinde kopyalanacak anahtar tablosu, yoksa null
+  int i, n;
+  bool ortam;        // kapanis ortami: yalniz kisa omurlu yuva kopyalanir
+};
+// Paylasim KORUNUR (`[x, x]`in kopyasinda iki oge yine ayni nesne; yerel deger
+// ve clone gibi): her gorundugu yerde yeniden kopyalamak 40 kez `a = [a, a]`
+// icin 2^40 kopya demekti. Harita yalniz gerektiginde (kap_haritali).
+struct KaliciIs {
+  std::vector<KaliciCerceve> yigin;
+  KlonHarita harita;
+};
+// Harita gerekli mi? Kapanis, 64 kattan derin deger ya da iki kez gorulen kap
+// (paylasim, dongu) varsa evet. Agacta duz ozyineli kopya yeter: nesne basina
+// harita kaydi buyuk json'un kopyasini 2,5-3 kat yavaslatiyordu. Gorulen kaplar
+// ilk 16'da dogrudan, sonrasinda adres bit kumesinde: 4 KB'lik dilim basina
+// tek kayit, art arda ayrilmis nesneler ayni kayda duser.
+struct KapSayim {
+  static const int kIlk = 16, kSigDerinlik = 64;
+  struct Dilim { uint64_t no, bit[8]; };  // no 0: bos
+  const Obj *ilk[kIlk];
+  int n = 0;
+  std::vector<Dilim> t;
+  size_t dolu = 0;
+  Dilim *son = nullptr;
+
+  Dilim *bul(uint64_t no) {
+    const size_t m = t.size() - 1;
+    size_t i = (size_t)((no * 0x9E3779B97F4A7C15ull) >> 32) & m;
+    while (t[i].no && t[i].no != no) i = (i + 1) & m;
+    return &t[i];
+  }
+  bool kumeye(const Obj *o) {
+    const uint64_t a = (uint64_t)(uintptr_t)o, no = (a >> 12) + 1, bit = 1ull << (a >> 3 & 63);
+    if (!son || son->no != no) {
+      if ((dolu + 1) * 2 > t.size()) {
+        std::vector<Dilim> eski(t.empty() ? 16 : t.size() * 2);
+        eski.swap(t);
+        for (const Dilim &d : eski)
+          if (d.no) *bul(d.no) = d;
+      }
+      son = bul(no);
+      if (!son->no) { son->no = no; dolu++; }
+    }
+    uint64_t &w = son->bit[a >> 9 & 7];
+    if (w & bit) return false;
+    w |= bit;
+    return true;
+  }
+  // false: bu kap daha once goruldu.
+  bool ekle(const Obj *o) {
+    if (n < kIlk) {
+      for (int i = 0; i < n; i++)
+        if (ilk[i] == o) return false;
+      ilk[n++] = o;
+      return true;
+    }
+    if (t.empty())
+      for (const Obj *g : ilk) kumeye(g);
+    return kumeye(o);
+  }
+};
+// Kabin kutulu yuvalari (kutusuz depo, struct dizisi: 0).
+static inline int kap_yuvalari(const Obj *o, const VMValue *&y) {
+  if (o->type == OBJ_OBJECT) {
+    y = ((const ObjObject *)o)->values;
+    return ((const ObjObject *)o)->count;
+  }
+  if (o->type != OBJ_ARRAY || ((const ObjArray *)o)->idata) return 0;
+  y = ((const ObjArray *)o)->items_;
+  return ((const ObjArray *)o)->count;
+}
+static inline bool kap_mi(VMValue v) {
+  return IS_OBJ(v) && AS_OBJ(v) && AS_OBJ(v)->type != OBJ_STRING;
+}
+static bool kap_haritali(const Obj *o, KapSayim &s, int d) {
+  if (o->type == OBJ_CLOSURE || d > KapSayim::kSigDerinlik || !s.ekle(o)) return true;
+  const VMValue *y = nullptr;
+  const int n = kap_yuvalari(o, y);
+  for (int i = 0; i < n; i++)
+    if (kap_mi(y[i]) && kap_haritali(AS_OBJ(y[i]), s, d + 1)) return true;
+  return false;
+}
+
+// KAPANIS (K129). Baslik kalici malloc (aot_create_closure, bolgeye
+// kaydedilmez); olen sey ORTAM: checkpoint icinde kurulduysa bolgede ve geri
+// sarmada serbest kalir. Olculdu (2026-09-27): kare icinde global'e konan
+// `() => etiket` geri sarma + coplamadan sonra "Dizi indeksi sinir disinda"
+// firlatiyordu (ortam dizisinin sayaci cop).
+//
+// Ortam KOPYALANMAZ, yerinde KALICILASTIRILIR (bolge kumesinden cikar; geri
+// sarma onu atlar — aot_arena_rewind_to). Iki sebep:
+//   * paylasilan yakalama: ayni cercevede kurulan kapanislar ve cercevenin
+//     kendisi AYNI ortami gosteriyor. Kopya onlari ayirirdi (birinin yazdigi
+//     digerinde gorunmezdi); yerinde kalicilastirmada hepsi ayni diziye
+//     bakmaya devam eder.
+//   * dongu: kendini yakalayan kapanis (`f` ortaminda `f`) ortamina geri
+//     doner. Ortam kumeden ISLENMEDEN ONCE cikiyor, yani ikinci ziyaret
+//     `erase` 0 dondurur ve durur — ziyaret kumesi gerektirmez.
+// Kalicilasan ortamin gecici DEGERLERI (yakalanan dizgi, dizi, ic kapanis)
+// bu kuralla kalicilastirilir: yalniz geciciyse, kapanis ise ortami icin.
+// Sonraki yazmalar zaten bariyerden geciyor (vm_array_set ->
+// wb_persist_escape; kap artik kalici). Yuva 0 ust ortam (ic ice lambda);
+// zincir onun uzerinden yurunur. Ust duzey ortamin yuva 0'i VM_OBJ(nullptr).
+//
+// Hedef omur (THREAD YASAM KATMANI): THREAD hedefte NOKTA ortami bu thread'in
+// bolgesine terfi eder; SUREC hedefte iscinin THREAD ortami da kalicilasir
+// (ikisinden de cikar) ve onun THREAD degerleri de kopyalanir. D3'te hedef bir
+// NOKTA derinligi.
+static bool ortam_terfi(Obj *o) {
+  if (const int dh = g_persist_derin; dh > 0) {
+    auto it = g_region_set.find(o);
+    if (it == g_region_set.end() || it->second <= dh) return false;
+    derinlige_kaydet(o, dh);
+    return true;
+  }
+  if (g_region_set.erase(o)) {
+    if (g_persist_thread_hedef) thread_region_track(o);
+    else if (g_arena_isci) g_thread_region_set.erase(o);
+    return true;
+  }
+  return !g_persist_thread_hedef && g_arena_isci && g_thread_region_set.erase(o) != 0;
+}
+static void kapanis_kalicilastir(KaliciIs *is, ObjClosure *c) {
+  for (ObjArray *e = c->env; e && ortam_terfi((Obj *)e);) {
+    VMValue *it = arr_items(e);
+    is->yigin.push_back(KaliciCerceve{it, nullptr, 1, e->count, true});
+    VMValue p = e->count > 0 ? it[0] : VM_VOID();
+    e = (IS_OBJ(p) && AS_OBJ(p) && AS_OBJ(p)->type == OBJ_ARRAY) ? (ObjArray *)AS_OBJ(p)
+                                                                 : nullptr;
+  }
+}
+
+// Yeni kabin yuvalari KAYNAGI gosteriyor: sig degerde hemen, derinde is
+// yigininda kalici karsiliklariyla degistirilir.
+static VMValue persist_kat(KaliciIs *is, VMValue v);
+static inline ObjString *kalici_anahtar(ObjString *k) {  // olumsuz sabit paylasilir
+  return k && k->obj.ref_count < (1 << 28) ? aot_persist_string_obj(k) : k;
+}
+static inline void kalici_yuvalar(KaliciIs *is, VMValue *y, ObjString **anahtar, int n) {
+  if (is) {
+    is->yigin.push_back(KaliciCerceve{y, anahtar, 0, n, false});
+    return;
+  }
+  for (int i = 0; i < n; i++) {
+    if (anahtar) anahtar[i] = kalici_anahtar(anahtar[i]);
+    if (IS_OBJ(y[i])) y[i] = persist_kat(is, y[i]);
+  }
+}
+
+// Tek degerin kalici karsiligi.
+static VMValue persist_kat(KaliciIs *is, VMValue v) {
   // VM_OBJ(nullptr): kapanis ortaminin yuva 0'i (ust duzey ortamin "ust
-  // ortam yok" isareti) boyle. Asagidaki IS_* makrolari tipi okumak icin
-  // isaretciyi izliyor; bir ortam genel dizi yolundan kopyalanirsa bu SEGV'di.
-  if (IS_OBJ(v) && !AS_OBJ(v)) return v;
+  // ortam yok" isareti) boyle; asagida tur isaretciden okunuyor.
+  if (!IS_OBJ(v) || !AS_OBJ(v)) return v;
   if (IS_DILIM(v)) v = dilim_dizi(AS_DILIM(v));
+  Obj *const o = AS_OBJ(v);
+  switch (o->type) {
+  case OBJ_STRING:
+    // Fonksiyon referansi (havuz kaydi) olumsuz ve degismez: kopyalamak
+    // yalniz havuz kimligini kaybettirir (call() yeniden adla cozmeye duser).
+    if (fnref_of(o)) return v;
+    return VM_OBJ((Obj *)aot_persist_string_obj((ObjString *)o));
   // Promise KOPYALANMAZ — kimligi (bekleyenler, gorev) onun kendisi. Kaciste
   // yerinde terfi eder: bolge kumesinden cikar, geri sarma ona dokunmaz
   // (Async RFC A.4). Kontrol noktasi disinda kurulan promise zaten kalici.
-  if (IS_PROMISE(v)) {
+  case OBJ_PROMISE:
     if (g_persist_derin > 0) {
       // D3: daha derindeyse kabin derinligine terfi (yerinde).
-      auto it = g_region_set.find(AS_OBJ(v));
+      auto it = g_region_set.find(o);
       if (it != g_region_set.end() && it->second > g_persist_derin)
-        derinlige_kaydet(AS_OBJ(v), g_persist_derin);
+        derinlige_kaydet(o, g_persist_derin);
       return v;
     }
     // Hedef omre terfi: THREAD -> bu thread'in bolgesine; SUREC -> iki
     // bolgeden de cikar (thread bitince de birakilmaz).
-    if (g_region_set.erase(AS_OBJ(v)) && g_persist_thread_hedef)
-      thread_region_track(AS_OBJ(v));
-    if (g_arena_isci && !g_persist_thread_hedef)
-      g_thread_region_set.erase(AS_OBJ(v));
+    if (g_region_set.erase(o) && g_persist_thread_hedef) thread_region_track(o);
+    if (g_arena_isci && !g_persist_thread_hedef) g_thread_region_set.erase(o);
+    return v;
+  case OBJ_CLOSURE:
+    kapanis_kalicilastir(is, (ObjClosure *)o);
+    return v;
+  // Heap struct (ObjStruct, `match` konusunun kutusu): ARENADA ayriliyor
+  // (aot_struct_alloc). Alanlar skaler.
+  case OBJ_STRUCT: {
+    const ObjStruct *src = (const ObjStruct *)o;
+    const int n = src->field_count > 0 ? src->field_count : 0;
+    const size_t nb = sizeof(ObjStruct) + (n > 1 ? (size_t)(n - 1) * sizeof(int64_t) : 0);
+    ObjStruct *dst = static_cast<ObjStruct *>(persist_malloc(nb));
+    if (!dst) return v;
+    memcpy(dst, src, nb);
+    dst->obj.arena_allocated = 0;
+    dst->obj.ref_count = 1;
+    dst->obj.is_moved = 0;
+    persist_kayit((Obj *)dst);
+    return VM_OBJ((Obj *)dst);
+  }
+  case OBJ_ARRAY:
+  case OBJ_OBJECT:
+  case OBJ_STRUCT_ARRAY:
+    break;
+  default:
     return v;
   }
-  if (IS_STRING(v)) {
-    // Fonksiyon referansi (havuz kaydi) olumsuz ve degismez: kopyalamak
-    // yalniz havuz kimligini kaybettirir (call() yeniden adla cozmeye duser).
-    if (fnref_of(AS_OBJ(v))) return v;
-    return VM_OBJ((Obj *)aot_persist_string_obj(AS_STRING(v)));
-  }
-  if (IS_ARRAY(v)) {
-    ObjArray *src = AS_ARRAY(v);
+  // Kendini iceren deger ilk kopyasinda biter.
+  if (is)
+    if (Obj *k = is->harita.bul(o)) return VM_OBJ(k);
+
+  if (o->type == OBJ_ARRAY) {
+    ObjArray *src = (ObjArray *)o;
     ObjArray *dst = (ObjArray *)persist_malloc(sizeof(ObjArray));
     if (!dst) return v;
+    const int n = src->count;
     dst->obj.type = OBJ_ARRAY;
-    dst->idata = nullptr;
     dst->obj.arena_allocated = 0;
     dst->obj.ref_count = 1;
     dst->obj.is_moved = 0;
-    int n = src->count;
-    dst->count = n;
-    dst->capacity = n;
-    // Kutusuz DIZGI depo kalici kopyada da kutusuz: her dizgi kalici kopyaya
-    // (aot_persist_string_obj), tablo 8 bayt/eleman. Eskiden arr_items()
-    // KAYNAGI da kutuya ceviriyordu — global'e atanan split sonucu 16 bayta
-    // cikip oyle kaliyordu.
-    if (src->idata && src->elem_bits == ARR_ELEM_STR && n > 0) {
-      ObjString **t = (ObjString **)persist_malloc(sizeof(ObjString *) * (size_t)n);
-      if (t) {
-        ObjString *const *from = (ObjString *const *)src->idata;
-        for (int i = 0; i < n; i++) {
-          VMValue pv = aot_persist(VM_OBJ((Obj *)from[i]));
-          t[i] = AS_STRING(pv);
-        }
-        dst->items_ = nullptr;
-        dst->idata = (long long *)t;
-        dst->elem_bits = ARR_ELEM_STR;
-        persist_kayit((Obj *)dst);
-        return VM_OBJ((Obj *)dst);
-      }
-    }
-    // Kutusuz SAYI depo da oyle kalir (2026-12-26): ham kopya. Eskiden hem
-    // kaynak hem kopya kutuya cevriliyordu.
-    if (src->idata && src->elem_bits != ARR_ELEM_STR && n > 0) {
-      const size_t nb = arr_unboxed_esz(src) * (size_t)n;
-      if (void *t = persist_malloc(nb)) {
-        memcpy(t, src->idata, nb);
-        dst->items_ = nullptr;
+    dst->count = dst->capacity = n;
+    dst->items_ = nullptr;
+    dst->idata = nullptr;
+    dst->elem_bits = 0;
+    if (n > 0) {
+      // Kutusuz depo kalici kopyada da kutusuz, kaynaga dokunulmaz. DIZGI
+      // tablosunda her dizgi kopyalanir, sayilar ham kopya.
+      const bool kutusuz = src->idata != nullptr;
+      const size_t nb = (kutusuz ? arr_unboxed_esz(src) : sizeof(VMValue)) * (size_t)n;
+      void *t = persist_malloc(nb);
+      if (!t) {
+        dizi_bellek_hatasi();
+        dst->count = dst->capacity = 0;
+      } else if (kutusuz) {
         dst->idata = (long long *)t;
         dst->elem_bits = src->elem_bits;
-        persist_kayit((Obj *)dst);
-        return VM_OBJ((Obj *)dst);
+        if (src->elem_bits == ARR_ELEM_STR) {
+          ObjString *const *from = (ObjString *const *)src->idata;
+          for (int i = 0; i < n; i++)
+            ((ObjString **)t)[i] = fnref_of((Obj *)from[i]) ? from[i] : aot_persist_string_obj(from[i]);
+        } else {
+          memcpy(t, src->idata, nb);
+        }
+      } else {
+        dst->items_ = (VMValue *)memcpy(t, src->items_, nb);
+        kalici_yuvalar(is, dst->items_, nullptr, n);
       }
     }
-    dst->items_ = (n > 0) ? (VMValue *)persist_malloc(sizeof(VMValue) * n) : nullptr;
-    for (int i = 0; i < n; i++) {
-      dst->items_[i] = aot_persist(arr_get(src, i));
-    }
+    if (is) is->harita.koy(o, (Obj *)dst);
     persist_kayit((Obj *)dst);
     return VM_OBJ((Obj *)dst);
   }
-  if (IS_OBJECT(v)) {
-    ObjObject *src = AS_OBJECT(v);
-    if (nesne_kalipli(src)) {
-      ObjObject *k = nesne_kalip_ayir(src->keys, src->count, src->index, true);
-      if (!k) return v;
-      k->obj.struct_tag = src->obj.struct_tag;
-      for (int i = 0; i < src->count; i++) k->values[i] = aot_persist(src->values[i]);
-      persist_kayit((Obj *)k);
-      return VM_OBJ((Obj *)k);
-    }
-    ObjObject *dst = (ObjObject *)persist_malloc(sizeof(ObjObject));
-    if (!dst) return v;
-    dst->index = nullptr;
-    dst->obj.type = OBJ_OBJECT;
-    dst->obj.arena_allocated = 0;
-    dst->obj.struct_tag = src->obj.struct_tag;  // kutulu struct adi tasinir
-    dst->obj.ref_count = 1;
-    dst->obj.is_moved = 0;
+  if (o->type == OBJ_OBJECT) {
+    ObjObject *src = (ObjObject *)o, *dst;
     int n = src->count;
-    dst->count = n;
-    dst->capacity = n;
-    if (n > 0) {
-      dst->keys = (ObjString **)persist_malloc(sizeof(ObjString *) * n);
-      dst->values = (VMValue *)persist_malloc(sizeof(VMValue) * n);
-      for (int i = 0; i < n; i++) {
-        ObjString *k = src->keys[i];  // olumsuz anahtar (sabit) paylasilir
-        dst->keys[i] = !k || k->obj.ref_count >= (1 << 28) ? k : aot_persist_string_obj(k);
-        dst->values[i] = aot_persist(src->values[i]);
-      }
+    ObjString **anahtar = nullptr;
+    if (nesne_kalipli(src)) {
+      dst = nesne_kalip_ayir(src->keys, n, src->index, true);
+      if (!dst) return v;
+      if (n > 0) memcpy(dst->values, src->values, sizeof(VMValue) * (size_t)n);
     } else {
-      dst->keys = nullptr;
-      dst->values = nullptr;
+      dst = (ObjObject *)persist_malloc(sizeof(ObjObject));
+      if (!dst) return v;
+      dst->index = nullptr;
+      dst->obj.type = OBJ_OBJECT;
+      dst->obj.arena_allocated = 0;
+      dst->obj.ref_count = 1;
+      dst->obj.is_moved = 0;
+      dst->keys = n > 0 ? (ObjString **)persist_malloc(sizeof(ObjString *) * (size_t)n) : nullptr;
+      dst->values = n > 0 ? (VMValue *)persist_malloc(sizeof(VMValue) * (size_t)n) : nullptr;
+      if (n > 0 && (!dst->keys || !dst->values)) {
+        dizi_bellek_hatasi();
+        n = 0;
+      }
+      dst->count = dst->capacity = n;
+      if (n > 0) {
+        memcpy(dst->keys, src->keys, sizeof(ObjString *) * (size_t)n);
+        memcpy(dst->values, src->values, sizeof(VMValue) * (size_t)n);
+        anahtar = dst->keys;
+      }
+      obj_index_note(dst); // kopya yeni nesne: buyukse kendi indeksini kursun
     }
-    obj_index_note(dst); // kopya yeni nesne: buyukse kendi indeksini kursun
+    dst->obj.struct_tag = src->obj.struct_tag;  // kutulu struct adi tasinir
+    if (is) is->harita.koy(o, (Obj *)dst);
+    if (n > 0) kalici_yuvalar(is, dst->values, anahtar, n);
     persist_kayit((Obj *)dst);
     return VM_OBJ((Obj *)dst);
   }
-  // TIPLI STRUCT DIZISI (`P[] d`). Eskiden bu tur asagidaki "skaler ve
-  // digerleri" satirina dusuyor ve OLDUGU GIBI donuyordu — ama aot_sarr_new
-  // basligi istek-yerel bolgeye kaydediyor (region_track), yani checkpoint
-  // icinde kurulan bir struct dizisi geri sarmada FREE ediliyor. Kalici bir
-  // kaba (global, kalici dizi) "kalicilastirilmis" diye konan tutamac serbest
-  // bellege bakiyordu. Olculdu (2026-09-25, TulparLang 3eee948): kare icinde
-  // `push(kalici, yerel_sarr)` + geri sarma + arenayi copla doldurma ->
-  // "indeksleme hedefi bir struct dizisi degil"; `g = []` (tipli global) ->
-  // `g[0].x` 0 okunuyor. Elemanlar ARDISIK ve SKALER (int/bool i64, float
-  // double bit deseni; bkz. vm.hpp ObjStructArray), yani derin kopya tek bir
-  // memcpy — ic ice nesne yok. `type_name`/`field_names`/`field_types`
-  // modul duzeyi SABIT tablolar, paylasilmalari dogru.
-  if (IS_STRUCT_ARRAY(v)) {
-    ObjStructArray *src = AS_STRUCT_ARRAY(v);
-    ObjStructArray *dst =
-        static_cast<ObjStructArray *>(persist_malloc(sizeof(ObjStructArray)));
-    if (!dst) return v;
-    *dst = *src;
-    dst->obj.arena_allocated = 0;
-    dst->obj.ref_count = 1;
-    dst->obj.is_moved = 0;
-    dst->capacity = src->count;
-    dst->data = nullptr;
-    const size_t bytes = (size_t)src->count * sarr_esz(src);
-    if (bytes > 0) {
-      dst->data = static_cast<int64_t *>(persist_malloc(bytes));
-      if (!dst->data) {
-        free(dst);
-        return v;
-      }
-      memcpy(dst->data, src->data, bytes);
-    } else {
-      dst->count = 0;
-      dst->capacity = 0;
+  // TIPLI STRUCT DIZISI (`P[] d`). aot_sarr_new basligi istek-yerel bolgeye
+  // kaydediyor, yani kopyalanmadan kalici bir kaba konan tutamac geri sarmada
+  // serbest bellege bakar (olculdu 2026-09-25). Elemanlar ARDISIK ve SKALER,
+  // derin kopya tek memcpy; ad/tur tablolari modul duzeyi SABIT, paylasilir.
+  const ObjStructArray *src = (const ObjStructArray *)o;
+  ObjStructArray *dst = static_cast<ObjStructArray *>(persist_malloc(sizeof(ObjStructArray)));
+  if (!dst) return v;
+  *dst = *src;
+  dst->obj.arena_allocated = 0;
+  dst->obj.ref_count = 1;
+  dst->obj.is_moved = 0;
+  dst->capacity = src->count;
+  dst->data = nullptr;
+  if (const size_t bytes = (size_t)src->count * sarr_esz(src)) {
+    dst->data = static_cast<int64_t *>(persist_malloc(bytes));
+    if (!dst->data) {
+      free(dst);
+      return v;
     }
-    persist_kayit((Obj *)dst);
-    return VM_OBJ((Obj *)dst);
+    memcpy(dst->data, src->data, bytes);
+  } else {
+    dst->count = dst->capacity = 0;
   }
-  // Heap struct (ObjStruct, `match` konusunun kutusu): ARENADA ayriliyor
-  // (aot_struct_alloc), yani ayni sarkma sinifi. Alanlar skaler.
-  if (IS_STRUCT(v)) {
-    ObjStruct *src = AS_STRUCT(v);
-    int n = src->field_count > 0 ? src->field_count : 0;
-    size_t extra = (n > 1) ? (size_t)(n - 1) * sizeof(int64_t) : 0;
-    ObjStruct *dst = static_cast<ObjStruct *>(persist_malloc(sizeof(ObjStruct) + extra));
-    if (!dst) return v;
-    memcpy(dst, src, sizeof(ObjStruct) + extra);
-    dst->obj.arena_allocated = 0;
-    dst->obj.ref_count = 1;
-    dst->obj.is_moved = 0;
-    persist_kayit((Obj *)dst);
-    return VM_OBJ((Obj *)dst);
-  }
-  // KAPANIS (K129). Baslik kalici malloc (aot_create_closure, bolgeye
-  // kaydedilmez); olen sey ORTAM: checkpoint icinde kurulduysa bolgede ve geri
-  // sarmada serbest kalir. Olculdu (2026-09-27): kare icinde global'e konan
-  // `() => etiket` geri sarma + coplamadan sonra "Dizi indeksi sinir disinda"
-  // firlatiyordu (ortam dizisinin sayaci cop).
-  //
-  // Ortam KOPYALANMAZ, yerinde KALICILASTIRILIR (bolge kumesinden cikar; geri
-  // sarma onu atlar — aot_arena_rewind_to). Iki sebep:
-  //   * paylasilan yakalama: ayni cercevede kurulan kapanislar ve cercevenin
-  //     kendisi AYNI ortami gosteriyor. Kopya onlari ayirirdi (birinin yazdigi
-  //     digerinde gorunmezdi); yerinde kalicilastirmada hepsi ayni diziye
-  //     bakmaya devam eder.
-  //   * dongu: kendini yakalayan kapanis (`f` ortaminda `f`) ortamina geri
-  //     doner. Ortam kumeden ISLENMEDEN ONCE cikiyor, yani ikinci ziyaret
-  //     `erase` 0 dondurur ve durur — ziyaret kumesi gerektirmez.
-  // Kalicilasan ortamin gecici DEGERLERI (yakalanan dizgi, dizi, ic kapanis)
-  // bu kuralla kalicilastirilir: yalniz geciciyse, kapanis ise ortami icin.
-  // Sonraki yazmalar zaten bariyerden geciyor (vm_array_set ->
-  // wb_persist_escape; kap artik kalici). Yuva 0 ust ortam (ic ice lambda);
-  // zincir onun uzerinden yurunur. Ust duzey ortamin yuva 0'i VM_OBJ(nullptr).
-  if (IS_CLOSURE(v)) {
-    // Hedef omur (THREAD YASAM KATMANI): THREAD hedefte NOKTA ortami bu
-    // thread'in bolgesine terfi eder; SUREC hedefte iscinin THREAD ortami da
-    // kalicilasir (ikisinden de cikar) ve onun THREAD degerleri de kopyalanir.
-    const bool thr = g_persist_thread_hedef;
-    const int dh = g_persist_derin;  // D3: NOKTA derinligi hedefi
-    auto terfi = [thr, dh](Obj *o) -> bool {
-      if (dh > 0) {
-        auto it = g_region_set.find(o);
-        if (it == g_region_set.end() || it->second <= dh) return false;
-        derinlige_kaydet(o, dh);
-        return true;
-      }
-      if (g_region_set.erase(o)) {
-        if (thr) thread_region_track(o);
-        else if (g_arena_isci) g_thread_region_set.erase(o);
-        return true;
-      }
-      return !thr && g_arena_isci && g_thread_region_set.erase(o) != 0;
-    };
-    ObjArray *e = AS_CLOSURE(v)->env;
-    while (e && terfi((Obj *)e)) {
-      VMValue *it = arr_items(e);
-      for (int i = 1; i < e->count; i++) {
-        VMValue x = it[i];
-        if (IS_OBJ(x) && (dh > 0 ? deger_derinligi(AS_OBJ(x)) > dh
-                          : thr ? value_is_transient(AS_OBJ(x))
-                                : deger_surece_kisa(AS_OBJ(x))))
-          it[i] = aot_persist(x); // kapanis: ayni deger, ortami kalicilasir
-      }
-      VMValue p = e->count > 0 ? it[0] : VM_VOID();
-      e = (IS_OBJ(p) && AS_OBJ(p) && AS_OBJ(p)->type == OBJ_ARRAY)
-              ? (ObjArray *)AS_OBJ(p)
-              : nullptr;
+  if (is) is->harita.koy(o, (Obj *)dst);
+  persist_kayit((Obj *)dst);
+  return VM_OBJ((Obj *)dst);
+}
+
+static inline bool ortam_yuvasi_kisa(Obj *o) {
+  if (g_persist_derin > 0) return deger_derinligi(o) > g_persist_derin;
+  return g_persist_thread_hedef ? value_is_transient(o) : deger_surece_kisa(o);
+}
+
+TULPAR_NOINLINE static VMValue persist_kap(VMValue v) {
+  const VMValue *y = nullptr;
+  const int n = kap_yuvalari(AS_OBJ(v), y);
+  bool haritali = AS_OBJ(v)->type == OBJ_CLOSURE;
+  for (int i = 0; i < n; i++)
+    if (kap_mi(y[i])) {
+      KapSayim sayim;  // kopyadan once birakilir
+      haritali = kap_haritali(AS_OBJ(v), sayim, 0);
+      break;
     }
-    return v;
+  if (!haritali) return persist_kat(nullptr, v);
+  KaliciIs is;
+  const VMValue sonuc = persist_kat(&is, v);
+  while (!is.yigin.empty()) {
+    KaliciCerceve &c = is.yigin.back();
+    if (c.i >= c.n) { is.yigin.pop_back(); continue; }
+    const int i = c.i++;
+    if (c.anahtar) c.anahtar[i] = kalici_anahtar(c.anahtar[i]);
+    VMValue *y = &c.yuva[i];
+    if (!IS_OBJ(*y) || !AS_OBJ(*y) || (c.ortam && !ortam_yuvasi_kisa(AS_OBJ(*y)))) continue;
+    *y = persist_kat(&is, *y);  // `c` bundan sonra gecersiz olabilir
   }
-  // Scalars and any other value type: copy by value, no heap.
-  return v;
+  return sonuc;
+}
+
+VMValue aot_persist(VMValue v) {
+  if (!IS_OBJ(v) || !AS_OBJ(v)) return v;
+  if (IS_STRING(v))
+    return fnref_of(AS_OBJ(v)) ? v : VM_OBJ((Obj *)aot_persist_string_obj(AS_STRING(v)));
+  return persist_kap(v);
 }
 
 VMValue aot_persist_ptr(VMValue *v) {
@@ -3477,10 +3788,14 @@ VMValue aot_string_concat_fast(VMValue a, VMValue b) {
   else if (__builtin_expect(IS_OBJ(b), 0)) return aot_concat_obj(a, b);
   else { len2 = aot_value_text(b, tb, sizeof tb); pb = tb; }
 
-  int total_len = len1 + len2;
+  int total_len = (int)((unsigned)len1 + (unsigned)len2);
+  if (__builtin_expect(total_len < 0, 0)) {
+    dizgi_boy_hatasi();
+    return a;
+  }
 
   // Single AOT ARENA allocation for both struct and chars
-  size_t alloc_size = sizeof(ObjString) + total_len + 1;
+  size_t alloc_size = sizeof(ObjString) + (size_t)total_len + 1;
   char *block = static_cast<char *>(aot_arena_alloc(alloc_size));
   if (!block)
     return VM_INT(0);
@@ -3668,29 +3983,81 @@ typedef struct {
   int capacity;
 } StringBuilder;
 
-StringBuilder *aot_stringbuilder_new(int initial_capacity) {
-  StringBuilder *sb = static_cast<StringBuilder*>(malloc(sizeof(StringBuilder)));
-  sb->capacity = initial_capacity > 64 ? initial_capacity : 64;
-  sb->buffer = static_cast<char*>(malloc(sb->capacity));
-  sb->buffer[0] = '\0';
-  sb->length = 0;
-  return sb;
+static_assert(sizeof(int64_t) >= sizeof(StringBuilder *), "tutamac int64'e sigar");
+// Uretilen kod tutamaci isaretci turunde tasiyor (int <-> ptr); gercek adres
+// tablodan (tutamac.hpp). 0 sessizce yok sayilir, gecersizi hata firlatir.
+static inline StringBuilder *sb_coz(StringBuilder *h) {
+  return (StringBuilder *)tutamac_coz((int64_t)(uintptr_t)h, TUTAMAC_SB);
 }
 
-void aot_stringbuilder_append(StringBuilder *sb, const char *str, int len) {
-  // Null handle (sb_append(0, ...) or a stale/freed handle stored as 0):
-  // ignore instead of segfaulting the process. Same guard on every sb_*
-  // entry point — a bad handle is a caller bug, but a builtin must not
-  // take the whole program down for it.
-  if (!sb || !str || len <= 0) return;
-  if (sb->length + len >= sb->capacity) {
-    // Double capacity
-    sb->capacity = (sb->length + len + 1) * 2;
-    sb->buffer = static_cast<char*>(realloc(sb->buffer, sb->capacity));
+StringBuilder *aot_stringbuilder_new(int initial_capacity) {
+  StringBuilder *sb = static_cast<StringBuilder*>(malloc(sizeof(StringBuilder)));
+  char *t = nullptr;
+  if (sb) {
+    // Kapasite ipucudur: dev deger ayrilamiyorsa kucukten baslanir.
+    sb->capacity = initial_capacity > 64 ? initial_capacity : 64;
+    t = static_cast<char *>(malloc((size_t)sb->capacity));
+    if (!t) t = static_cast<char *>(malloc((size_t)(sb->capacity = 64)));
   }
-  memcpy(sb->buffer + sb->length, str, len);
+  if (!t) {
+    free(sb);
+    bellek_hatasi(4096);
+    return nullptr;
+  }
+  sb->buffer = t;
+  sb->buffer[0] = '\0';
+  sb->length = 0;
+  const int64_t h = tutamac_ac(TUTAMAC_SB, sb);
+  if (!h) { free(t); free(sb); }
+  return (StringBuilder *)(uintptr_t)h;
+}
+
+// En az `ek` + NUL baytlik yer ac. false: sigmadi (yalniz yumusak kipte doner).
+static bool __attribute__((noinline, cold)) sb_buyut(StringBuilder *sb, int ek) {
+  const int64_t gerek = (int64_t)sb->length + ek + 1;
+  if (gerek > DIZGI_EN_COK) {
+    dizgi_boy_hatasi();
+    return false;
+  }
+  const int64_t kap = std::min<int64_t>(gerek * 2, INT32_MAX);
+  char *t = static_cast<char *>(realloc(sb->buffer, (size_t)kap));
+  if (!t) {
+    bellek_hatasi((size_t)kap);
+    return false;
+  }
+  sb->buffer = t;
+  sb->capacity = (int)kap;
+  return true;
+}
+
+static inline __attribute__((always_inline)) void sb_ekle(StringBuilder *sb, const char *str, int len) {
+  if (!sb || !str || len <= 0) return;
+  if (len >= sb->capacity - sb->length && !sb_buyut(sb, len)) return;
+  char *d = sb->buffer + sb->length;
+  // Kisa parca (ayrac, sayi, ad) satir icinde: memcpy cagrisi parcanin
+  // kendisinden pahali, tutamac denetiminin bedelini de karsiliyor.
+  if (len <= 16) {
+    if (len >= 8) {
+      uint64_t a, b;
+      memcpy(&a, str, 8); memcpy(&b, str + len - 8, 8);
+      memcpy(d, &a, 8); memcpy(d + len - 8, &b, 8);
+    } else if (len >= 4) {
+      uint32_t a, b;
+      memcpy(&a, str, 4); memcpy(&b, str + len - 4, 4);
+      memcpy(d, &a, 4); memcpy(d + len - 4, &b, 4);
+    } else {
+      const char a = str[0], b = str[len >> 1], c = str[len - 1];
+      d[0] = a; d[len >> 1] = b; d[len - 1] = c;
+    }
+  } else {
+    memcpy(d, str, (size_t)len);
+  }
+  d[len] = '\0';
   sb->length += len;
-  sb->buffer[sb->length] = '\0';
+}
+
+void aot_stringbuilder_append(StringBuilder *h, const char *str, int len) {
+  sb_ekle(sb_coz(h), str, len);
 }
 
 // Format a Tulpar float for display: en KISA, ayni double'a geri donen
@@ -3872,7 +4239,8 @@ static inline int aot_itoa(long long v, char *out) {
 // bir int vermek 16.6 ns suruyordu. Fark modulodan degil (0.55 ns): sabitte
 // LLVM yigina yazmayi dongu disina tasiyor, hesaplanmista her turda yaziyor.
 // Aradaki ~11 ns tamamen o kutulama+yazma.
-void aot_stringbuilder_append_int(StringBuilder *sb, long long v) {
+void aot_stringbuilder_append_int(StringBuilder *h, long long v) {
+  StringBuilder *sb = sb_coz(h);
   if (!sb) return;
   // Rakamlari DOGRUDAN tampona yaz. Eskiden once yigindaki `buf`a yazilip
   // sonra aot_stringbuilder_append ile memcpy'leniyordu; bu, cagri basina
@@ -3882,25 +4250,22 @@ void aot_stringbuilder_append_int(StringBuilder *sb, long long v) {
   // Yer ayirma sabit: int64 en fazla 20 hane + isaret + NUL = 22. Her
   // seferinde 24 bayt garanti etmek, uzunluga gore hesap yapmaktan hem
   // ucuz hem de tasmaya kapali.
-  if (sb->length + 24 >= sb->capacity) {
-    sb->capacity = (sb->length + 24 + 1) * 2;
-    sb->buffer = static_cast<char *>(realloc(sb->buffer, sb->capacity));
-    if (!sb->buffer) { sb->capacity = 0; sb->length = 0; return; }
-  }
+  if (24 >= sb->capacity - sb->length && !sb_buyut(sb, 24)) return;
   sb->length += aot_itoa(v, sb->buffer + sb->length);   // itoa NUL'u da yaziyor
 }
 
 static void __attribute__((noinline, cold)) aot_sb_append_obj(StringBuilder *sb, VMValue val) {
   std::string s;
   aot_value_repr(s, val);
-  aot_stringbuilder_append(sb, s.data(), (int)s.size());
+  sb_ekle(sb, s.data(), dizgi_boyu(s.size()));
 }
 
-void aot_stringbuilder_append_vmvalue(StringBuilder *sb, VMValue val) {
+void aot_stringbuilder_append_vmvalue(StringBuilder *h, VMValue val) {
+  StringBuilder *sb = sb_coz(h);
   if (!sb) return;
   if (IS_STRING(val)) {
     ObjString *str = AS_STRING(val);
-    aot_stringbuilder_append(sb, str->chars, str->length);
+    sb_ekle(sb, str->chars, str->length);
   } else if (IS_INT(val)) {
     // snprintf DEGIL: olculdu (2026-09-03) sb_append(int) cagri basina
     // ~22 ns suruyordu ve dizgi kurma kiyaslamasinin 2M cagrisinda 44.5 ms
@@ -3908,14 +4273,14 @@ void aot_stringbuilder_append_vmvalue(StringBuilder *sb, VMValue val) {
     // yazmak icin gereksiz is.
     char buf[24];
     int len = aot_itoa((long long)AS_INT(val), buf);
-    aot_stringbuilder_append(sb, buf, len);
+    sb_ekle(sb, buf, len);
   } else if (IS_FLOAT(val)) {
     char buf[64];
     int len = aot_format_float(buf, sizeof(buf), AS_FLOAT(val));
-    aot_stringbuilder_append(sb, buf, len);
+    sb_ekle(sb, buf, len);
   } else if (IS_BOOL(val)) {
     const char *s = AS_BOOL(val) ? "true" : "false";
-    aot_stringbuilder_append(sb, s, strlen(s));
+    sb_ekle(sb, s, strlen(s));
   } else if (IS_OBJ(val)) {
     // Dizi / json / struct dizisi: toString ile ayni metin (eskiden HICBIR
     // sey eklenmiyordu — sessizce kayboluyordu). Soguk kol ayri fonksiyonda:
@@ -3935,13 +4300,15 @@ void aot_stringbuilder_append_vmvalue_ptr(StringBuilder *sb, VMValue *val) {
   aot_stringbuilder_append_vmvalue(sb, *val);
 }
 
-VMValue aot_stringbuilder_to_string(StringBuilder *sb) {
+VMValue aot_stringbuilder_to_string(StringBuilder *h) {
+  StringBuilder *sb = sb_coz(h);
   if (!sb) return VM_OBJ((Obj *)aot_allocate_string("", 0));
   ObjString *str = aot_allocate_string(sb->buffer, sb->length);
   return VM_OBJ((Obj *)str);
 }
 
-void aot_stringbuilder_free(StringBuilder *sb) {
+void aot_stringbuilder_free(StringBuilder *h) {
+  StringBuilder *sb = (StringBuilder *)tutamac_kapat((int64_t)(uintptr_t)h, TUTAMAC_SB);
   if (!sb) return;
   free(sb->buffer);
   free(sb);
@@ -3987,6 +4354,15 @@ static double sayi_argumani(VMValue v) {
     return 0.0;
   }
   return IS_INT(v) ? (double)AS_INT(v) : AS_FLOAT(v);
+}
+// Uzunlukla: strcmp ilk NUL baytinda durup `"a\0b" == "a\0c"` diyordu.
+static inline bool dizgi_ayni(const ObjString *a, const ObjString *b) {
+  return a->length == b->length && memcmp(a->chars, b->chars, (size_t)a->length) == 0;
+}
+static inline int dizgi_sira(const ObjString *a, const ObjString *b) {
+  const int n = a->length < b->length ? a->length : b->length;
+  const int c = memcmp(a->chars, b->chars, (size_t)n);
+  return c ? c : (a->length > b->length) - (a->length < b->length);
 }
 static void ikili_islem_yedek(VM *vm, VMValue a, VMValue b, int op,
                               VMValue *result) {
@@ -4180,7 +4556,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
     default:
       // Lexicographic string ordering (was: always false).
       if (IS_STRING(a) && IS_STRING(b)) {
-        *result = VM_BOOL(strcmp(AS_STRING(a)->chars, AS_STRING(b)->chars) < 0);
+        *result = VM_BOOL(dizgi_sira(AS_STRING(a), AS_STRING(b)) < 0);
         return;
       }
       ikili_islem_yedek(vm, a, b, op_token, result);
@@ -4203,7 +4579,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
       return;
     default:
       if (IS_STRING(a) && IS_STRING(b)) {
-        *result = VM_BOOL(strcmp(AS_STRING(a)->chars, AS_STRING(b)->chars) > 0);
+        *result = VM_BOOL(dizgi_sira(AS_STRING(a), AS_STRING(b)) > 0);
         return;
       }
       ikili_islem_yedek(vm, a, b, op_token, result);
@@ -4226,7 +4602,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
       return;
     default:
       if (IS_STRING(a) && IS_STRING(b)) {
-        *result = VM_BOOL(strcmp(AS_STRING(a)->chars, AS_STRING(b)->chars) <= 0);
+        *result = VM_BOOL(dizgi_sira(AS_STRING(a), AS_STRING(b)) <= 0);
         return;
       }
       ikili_islem_yedek(vm, a, b, op_token, result);
@@ -4249,7 +4625,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
       return;
     default:
       if (IS_STRING(a) && IS_STRING(b)) {
-        *result = VM_BOOL(strcmp(AS_STRING(a)->chars, AS_STRING(b)->chars) >= 0);
+        *result = VM_BOOL(dizgi_sira(AS_STRING(a), AS_STRING(b)) >= 0);
         return;
       }
       ikili_islem_yedek(vm, a, b, op_token, result);
@@ -4277,7 +4653,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
       if (IS_STRING(a) && IS_STRING(b)) {
         ObjString *s1 = AS_STRING(a);
         ObjString *s2 = AS_STRING(b);
-        *result = VM_BOOL(strcmp(s1->chars, s2->chars) == 0);
+        *result = VM_BOOL(dizgi_ayni(s1, s2));
         return;
       }
       // null equals only null (not 0, "" or false). Until 2026-11-25 this fell
@@ -4311,7 +4687,7 @@ void vm_binary_op(VM *vm, VMValue *a_ptr, VMValue *b_ptr, int op_token,
       if (IS_STRING(a) && IS_STRING(b)) {
         ObjString *s1 = AS_STRING(a);
         ObjString *s2 = AS_STRING(b);
-        eq = strcmp(s1->chars, s2->chars) == 0;
+        eq = dizgi_ayni(s1, s2);
       } else {
         eq = (IS_VOID(a) && IS_VOID(b)) || obj_values_equal(a, b); // same rule as == above
       }
@@ -5752,7 +6128,7 @@ static int aot_value_text(VMValue value, char *buf, size_t n) {
 static VMValue __attribute__((noinline, cold)) aot_obj_to_string(VMValue value) {
   std::string s;
   aot_value_repr(s, value);
-  return VM_OBJ((Obj *)aot_allocate_string(s.data(), (int)s.size()));
+  return VM_OBJ((Obj *)aot_allocate_string(s.data(), dizgi_boyu(s.size())));
 }
 
 // Birlestirmenin nesne kolu (soguk): nesne operandi once toString'e
@@ -6129,9 +6505,12 @@ extern "C" void aot_sarr_push_ptr(VMValue *arr, const int64_t *src) {
   }
   ObjStructArray *a = AS_STRUCT_ARRAY(*arr);
   const size_t esz = sarr_esz(a);
-  if (a->count + 1 > a->capacity) {
-    int nc = a->capacity < 8 ? 8 : a->capacity * 2;
-    a->data = static_cast<int64_t *>(realloc(a->data, (size_t)nc * esz));
+  if (a->count >= a->capacity) {
+    if (a->count == INT32_MAX) { dizi_boy_hatasi(); return; }
+    const int nc = kap_ikile(a->capacity);
+    int64_t *yeni = static_cast<int64_t *>(realloc(a->data, (size_t)nc * esz));
+    if (!yeni) { dizi_bellek_hatasi(); return; }
+    a->data = yeni;
     a->capacity = nc;
   }
   memcpy(sarr_elem_at(a, a->count), src, esz);
@@ -6354,7 +6733,7 @@ extern "C" VMValue aot_struct_format(const char *type_name, int field_count,
     ReprOut o(&s);
     repr_struct_slots(o, type_name, field_count, names, types, data);
   }
-  return VM_OBJ((Obj *)aot_allocate_string(s.c_str(), (int)s.size()));
+  return VM_OBJ((Obj *)aot_allocate_string(s.c_str(), dizgi_boyu(s.size())));
 }
 
 // print(<kutusuz struct>) (2026-10-02): aot_struct_format'in AYNI metni,
@@ -6543,10 +6922,17 @@ extern "C" VMValue aot_struct_from_json(VMValue *vp, const char *type_name, int 
 // JSON Serialization - Optimized for Performance
 // ============================================================================
 
+// 20 kattan derin deger sessizce "<max_depth>" dizgisine donusuyordu
+// (2026-12-29): simdi 512 kata kadar yazilir, fazlasi ve kendini iceren deger
+// hatadir. Dongu sinavi yalniz derinde: siradan json bedel odemez, dongu ise
+// derinlige zaten hemen iner.
+static const int JS_EN_DERIN = 512, JS_YOL_BAS = 24;
 typedef struct {
   char *data;
   size_t len;
   size_t cap;
+  const char *hata;  // dolduysa yazim birakilir, cagiran firlatir
+  const Obj *yol[JS_EN_DERIN + 1];  // acik kaplar (yalniz JS_YOL_BAS'tan derinde dolu)
 } JSBuilder;
 
 // Thread-local storage
@@ -6557,6 +6943,7 @@ static TULPAR_TLS char js_small_buffer[4096];
 static TULPAR_TLS int js_small_buffer_in_use = 0;
 
 static void js_init(JSBuilder *b) {
+  b->hata = nullptr;
   // Use thread-local buffer if available (avoids malloc)
   if (!js_small_buffer_in_use) {
     js_small_buffer_in_use = 1;
@@ -6589,14 +6976,15 @@ static inline void js_ensure(JSBuilder *b, size_t extra) {
     if (b->data == js_small_buffer) {
       // Migrate from small buffer to heap
       char *new_data = static_cast<char*>(malloc(new_cap));
-      if (new_data) {
-        memcpy(new_data, b->data, b->len + 1);
-        b->data = new_data;
-        b->cap = new_cap;
-      }
+      if (!new_data) { bellek_hatasi(new_cap); return; }
+      memcpy(new_data, b->data, b->len + 1);
+      b->data = new_data;
+      b->cap = new_cap;
       js_small_buffer_in_use = 0;
     } else {
-      b->data = static_cast<char*>(realloc(b->data, new_cap));
+      char *yeni = static_cast<char *>(realloc(b->data, new_cap));
+      if (!yeni) { free(b->data); b->data = nullptr; bellek_hatasi(new_cap); return; }
+      b->data = yeni;
       b->cap = new_cap;
     }
   }
@@ -6788,11 +7176,26 @@ static void js_enum(JSBuilder *b, EnumUye u, Yuva yuva, int depth) {
 }
 }
 
+static bool __attribute__((noinline, cold)) js_derin(JSBuilder *b, const Obj *o, int depth) {
+  if (b->hata) return false;
+  if (!o || o->type == OBJ_STRING) return true;
+  if (depth > JS_EN_DERIN)
+    b->hata = tulpar::i18n::tr_en(
+        "Calisma Zamani Hatasi: toJson: deger cok derin (512 kat)",
+        "Runtime Error: toJson: value is nested too deeply (512 levels)");
+  for (int i = JS_YOL_BAS; i < depth && !b->hata; i++)
+    if (b->yol[i] == o)
+      b->hata = tulpar::i18n::tr_en(
+          "Calisma Zamani Hatasi: toJson: deger kendini iceriyor",
+          "Runtime Error: toJson: value contains itself");
+  if (b->hata) return false;
+  b->yol[depth] = o;
+  return true;
+}
+
 static void js_serialize(JSBuilder *b, VMValue v, int depth) {
-  if (depth > 20) {
-    js_append_n(b, "\"<max_depth>\"", 13);
+  if (__builtin_expect(depth >= JS_YOL_BAS, 0) && IS_OBJ(v) && !js_derin(b, AS_OBJ(v), depth))
     return;
-  }
 
   if (IS_INT(v)) {
     char tmp[24];
@@ -6941,7 +7344,13 @@ VMValue aot_to_json(VMValue value) {
 
   js_serialize(&b, value, 0);
 
-  ObjString *res = aot_allocate_string(b.data, b.len);
+  if (__builtin_expect(b.hata != nullptr || b.len > (size_t)DIZGI_EN_COK, 0)) {
+    js_free(&b);
+    if (b.hata) aot_runtime_error(b.hata);
+    else dizgi_boy_hatasi();
+    return VM_INT(0);
+  }
+  ObjString *res = aot_allocate_string(b.data, (int)b.len);
   js_free(&b);
   return VM_OBJ((Obj *)res);
 }
@@ -7300,7 +7709,7 @@ VMValue aot_regex_capture(VMValue patVal, VMValue strVal) {
     a->items_ = (VMValue *)aot_arena_alloc(sizeof(VMValue) * n);
     for (int i = 0; i < n; i++) {
         std::string s = m[i].str();
-        arr_items(a)[i] = VM_OBJ((Obj *)aot_allocate_string(s.data(), (int)s.size()));
+        arr_items(a)[i] = VM_OBJ((Obj *)aot_allocate_string(s.data(), dizgi_boyu(s.size())));
     }
     return VM_OBJ((Obj *)a);
 }
@@ -7321,7 +7730,7 @@ VMValue aot_regex_replace(VMValue patVal, VMValue strVal, VMValue replVal) {
         return strVal;
     }
     delete re;
-    return VM_OBJ((Obj *)aot_allocate_string(out.data(), (int)out.size()));
+    return VM_OBJ((Obj *)aot_allocate_string(out.data(), dizgi_boyu(out.size())));
 }
 
 // AOT Builtin: parse_iso8601(str) -> int (unix seconds, -1 on failure)
@@ -7493,7 +7902,7 @@ VMValue aot_file_glob(VMValue patVal) {
     a->items_ = n ? (VMValue *)aot_arena_alloc(sizeof(VMValue) * n) : nullptr;
     for (int i = 0; i < n; i++) {
         arr_items(a)[i] = VM_OBJ(
-            (Obj *)aot_allocate_string(matches[i].data(), (int)matches[i].size()));
+            (Obj *)aot_allocate_string(matches[i].data(), dizgi_boyu(matches[i].size())));
     }
     return VM_OBJ((Obj *)a);
 }
@@ -7592,7 +8001,7 @@ VMValue aot_csv_parse(VMValue strVal) {
         inner->items_ = cn ? (VMValue *)aot_arena_alloc(sizeof(VMValue) * cn) : nullptr;
         for (int c = 0; c < cn; c++) {
             arr_items(inner)[c] = VM_OBJ(
-                (Obj *)aot_allocate_string(rows[r][c].data(), (int)rows[r][c].size()));
+                (Obj *)aot_allocate_string(rows[r][c].data(), dizgi_boyu(rows[r][c].size())));
         }
         arr_items(outer)[r] = VM_OBJ((Obj *)inner);
     }
@@ -7635,7 +8044,7 @@ VMValue aot_csv_emit(VMValue rowsVal) {
         }
         out.append("\r\n");
     }
-    return VM_OBJ((Obj *)aot_allocate_string(out.data(), (int)out.size()));
+    return VM_OBJ((Obj *)aot_allocate_string(out.data(), dizgi_boyu(out.size())));
 }
 
 // AOT Builtin: keys(obj) -> array<str>
@@ -7783,33 +8192,6 @@ VMValue aot_keys(VMValue objVal) {
 // kendisidir, oldugu gibi kalir. Ozyineleme yok — is yigini: uzun bagli liste
 // coroutine yiginini (128 KB) tasirmaz. Ayni ic kap iki yerden gorunuyorsa
 // kopyada da TEK kaptir; kendini iceren deger de boyle biter.
-struct KlonHarita {  // kaynak -> kopya, acik adresli
-  std::vector<std::pair<Obj *, Obj *>> t;
-  size_t n = 0;
-  static size_t yer(const Obj *o, size_t m) {
-    return (size_t)(((uint64_t)(uintptr_t)o * 0x9E3779B97F4A7C15ull) >> 32) & m;
-  }
-  void koy(Obj *k, Obj *d) {
-    if ((n + 1) * 2 > t.size()) {
-      std::vector<std::pair<Obj *, Obj *>> eski(t.empty() ? 16 : t.size() * 2);
-      eski.swap(t);
-      n = 0;
-      for (auto &e : eski)
-        if (e.first) koy(e.first, e.second);
-    }
-    size_t i = yer(k, t.size() - 1);
-    while (t[i].first) i = (i + 1) & (t.size() - 1);
-    t[i] = {k, d};
-    n++;
-  }
-  Obj *bul(const Obj *k) const {
-    if (t.empty()) return nullptr;
-    for (size_t i = yer(k, t.size() - 1); t[i].first; i = (i + 1) & (t.size() - 1))
-      if (t[i].first == k) return t[i].second;
-    return nullptr;
-  }
-};
-
 // Kabin kutulu yuvalari (ic kap tasiyabilecek tek yer).
 static VMValue *klon_yuvalari(Obj *o, int *n) {
   *n = 0;
@@ -8036,7 +8418,7 @@ VMValue aot_input(VMValue promptVal) {
   if (okundu) {
     if (!satir.empty() && satir.back() == '\n') satir.pop_back();
     if (!satir.empty() && satir.back() == '\r') satir.pop_back();
-    ObjString *str = aot_allocate_string(satir.c_str(), (int)satir.size());
+    ObjString *str = aot_allocate_string(satir.c_str(), dizgi_boyu(satir.size()));
     return VM_OBJ((Obj *)str);
   }
   ObjString *empty = aot_allocate_string("", 0);
@@ -8084,6 +8466,17 @@ VMValue aot_trim_ptr(VMValue *val_ptr) {
 }
 
 // AOT Replace
+// `n` metninin [p, uc) icindeki ilk yeri; yoksa uc. `n` bos olmamali.
+static inline const char *bayt_bul(const char *p, const char *uc, const ObjString *n) {
+  if (memchr(n->chars, 0, (size_t)n->length))
+    return std::search(p, uc, n->chars, n->chars + n->length);
+  for (;;) {
+    if (const char *y = strstr(p, n->chars)) return y;
+    p += strlen(p) + 1;  // NUL baytindan sonra surdur
+    if (p > uc) return uc;
+  }
+}
+
 VMValue aot_replace(VMValue strVal, VMValue oldVal, VMValue newVal) {
   if (!IS_STRING(strVal) || !IS_STRING(oldVal) || !IS_STRING(newVal))
     return strVal;
@@ -8095,34 +8488,30 @@ VMValue aot_replace(VMValue strVal, VMValue oldVal, VMValue newVal) {
   if (oldS->length == 0)
     return strVal;
 
-  int count = 0;
-  const char *tmp = s->chars;
-  while ((tmp = strstr(tmp, oldS->chars))) {
-    count++;
-    tmp += oldS->length;
+  // Uzunlukla ara: strstr/strcpy ilk NUL baytinda duruyor, ayrilan sonucun
+  // kalani ilklenmemis yigin baytlariyla donuyordu.
+  const char *const uc = s->chars + s->length;
+  int64_t count = 0;
+  for (const char *p = s->chars; (p = bayt_bul(p, uc, oldS)) != uc; p += oldS->length) count++;
+  if (count == 0) return strVal;
+
+  const int64_t new_len = s->length + count * ((int64_t)newS->length - oldS->length);
+  if (new_len > DIZGI_EN_COK) {
+    dizgi_boy_hatasi();
+    return strVal;
   }
-
-  int new_len = s->length + count * (newS->length - oldS->length);
-  char *result = static_cast<char*>(malloc(new_len + 1));
-
-  char *ptr = result;
-  const char *src = s->chars;
-  const char *found;
-
-  while ((found = strstr(src, oldS->chars))) {
-    int segment_len = (int)(found - src);
-    memcpy(ptr, src, segment_len);
-    ptr += segment_len;
-
-    memcpy(ptr, newS->chars, newS->length);
+  ObjString *resObj = aot_dizgi_yeri((int)new_len);
+  if (!resObj) return strVal;
+  char *ptr = resObj->chars;
+  const char *src = s->chars, *found;
+  while ((found = bayt_bul(src, uc, oldS)) != uc) {
+    memcpy(ptr, src, (size_t)(found - src));
+    ptr += found - src;
+    memcpy(ptr, newS->chars, (size_t)newS->length);
     ptr += newS->length;
-
     src = found + oldS->length;
   }
-  strcpy(ptr, src);
-
-  ObjString *resObj = aot_allocate_string(result, new_len);
-  free(result);
+  memcpy(ptr, src, (size_t)(uc - src));
   return VM_OBJ((Obj *)resObj);
 }
 
@@ -8381,6 +8770,10 @@ VMValue aot_array_fill_ptr(VMValue *n_ptr, VMValue *val_ptr) {
   // Negatif n icin ayri bir kelepceye gerek yok: asagidaki `n > 0` zaten
   // eliyor ve bos dizi donuyor. (Ignelemeyle olculdu: kelepceyi sokmek
   // hicbir testi kirmadi — koruma gereksizdi, test zayif degildi.)
+  if (n > INT32_MAX) {
+    dizi_boy_hatasi();
+    return VM_INT(0);
+  }
   ObjArray *arr = vm_allocate_array_aot_wrapper(nullptr);
   if (!arr) return VM_VOID();
   if (n > 0) {
@@ -8491,7 +8884,10 @@ VMValue aot_array_fill_ptr(VMValue *n_ptr, VMValue *val_ptr) {
     } else {
       items = (VMValue *)realloc(arr_items(arr), bytes);
     }
-    if (!items) return VM_OBJ((Obj *)arr);
+    if (!items) {
+      dizi_bellek_hatasi();
+      return VM_OBJ((Obj *)arr);
+    }
     for (long long i = 0; i < n; i++) items[i] = item;
     arr->items_ = items;
     arr->capacity = (int)n;
@@ -9217,20 +9613,21 @@ VMValue aot_display_width_ptr(VMValue *p) {
 VMValue aot_fit_width(VMValue s_val, VMValue w_val) {
   if (!IS_STRING(s_val))
     return s_val;
-  int width = IS_INT(w_val) ? (int)AS_INT(w_val) : 0;
-  if (width < 0)
-    width = 0;
+  int width = IS_INT(w_val) && AS_INT(w_val) > 0 ? dizgi_boyu((size_t)AS_INT(w_val)) : 0;
   ObjString *s = AS_STRING(s_val);
   const char *p = s->chars;
   int len = s->length;
   int total = tulpar_display_width_impl(p, len);
 
-  std::string out;
   if (total <= width) {
-    out.append(p, (size_t)len);
-    for (int k = total; k < width; k++)
-      out.push_back(' ');
-  } else {
+    ObjString *y = aot_dizgi_yeri(dizgi_boyu((size_t)len + (size_t)(width - total)));
+    if (!y) return s_val;
+    memcpy(y->chars, p, (size_t)len);
+    memset(y->chars + len, ' ', (size_t)(y->length - len));
+    return VM_OBJ((Obj *)y);
+  }
+  std::string out;
+  {
     int budget = width > 0 ? width - 1 : 0; // reserve 1 col for the ellipsis
     int w = 0, i = 0;
     while (i < len) {
@@ -9257,7 +9654,7 @@ VMValue aot_fit_width(VMValue s_val, VMValue w_val) {
       out.push_back(' ');
   }
 
-  ObjString *res = aot_allocate_string(out.c_str(), (int)out.size());
+  ObjString *res = aot_allocate_string(out.c_str(), dizgi_boyu(out.size()));
   return VM_OBJ((Obj *)res);
 }
 
@@ -9435,7 +9832,7 @@ VMValue aot_style(VMValue s_val, VMValue spec_val) {
   if (!codes.empty())
     out += "\x1b[0m";
 
-  ObjString *res = aot_allocate_string(out.c_str(), (int)out.size());
+  ObjString *res = aot_allocate_string(out.c_str(), dizgi_boyu(out.size()));
   return VM_OBJ((Obj *)res);
 }
 
@@ -9527,7 +9924,7 @@ VMValue aot_sha256(VMValue v) {
     return VM_OBJ((Obj *)aot_allocate_string("", 0));
   ObjString *s = AS_STRING(v);
   std::string hex = tulpar::sha256_hex(s->chars, (size_t)s->length);
-  return VM_OBJ((Obj *)aot_allocate_string(hex.data(), (int)hex.size()));
+  return VM_OBJ((Obj *)aot_allocate_string(hex.data(), dizgi_boyu(hex.size())));
 }
 
 VMValue aot_sha256_ptr(VMValue *vp) {
@@ -9671,7 +10068,7 @@ VMValue aot_password_hash(VMValue pwVal) {
 
   std::string out = "pbkdf2_sha256$" + std::to_string(kPwIters) + "$" +
                     to_hex(salt, kPwSaltLen) + "$" + to_hex(dk, kPwDkLen);
-  return VM_OBJ((Obj *)aot_allocate_string(out.data(), (int)out.size()));
+  return VM_OBJ((Obj *)aot_allocate_string(out.data(), dizgi_boyu(out.size())));
 }
 
 VMValue aot_password_hash_ptr(VMValue *vp) {
@@ -9740,7 +10137,7 @@ VMValue aot_hmac_sha256(VMValue keyVal, VMValue msgVal) {
   hmac_sha256((const uint8_t *)key->chars, (size_t)key->length,
               (const uint8_t *)msg->chars, (size_t)msg->length, mac);
   std::string hex = to_hex(mac, 32);
-  return VM_OBJ((Obj *)aot_allocate_string(hex.data(), (int)hex.size()));
+  return VM_OBJ((Obj *)aot_allocate_string(hex.data(), dizgi_boyu(hex.size())));
 }
 
 VMValue aot_hmac_sha256_ptr(VMValue *key_ptr, VMValue *msg_ptr) {
@@ -9772,7 +10169,7 @@ VMValue aot_secure_token(VMValue nVal) {
         out += abc[byte % 62];
     }
   }
-  return VM_OBJ((Obj *)aot_allocate_string(out.data(), (int)out.size()));
+  return VM_OBJ((Obj *)aot_allocate_string(out.data(), dizgi_boyu(out.size())));
 }
 
 VMValue aot_secure_token_ptr(VMValue *n_ptr) {
@@ -10412,13 +10809,9 @@ VMValue aot_cpu_count(void) {
 // HANDLE SOZLESMESI: **join handle'i TUKETIR; ikinci join hatadir; detach
 // edilmis handle join edilemez.**
 //
-// Kayit hicbir yolda SERBEST BIRAKILMIYOR ve bu bilerek. Ilk yazimda `join`
-// kaydi free ediyordu; olculdu (2026-09-10): ikinci join
-// `free(): double free detected in tcache 2` ile CEKIRDEK DOKUMU verdi —
-// yani kaydi serbest birakmak, hatali kullanimi bellek guvenligi hatasina
-// ceviriyordu. Simdi `consumed` bayragi tutuluyor: ikinci join guvenli bir
-// calisma zamani hatasi veriyor. Bedeli kayit basina birkac yuz bayt (P43/P49
-// ile birlikte olculmus, belgelenmis maliyet); alternatifi use-after-free.
+// Tutamac tabloda kapanir (tutamac.hpp): ikinci join/detach yakalanabilir
+// hatadir, kayit da birakilabilir. Eskiden tutamac kaydin adresiydi; ikinci
+// join serbest bellege bakmasin diye kayit hic birakilmiyordu.
 typedef struct {
   void *func_ptr;          // Cagrilacak fonksiyon
   VMValue arg;             // KOPYALANMIS arguman
@@ -10427,8 +10820,8 @@ typedef struct {
   std::vector<Obj *> *arg_nesneleri;
   VMValue result;          // Iscinin donusu (kopya)
   tulpar_thread_t thread;  // Isletim sistemi handle'i
-  int consumed;            // join/detach edildi mi (asagidaki sozlesme)
-  int detached;            // YALNIZ detach kaldirir — bkz. entry'deki not
+  std::atomic<int> birakildi;  // detach ile thread sonu: ikinci gelen kaydi siler
+  std::atomic<int> detached;  // YALNIZ detach kaldirir — bkz. entry'deki not
 } AOTThreadRec;
 
 // Thread entry point wrapper.
@@ -10462,6 +10855,7 @@ static unsigned __stdcall aot_thread_entry(void *arg) {
 static void *aot_thread_entry(void *arg) {
 #endif
   AOTThreadRec *rec = (AOTThreadRec *)arg;
+  void *yedek_yigin = yigin_koruma_ac(nullptr);
   g_arena_isci = true;  // THREAD omru acik (bkz. "THREAD YASAM KATMANI")
   // Bolge kaplarini thread'in KENDI ilk fiber'inda ilklendir: ilk erisim bir
   // coroutine'de olursa MinGW yikicisini o fiber'a bagliyor (obj_thread_owned
@@ -10509,7 +10903,9 @@ static void *aot_thread_entry(void *arg) {
   }
   // Sonuc SUREC omurlu kopyada; THREAD omrunun hepsini birak.
   aot_isci_omrunu_bitir();
-  // Kayit BURADA serbest birakilmaz — `thread_join`/`thread_detach` yapar.
+  yigin_koruma_kapat(yedek_yigin);
+  // join bekliyorsa kaydi o siler; detach edildiyse sonuncu.
+  if (rec->birakildi.exchange(1)) delete rec;
 #if PLATFORM_WINDOWS
   return 0;
 #else
@@ -10522,7 +10918,7 @@ VMValue aot_thread_create(void *func_ptr, VMValue arg) {
   aot_is_parcacigi_acildi = 1;
   tulpar_thread_t thread;
 
-  AOTThreadRec *rec = static_cast<AOTThreadRec *>(malloc(sizeof(AOTThreadRec)));
+  AOTThreadRec *rec = new (std::nothrow) AOTThreadRec;
   if (!rec)
     return VM_INT(-1);
 
@@ -10543,7 +10939,7 @@ VMValue aot_thread_create(void *func_ptr, VMValue arg) {
     else rec->arg_nesneleri = topla;
   }
   rec->result = VM_VOID();
-  rec->consumed = 0;
+  rec->birakildi = 0;
   rec->detached = 0;
 
 #if PLATFORM_WINDOWS
@@ -10553,15 +10949,13 @@ VMValue aot_thread_create(void *func_ptr, VMValue arg) {
 #endif
   if (result != 0) {
     delete rec->arg_nesneleri;
-    free(rec);
+    delete rec;
     return VM_INT(-1);
   }
   rec->thread = thread;
 
-  // Id artik KAYDIN adresi (eskiden ham thread handle'iydi). Kullanici icin
-  // opak bir tamsayi oldugu icin gorunur bir fark yok; join/detach onu geri
-  // cevirip sonucu okuyabiliyor.
-  return VM_INT((int64_t)(uintptr_t)rec);
+  // Id kaydin TUTAMACI (tutamac.hpp); join/detach kaydi ondan bulur.
+  return VM_INT(tutamac_ac(TUTAMAC_THREAD, rec));
 }
 
 // thread_join / thread_detach return VMValue (sentinel 0) instead of
@@ -10570,41 +10964,22 @@ VMValue aot_thread_create(void *func_ptr, VMValue arg) {
 // `thread_detach(t)` crashes immediately on first call.
 VMValue aot_thread_join(VMValue threadVal) {
   if (!IS_INT(threadVal)) return VM_INT(0);
-  AOTThreadRec *rec = (AOTThreadRec *)(uintptr_t)AS_INT(threadVal);
+  AOTThreadRec *rec = (AOTThreadRec *)tutamac_kapat(AS_INT(threadVal), TUTAMAC_THREAD);
   if (!rec) return VM_INT(0);
-  if (rec->consumed) {
-    aot_runtime_error(tulpar::i18n::tr_en(
-        "Calisma Zamani Hatasi: thread_join: bu handle zaten tuketildi "
-        "(join handle'i tuketir; ikinci join hatadir)",
-        "Runtime Error: thread_join: handle already consumed "
-        "(join consumes the handle; a second join is an error)"));
-    return VM_INT(0);
-  }
-  rec->consumed = 1;
   tulpar_thread_join(rec->thread);
   // SOZLESMENIN IKINCI YARISI: kopyayla girer, JOIN'LE CIKAR.
-  return rec->result;
+  const VMValue sonuc = rec->result;
+  delete rec;
+  return sonuc;
 }
 
 VMValue aot_thread_detach(VMValue threadVal) {
   if (!IS_INT(threadVal)) return VM_INT(0);
-  AOTThreadRec *rec = (AOTThreadRec *)(uintptr_t)AS_INT(threadVal);
+  AOTThreadRec *rec = (AOTThreadRec *)tutamac_kapat(AS_INT(threadVal), TUTAMAC_THREAD);
   if (!rec) return VM_INT(0);
-  if (rec->consumed) {
-    aot_runtime_error(tulpar::i18n::tr_en(
-        "Calisma Zamani Hatasi: thread_detach: bu handle zaten tuketildi",
-        "Runtime Error: thread_detach: handle already consumed"));
-    return VM_INT(0);
-  }
-  // Detach da handle'i TUKETIR: sonrasinda join etmek pthread duzeyinde
-  // tanimsiz davranistir, o yuzden bayrak burada da kalkiyor ve sonraki join
-  // guvenli bir hata veriyor. (Olculdu: bayrak yokken "detach sonrasi join"
-  // KAZARA calisiyordu — tanimli degil, sansliydi.)
-  rec->consumed = 1;
   rec->detached = 1;
   tulpar_thread_detach(rec->thread);
-  // Kayit serbest birakilmiyor: detach edilen thread hala sonuc slotuna
-  // yaziyor olabilir. Bkz. AOTThreadRec'teki handle sozlesmesi notu.
+  if (rec->birakildi.exchange(1)) delete rec;
   return VM_INT(0);
 }
 
@@ -10613,15 +10988,27 @@ VMValue aot_thread_detach(VMValue threadVal) {
 // ============================================================================
 
 // mutex_create() -> mutex_ptr (as int64)
+// `mutex_destroy` depoyu BIRAKMAZ, yeniden kullanima ayirir: baska bir thread
+// tutamaci az once cozmus, kilitlemek uzere olabilir.
+static std::vector<tulpar_mutex_t *> &bos_muteksler() {
+  static std::vector<tulpar_mutex_t *> *v = new std::vector<tulpar_mutex_t *>();
+  return *v;
+}
 VMValue aot_mutex_create(void) {
-  tulpar_mutex_t *mutex = static_cast<tulpar_mutex_t*>(malloc(sizeof(tulpar_mutex_t)));
-  if (!mutex)
-    return VM_INT(0);
-
-  tulpar_mutex_init(mutex);
-
-  // Return mutex pointer as int64
-  return VM_INT((int64_t)(uintptr_t)mutex);
+  tulpar_mutex_t *mutex = nullptr;
+  {
+    std::lock_guard<std::mutex> g(tutamac_kilidi());
+    if (!bos_muteksler().empty()) {
+      mutex = bos_muteksler().back();
+      bos_muteksler().pop_back();
+    }
+  }
+  if (!mutex) {
+    mutex = static_cast<tulpar_mutex_t *>(malloc(sizeof(tulpar_mutex_t)));
+    if (!mutex) return VM_INT(0);
+    tulpar_mutex_init(mutex);
+  }
+  return VM_INT(tutamac_ac(TUTAMAC_MUTEKS, mutex));
 }
 
 // VMValue-returning to dodge the same MinGW64 (VMValue) -> void ABI
@@ -10629,24 +11016,25 @@ VMValue aot_mutex_create(void) {
 // a sentinel zero is free.
 VMValue aot_mutex_lock(VMValue mutexVal) {
   if (!IS_INT(mutexVal)) return VM_INT(0);
-  tulpar_mutex_t *mutex = (tulpar_mutex_t *)(uintptr_t)AS_INT(mutexVal);
+  tulpar_mutex_t *mutex = (tulpar_mutex_t *)tutamac_coz(AS_INT(mutexVal), TUTAMAC_MUTEKS);
   if (mutex) tulpar_mutex_lock(mutex);
   return VM_INT(0);
 }
 
 VMValue aot_mutex_unlock(VMValue mutexVal) {
   if (!IS_INT(mutexVal)) return VM_INT(0);
-  tulpar_mutex_t *mutex = (tulpar_mutex_t *)(uintptr_t)AS_INT(mutexVal);
+  tulpar_mutex_t *mutex = (tulpar_mutex_t *)tutamac_coz(AS_INT(mutexVal), TUTAMAC_MUTEKS);
   if (mutex) tulpar_mutex_unlock(mutex);
   return VM_INT(0);
 }
 
 VMValue aot_mutex_destroy(VMValue mutexVal) {
   if (!IS_INT(mutexVal)) return VM_INT(0);
-  tulpar_mutex_t *mutex = (tulpar_mutex_t *)(uintptr_t)AS_INT(mutexVal);
-  if (mutex) {
-    tulpar_mutex_destroy(mutex);
-    free(mutex);
+  tulpar_mutex_t *mutex = (tulpar_mutex_t *)tutamac_kapat(AS_INT(mutexVal), TUTAMAC_MUTEKS);
+  if (mutex && tulpar_mutex_trylock(mutex) == 0) {  // kilitli kalmissa yeniden verilmez
+    tulpar_mutex_unlock(mutex);
+    std::lock_guard<std::mutex> g(tutamac_kilidi());
+    bos_muteksler().push_back(mutex);
   }
   return VM_INT(0);
 }
@@ -11398,7 +11786,7 @@ VMValue aot_base64_encode(VMValue strVal) {
     ObjString *s = AS_STRING(strVal);
     std::string out;
     base64_encode_buf((const uint8_t *)s->chars, (size_t)s->length, out);
-    return VM_OBJ((Obj *)aot_allocate_string(out.data(), (int)out.size()));
+    return VM_OBJ((Obj *)aot_allocate_string(out.data(), dizgi_boyu(out.size())));
 }
 
 // base64_decode(str) -> decoded bytes as a string. Whitespace inside
@@ -11411,7 +11799,7 @@ VMValue aot_base64_decode(VMValue strVal) {
     if (!base64_decode_buf(s->chars, (size_t)s->length, out)) {
         return VM_OBJ((Obj *)aot_allocate_string("", 0));
     }
-    return VM_OBJ((Obj *)aot_allocate_string(out.data(), (int)out.size()));
+    return VM_OBJ((Obj *)aot_allocate_string(out.data(), dizgi_boyu(out.size())));
 }
 
 // wings_ws_accept_key(client_key) -> base64(sha1(client_key + GUID))
@@ -11454,7 +11842,7 @@ VMValue aot_wings_ws_accept_key(VMValue keyVal) {
     sha1_compute((const uint8_t *)combined.data(), combined.size(), digest);
     std::string out;
     base64_encode_buf(digest, 20, out);
-    return VM_OBJ((Obj *)aot_allocate_string(out.data(), (int)out.size()));
+    return VM_OBJ((Obj *)aot_allocate_string(out.data(), dizgi_boyu(out.size())));
 }
 
 // ---------------------------------------------------------------------------
@@ -13811,14 +14199,32 @@ VMValue aot_math_random(void) {
   return VM_FLOAT((double)rand() / RAND_MAX);
 }
 
+static int64_t randint_ucu(VMValue v) {
+  if (IS_INT(v)) return AS_INT(v);
+  const double d = sayi_argumani(v);
+  if (!(d == d)) return 0;
+  return d >= 9223372036854775807.0 ? INT64_MAX
+         : d <= -9223372036854775808.0 ? INT64_MIN : (int64_t)d;
+}
 VMValue aot_math_randint(VMValue minVal, VMValue maxVal) {
   if (!aot_random_seeded) {
     srand((unsigned int)time(nullptr));
     aot_random_seeded = 1;
   }
-  int64_t min = IS_INT(minVal) ? AS_INT(minVal) : (int64_t)AS_FLOAT(minVal);
-  int64_t max = IS_INT(maxVal) ? AS_INT(maxVal) : (int64_t)AS_FLOAT(maxVal);
-  return VM_INT(min + rand() % (max - min + 1));
+  const int64_t min = randint_ucu(minVal), max = randint_ucu(maxVal);
+  if (max < min) {  // 0 genislikte bolme SIGFPE, eksi genislikte aralik disi sayi veriyordu
+    aot_runtime_error(tulpar::i18n::tr_en(
+        "Calisma Zamani Hatasi: randint(alt, ust): alt sinir ustten buyuk",
+        "Runtime Error: randint(min, max): min is greater than max"));
+    return VM_INT(min);
+  }
+  const uint64_t genislik = (uint64_t)max - (uint64_t)min + 1;  // 0: butun int64
+  uint64_t r = (uint64_t)rand();
+  if (genislik == 0 || genislik > (uint64_t)RAND_MAX) {
+    r = 0;
+    for (int bit = 0; bit < 64; bit += 15) r = r << 15 | ((uint64_t)rand() & 0x7fff);
+  }
+  return VM_INT((int64_t)((uint64_t)min + (genislik ? r % genislik : r)));
 }
 
 VMValue aot_math_randint_ptr(VMValue *min_ptr, VMValue *max_ptr) {
@@ -13902,7 +14308,7 @@ static bool vm_values_equal(VMValue a, VMValue b) {
   case TYPE_FLOAT_INT:   return AS_FLOAT(a) == (double)AS_INT(b);
   default:
     if (IS_STRING(a) && IS_STRING(b))
-      return strcmp(AS_STRING(a)->chars, AS_STRING(b)->chars) == 0;
+      return dizgi_ayni(AS_STRING(a), AS_STRING(b));
     return (IS_VOID(a) && IS_VOID(b)) || obj_values_equal(a, b);
   }
 }
@@ -14063,7 +14469,8 @@ VMValue aot_string_contains(VMValue haystack, VMValue needle) {
     return VM_BOOL(0);
   ObjString *h = AS_STRING(haystack);
   ObjString *n = AS_STRING(needle);
-  return VM_BOOL(strstr(h->chars, n->chars) != nullptr);
+  const char *uc = h->chars + h->length;
+  return VM_BOOL(n->length == 0 || bayt_bul(h->chars, uc, n) != uc);
 }
 
 VMValue aot_string_contains_ptr(VMValue *h_ptr, VMValue *n_ptr) {
@@ -14079,7 +14486,7 @@ VMValue aot_string_starts_with(VMValue str, VMValue prefix) {
   ObjString *p = AS_STRING(prefix);
   if (p->length > s->length)
     return VM_BOOL(0);
-  return VM_BOOL(strncmp(s->chars, p->chars, p->length) == 0);
+  return VM_BOOL(memcmp(s->chars, p->chars, (size_t)p->length) == 0);
 }
 
 VMValue aot_string_starts_with_ptr(VMValue *s_ptr, VMValue *p_ptr) {
@@ -14095,7 +14502,7 @@ VMValue aot_string_ends_with(VMValue str, VMValue suffix) {
   ObjString *x = AS_STRING(suffix);
   if (x->length > s->length)
     return VM_BOOL(0);
-  return VM_BOOL(strcmp(s->chars + s->length - x->length, x->chars) == 0);
+  return VM_BOOL(memcmp(s->chars + s->length - x->length, x->chars, (size_t)x->length) == 0);
 }
 
 VMValue aot_string_ends_with_ptr(VMValue *s_ptr, VMValue *x_ptr) {
@@ -14121,10 +14528,9 @@ VMValue aot_string_index_of(VMValue haystack, VMValue needle) {
     return VM_INT(-1);
   ObjString *h = AS_STRING(haystack);
   ObjString *n = AS_STRING(needle);
-  const char *pos = strstr(h->chars, n->chars);
-  if (pos == nullptr)
-    return VM_INT(-1);
-  return VM_INT(pos - h->chars);
+  if (n->length == 0) return VM_INT(0);
+  const char *uc = h->chars + h->length, *pos = bayt_bul(h->chars, uc, n);
+  return VM_INT(pos == uc ? -1 : pos - h->chars);
 }
 
 VMValue aot_string_index_of_ptr(VMValue *h_ptr, VMValue *n_ptr) {
@@ -14221,13 +14627,17 @@ VMValue aot_string_repeat(VMValue str, VMValue countVal) {
   if (!IS_STRING(str) || !IS_INT(countVal))
     return str;
   ObjString *s = AS_STRING(str);
-  int count = (int)AS_INT(countVal);
-  if (count <= 0)
+  int64_t count = AS_INT(countVal);
+  if (count <= 0 || s->length == 0)
     return VM_OBJ((Obj *)aot_allocate_string("", 0));
+  if (count > DIZGI_EN_COK / s->length) {
+    dizgi_boy_hatasi();
+    return str;
+  }
 
-  int total_len = s->length * count;
+  int total_len = (int)(s->length * count);
   char *result = static_cast<char *>(aot_arena_alloc(total_len + 1));
-  for (int i = 0; i < count; i++) {
+  for (int64_t i = 0; i < count; i++) {
     memcpy(result + i * s->length, s->chars, s->length);
   }
   result[total_len] = '\0';
@@ -14333,11 +14743,8 @@ VMValue aot_string_count(VMValue haystack, VMValue needle) {
     return VM_INT(count);
   }
 
-  const char *pos = h->chars;
-  while ((pos = strstr(pos, n->chars)) != nullptr) {
-    count++;
-    pos += n->length;
-  }
+  const char *uc = h->chars + h->length;
+  for (const char *p = h->chars; (p = bayt_bul(p, uc, n)) != uc; p += n->length) count++;
   return VM_INT(count);
 }
 
@@ -14417,14 +14824,19 @@ VMValue aot_string_join(VMValue sep, VMValue arr) {
     return VM_OBJ((Obj *)aot_allocate_string("", 0));
 
   // Calculate total length
-  int total_len = 0;
+  int64_t toplam = 0;
   for (int i = 0; i < array->count; i++) {
     if (IS_STRING(arr_get(array, i))) {
-      total_len += AS_STRING(arr_get(array, i))->length;
+      toplam += AS_STRING(arr_get(array, i))->length;
     }
     if (i > 0)
-      total_len += separator->length;
+      toplam += separator->length;
   }
+  if (toplam > DIZGI_EN_COK) {
+    dizgi_boy_hatasi();
+    return sep;
+  }
+  const int total_len = (int)toplam;
 
   char *result = static_cast<char *>(aot_arena_alloc(total_len + 1));
   int pos = 0;
@@ -14840,6 +15252,11 @@ VMValue aot_range(VMValue endVal) {
     return VM_OBJ((Obj *)arr);
   }
 
+  if (end > INT32_MAX) {
+    aot_runtime_error(tulpar::i18n::tr_en("Calisma Zamani Hatasi: range() cok uzun",
+                                          "Runtime Error: range() is too long"));
+    return VM_INT(0);
+  }
   ObjArray *arr = (ObjArray *)aot_arena_alloc(sizeof(ObjArray));
   arr->obj.type = OBJ_ARRAY;
   arr->idata = nullptr;
