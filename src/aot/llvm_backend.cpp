@@ -4709,6 +4709,18 @@ static LLVMValueRef isci_yok(LLVMBackend *backend) {
   return LLVMBuildICmp(backend->builder, LLVMIntEQ, n, LLVMConstInt(backend->int32_type, 0, 0),
                        "isci.yok");
 }
+// Dizi basligi `o`ya satir ici yazilabilir mi: isci yok ya da kap bu thread'in.
+static void emit_ozel_mi(LLVMBackend *backend, LLVMValueRef fn, LLVMValueRef o,
+                         LLVMBasicBlockRef evet, LLVMBasicBlockRef hayir) {
+  LLVMBuilderRef b = backend->builder;
+  LLVMTypeRef i8 = LLVMInt8TypeInContext(backend->context);
+  LLVMBasicBlockRef var = append_bb(backend, fn, "isci.var");
+  LLVMBuildCondBr(b, isci_yok(backend), evet, var);
+  LLVMPositionBuilderAtEnd(b, var);
+  LLVMValueRef off = LLVMConstInt(backend->int_type, TULPAR_OBJ_IS_MOVED_OFFSET, 0);
+  LLVMValueRef m = LLVMBuildLoad2(b, i8, LLVMBuildInBoundsGEP2(b, i8, o, &off, 1, "ozel.p"), "ozel.m");
+  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, m, LLVMConstInt(i8, KAP_OZEL, 0), "ozel"), evet, hayir);
+}
 
 // push: dizi tutamaci (VMValue) + kaynak yerlesim isaretcisi.
 static void sarr_push(LLVMBackend *backend, LLVMValueRef arr_val, LLVMValueRef src_ptr) {
@@ -4763,7 +4775,7 @@ static void sarr_push_inline(LLVMBackend *backend, LLVMValueRef arr_val, LLVMVal
   LLVMPositionBuilderAtEnd(backend->builder, b_cap);
   if (g_program_thread_acar) {
     LLVMBasicBlockRef tek = append_bb(backend, fn, "spush.tek");
-    LLVMBuildCondBr(backend->builder, isci_yok(backend), tek, b_slow);
+    emit_ozel_mi(backend, fn, objp, tek, b_slow);
     LLVMPositionBuilderAtEnd(backend->builder, tek);
   }
   LLVMValueRef cntp = LLVMBuildStructGEP2(backend->builder, backend->obj_sarr_type, objp, 6, "spush.cntp");
@@ -14364,7 +14376,7 @@ static LLVMValueRef get_push_fn(LLVMBackend *backend, PushTur tur) {
   LLVMPositionBuilderAtEnd(b, b_ty);
   if (g_program_thread_acar) {
     LLVMBasicBlockRef tek = append_bb(backend, fn, "tek");
-    LLVMBuildCondBr(b, isci_yok(backend), tek, b_yavas);
+    emit_ozel_mi(backend, fn, llvm_extract_vm_val_ptr(backend, arr), tek, b_yavas);
     LLVMPositionBuilderAtEnd(b, tek);
   }
   LLVMValueRef o = llvm_extract_vm_val_ptr(backend, arr);

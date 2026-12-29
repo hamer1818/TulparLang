@@ -65,6 +65,11 @@ Kurallar `runtime_bindings.cpp` "PAYLASILAN KAPLAR" yorumunda, kodgen payı `src
 Reddedilen seçenek: Go'nun "concurrent map writes"i (saptayıp bitirmek). Saptama en iyi çabadır, bozulma saptamadan önce
 olabilir; ayrıca okuyanı da işaretlemek gerekir, yani her okumaya bedel. Seçilen tasarımda okuma bedelsiz.
 
+**Bedel** (4 çekirdekli bulut makinesi, 4 işçi, en iyi 5 koşum, eski → yeni): thread'siz programda ölçülemedi
+(`gerileme.py`). Thread'li: dizi okuma 53 → 53 ms, işçinin kendi dizisine `push` 10 → 8, kendi `json`'u ~8 → 9–15,
+ortak `json` alanı okuma 32 → 48 (10M okuma/işçi), mutex altında ortak diziye `push` 105 → 230 (2M push). İşçinin kendi
+dizisi `Obj::is_moved = KAP_OZEL` ile işaretlenir; işaretsiz ilk deneme `push`'u 3–5 kat yavaşlatmıştı.
+
 **Kalan açıklar:** 16 baytlık erişimi AVX'siz x86 ve LSE2'siz ARM atomik saymaz (pratikte tek yol birimi, garanti yok);
 kutusuz dizide satır içi eleman yazma, o anda büyüyen diziye denk gelirse eski tampona gider (güncelleme kaybı, bozulma
 değil); paylaşılan kabın büyümesi eski tamponu süreç sonuna kadar tutar; eklentinin (C) açtığı thread sayaca girmez;

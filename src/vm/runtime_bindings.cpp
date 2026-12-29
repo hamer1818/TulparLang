@@ -1418,9 +1418,6 @@ class BolgeHaritasi {
   int kay_ = 64;
 };
 static thread_local BolgeHaritasi g_region_set;
-// kap_paylasimli'nin son "yalniz bu thread'in" dedigi malloc'lu kap (ayni diziye
-// art arda push). Kap birakilinca ya da kalicilasinca unutulur.
-static thread_local Obj *g_son_ozel = nullptr;
 // Kabin derinligine kopyalanan ya da terfi eden nesneler ve sig (dis
 // noktadaki) arena kaplarinin buyurken aldigi tamponlar: g_region'in ortasina
 // eklenemezler (yigin), bu listede derinlikleriyle durur; o derinlik geri
@@ -1694,7 +1691,6 @@ static inline bool promise_must_survive(const ObjPromise *p) {
 }
 
 static inline void region_free_one(Obj *o) {
-  g_son_ozel = nullptr;
   if (!o || o->arena_allocated)
     return;
   if (o->type == OBJ_PROMISE) {
@@ -1886,7 +1882,6 @@ static void region_zehirle_one(Obj *o) {
 // (kaliciya / THREAD'e terfi etti) ya da derinligi dusuruldu ise (kabinin
 // derinligine terfi etti, g_region_ek'te) dokunulmaz.
 static inline bool bolgeden_cikar(Obj *o, int esik) {
-  g_son_ozel = nullptr;
   auto it = g_region_set.find(o);
   if (it == g_region_set.end() || it->second < esik) return false;
   g_region_set.erase(it);
@@ -2500,6 +2495,7 @@ static_assert(offsetof(VMValue, as) == 8, "VMValue::as @8 olmali");
 // Iki taraf ayni basligi okudugu icin biri degisip oteki kalamaz: sayi ile
 // struct ayrisirsa ASAGIDAKI kilit derlemeyi kirar.
 static_assert(sizeof(Obj) == TULPAR_OBJ_HEADER_SIZE, "Obj basligi boyu (obj_layout.h)");
+static_assert(offsetof(Obj, is_moved) == TULPAR_OBJ_IS_MOVED_OFFSET, "Obj::is_moved ofseti (obj_layout.h)");
 static_assert(sizeof(((Obj *)nullptr)->type) == TULPAR_OBJ_TYPE_SIZE,
               "Obj::type genisligi (obj_layout.h; codegen bu genislikte yukler)");
 static_assert(offsetof(Obj, ref_count) == 4, "Obj::ref_count @4");
@@ -2666,7 +2662,7 @@ TULPAR_NOINLINE static bool kap_paylasimli_yavas(Obj *o) {
   if (!o) return false;
   // NOKTA omurlu ya da iscinin kendi kabi.
   if (g_region_set.count(o) || (g_arena_isci && obj_thread_owned(o))) {
-    g_son_ozel = o->arena_allocated ? nullptr : o;
+    if (!o->arena_allocated && o->is_moved == 0) o->is_moved = KAP_OZEL;
     return false;
   }
   // Arena kabi: kendi arenamdaysa ve global'e kopyasiz gidemezse ozel.
@@ -2687,7 +2683,7 @@ static void isci_say(int d) {
 // Baska bir thread bu kabi gorebilir mi? Iscinin kendi kaplari ve kontrol
 // noktasindaki kaplar goremez (kopyalanarak cikarlar).
 static inline bool kap_paylasimli(Obj *o) {
-  return isci_var() && o != g_son_ozel && kap_paylasimli_yavas(o);
+  return isci_var() && o->is_moved != KAP_OZEL && kap_paylasimli_yavas(o);
 }
 
 static void degerleri_kopyala(VMValue *d, const VMValue *k, size_t n) {
@@ -3716,7 +3712,7 @@ VMValue aot_persist_derin(VMValue v, int derinlik) {
 // turda kurulan her sey hedef derinlikte sayilir. O tur geri almasiz donguyle
 // ayni bellegi tutar, sonraki turlar etkilenmez.
 static inline void derinlik_indir(Obj *o, int dk) {
-  g_son_ozel = nullptr;
+  if (o->is_moved == KAP_OZEL) o->is_moved = 0;  // kalicilasabilir
   if (dk > 0) { g_region_set[o] = dk; return; }
   g_region_set.erase(o);
   if (g_arena_isci) thread_region_track(o);
@@ -3900,7 +3896,6 @@ extern "C" void aot_arena_ctx_swap(void *ctx) {
   std::swap(c->top, g_arena_checkpoint_top);
   c->region.swap(g_region);
   c->region_set.swap(g_region_set);
-  g_son_ozel = nullptr;
   c->ek.swap(g_region_ek);
 }
 // Bir blok zincirini birak (zehirde: zehirle ve KARANTINAYA al — o bloklara
@@ -11318,7 +11313,6 @@ static void *aot_thread_entry(void *arg) {
   g_thread_region_set.clear();
   g_region.clear();
   g_region_set.clear();
-  g_son_ozel = nullptr;
   g_region_ek.clear();
   if (rec->arg_nesneleri) {
     // Arguman kopyasi THREAD omurlu: global'e yazilirsa kopyalanir, thread
