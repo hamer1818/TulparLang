@@ -82,6 +82,8 @@ private:
     // tipini degistirmemek icin uye: cagri yerlerinin cogu N'i umursamiyor.
     // Yalniz bildirim yolu okuyor ve HEMEN tuketiyor.
     int last_fixed_array_n_ = 0;
+    // `int[][]` -> TYPE_ARRAY_INT: `array`a dusen tipin SATIR tipi (yoksa UNKNOWN).
+    DataType last_type_row_ = TYPE_UNKNOWN;
     // parse_type bir TANIMLAYICI tabani tuketince adi burada birakir
     // (`Dusman[]` -> "Dusman"); dizi bildirimleri eleman struct adini
     // buradan alir (P1.1). Her parse_type girisinde sifirlanir.
@@ -378,6 +380,7 @@ typedef struct ASTNode_C {
   struct ASTNode_C *body;
   DataType return_type;
   char *return_custom_type;
+  DataType row_type;        // ayni dugumler: `int[][]`nin satir tipi (int[]) ya da UNKNOWN; IPUCU
   char *elem_custom_type;   // AST_VARIABLE_DECL / parametre: `T[]`nin T'si (P1.1)
   char *receiver_type_name;
   struct ASTNode_C *receiver;

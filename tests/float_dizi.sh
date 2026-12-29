@@ -56,9 +56,12 @@ karar int_yazma      hayir float 'a[j] = 1;'
 karar int_ifade      hayir float 'a[j] = a[j] + 1;'
 # Afin olmayan indeks (j * 2): sinir dongu basinda sinanamaz.
 karar afin_degil     hayir float 'a[j * 2] = 1.0;'
-# Sekli degistiren cagri (push) ve bilesik yazma.
+# Bilesik yazma `a[j] = a[j] + 1.0` gibi (ELEMAN ACILIMI, 2026-12-29); kapaliyken surum yok.
+karar bilesik        evet  float 'a[j] += 1.0;'
+karar bilesik_push   hayir float 'a[j] += 1.0; push(b, 1.0);'
+TULPAR_NO_ELEMAN_ACILIM=1 karar bilesik_kapali hayir float 'a[j] += 1.0;'
+# Sekli degistiren cagri (push).
 karar push_var       hayir float 'a[j] = 1.0; push(b, 1.0);'
-karar bilesik        hayir float 'a[j] += 1.0;'
 # Dongu degiskeni govdede ataniyor.
 karar ivar_atama     hayir float 'a[j] = 1.0; j = j + 1;'
 # Tamsayi dizileri bu surume HIC girmez (ipucu: `float[]` bildirimi) —

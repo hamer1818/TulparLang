@@ -45,7 +45,10 @@ kanit tasan_ofset_2  hayir 'int t = 0; a[i] = i + 2147483647;'
 # `a[i] += e` ilk deyimse `a[i] = a[i] + e` gibi (sigma sinavi + gecis).
 kanit bilesik_arti   evet  'a[i] += 1;'
 kanit bilesik_arti_2 hayir 'int t = 0; a[i] += 1;'
-kanit artirma        hayir 'a[i]++;'
+# `a[i]++` de acilir (ELEMAN ACILIMI, 2026-12-29); kapaliyken eski bicim, kanit yok.
+kanit artirma        evet  'a[i]++;'
+kanit artirma_2      hayir 'int t = 0; a[i]++;'
+TULPAR_NO_ELEMAN_ACILIM=1 kanit artirma_kapali hayir 'a[i]++;'
 kanit degisen_ad     hayir 'k = k + 1; a[i] = k;'
 kanit bilesik_ve     evet  'a[i] &= 255;'
 

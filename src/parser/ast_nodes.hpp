@@ -196,6 +196,7 @@ struct Parameter {
     // `Dusman[] d` — dizi tipinin ELEMAN struct adi (P1.1). Yalniz dizi
     // tipleri icin dolu; codegen tipli struct dizisi yerelini bundan tanir.
     std::optional<std::string> elem_custom_type;
+    DataType row_type = TYPE_UNKNOWN;  // `int[][] d`: satir tipi (int[]) — yalniz ipucu
     // K027: `func f(Renk r)` (tip int kalir); `Renk[] rs` icin ELEMAN enum'u
     // (tip int[] kalir). Hangisi oldugunu `type` soyler.
     std::optional<std::string> enum_type;
@@ -216,6 +217,7 @@ struct VariableDecl {
     DataType data_type;
     std::optional<std::string> custom_type;
     std::optional<std::string> elem_custom_type;  // `Dusman[] d` (P1.1)
+    DataType row_type = TYPE_UNKNOWN;             // `int[][] d`: int[] (bkz. Parameter)
     std::optional<std::string> enum_type;         // K027: `Renk r` / `Renk[] rs` (bkz. Parameter)
     // `Kutu<int> k` (jenerik struct ornegi): tip argumanlari, typeinfer icin.
     std::vector<DataType> generic_args;

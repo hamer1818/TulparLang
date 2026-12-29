@@ -861,6 +861,7 @@ std::unique_ptr<ASTNode> Parser::parse_variable_decl() {
     if (type == TYPE_CUSTOM && !var_generic_args.empty()) custom_type_name = last_type_custom_name_;
     if (last_type_qualified_ && type == TYPE_CUSTOM) custom_type_name = last_type_custom_name_;  // K013
     const std::optional<std::string> enum_t = last_type_enum_name_;  // K027
+    const DataType row_type = type == TYPE_ARRAY ? last_type_row_ : TYPE_UNKNOWN;
     const int fixed_n = last_fixed_array_n_;  // `T[N]` ise N, degilse 0
     // `Dusman[] d` — eleman struct adi (P1.1). parse_type `[]` sonekiyle
     // TYPE_ARRAY'e dusuyor ve asagida custom_type_name sifirlaniyor; eleman
@@ -970,6 +971,7 @@ std::unique_ptr<ASTNode> Parser::parse_variable_decl() {
     VariableDecl vd(name, type, std::move(initializer), loc);
     vd.custom_type = std::move(custom_type_name);
     vd.elem_custom_type = elem_custom;
+    vd.row_type = row_type;
     vd.enum_type = enum_t;   // K027
     vd.generic_args = var_generic_args;
     vd.is_const = is_const;
@@ -1132,6 +1134,7 @@ std::unique_ptr<ASTNode> Parser::parse_function_decl() {
                 if (!par.generic.empty()) param_custom_type.reset();
                 par.custom_type = std::move(param_custom_type);
                 par.enum_type = last_type_enum_name_;   // K027
+                par.row_type = last_type_row_;
                 par.elem_custom_type = is_array_type(param_type) ? last_type_custom_name_ : std::nullopt;  // `Dusman[] d` (P1.1)
                 parameters.push_back(std::move(par));
             }
@@ -1964,6 +1967,7 @@ std::unique_ptr<ASTNode> Parser::parse_data_enum_body(const std::string& name, S
                 advance();
                 par.custom_type = std::move(custom);
                 par.enum_type = last_type_enum_name_;
+                par.row_type = last_type_row_;
                 par.elem_custom_type = is_array_type(t) ? last_type_custom_name_ : std::nullopt;
                 for (const auto& q : params)
                     if (q.name == par.name)
@@ -3265,6 +3269,7 @@ std::unique_ptr<ASTNode> Parser::parse_primary() {
                         Parameter par(param_name.value(), param_type);
                         par.custom_type = std::move(param_custom_type);
                         par.enum_type = last_type_enum_name_;   // K027
+                        par.row_type = last_type_row_;
                         par.elem_custom_type = is_array_type(param_type) ? last_type_custom_name_ : std::nullopt;  // `Dusman[] d` (P1.1)
                         parameters.push_back(std::move(par));
                     }
@@ -4048,11 +4053,13 @@ DataType Parser::parse_type() {
     // isiyle (PLAN §11) birlikte gelir. Boyut SESSIZCE degil, bu yorumla
     // ve raporla dusuruluyor.
     last_fixed_array_n_ = 0;
+    last_type_row_ = TYPE_UNKNOWN;
     while (check(TOKEN_LBRACKET)) {
         const TulparTokenType nxt = peek(1).type();
         if (nxt == TOKEN_RBRACKET) {
             advance();  // '['
             advance();  // ']'
+            if (is_array_type(base)) last_type_row_ = base;
             base = array_of(base);
             continue;
         }
@@ -4073,6 +4080,7 @@ DataType Parser::parse_type() {
             // (`int[2][3]`) sonuncu kazanir; o bicim zaten duz `array`'e
             // dusuyor ve bir soz vermiyor.
             last_fixed_array_n_ = std::atoi(n.c_str());
+            if (is_array_type(base)) last_type_row_ = base;
             base = array_of(base);
             continue;
         }
@@ -4211,6 +4219,7 @@ static ASTNode_C* convert_ast_node(const ASTNode& node) {
             if (n.elem_custom_type.has_value()) {
                 out->elem_custom_type = dup_cstr(n.elem_custom_type.value());  // P1.1
             }
+            out->row_type = n.row_type;
             out->is_thread_local = n.is_thread_local ? 1 : 0;   // K040
             set_loc(out, n.loc);
         } else if constexpr (std::is_same_v<T, Assignment>) {
@@ -4258,6 +4267,7 @@ static ASTNode_C* convert_ast_node(const ASTNode& node) {
                     param->type = AST_VARIABLE_DECL;
                     param->name = dup_cstr(n.parameters[i].name);
                     param->data_type = n.parameters[i].type;
+                    param->row_type = n.parameters[i].row_type;
                     if (n.parameters[i].custom_type.has_value()) {
                         param->return_custom_type = dup_cstr(n.parameters[i].custom_type.value());
                     }
@@ -4417,6 +4427,7 @@ static ASTNode_C* convert_ast_node(const ASTNode& node) {
                     param->type = AST_VARIABLE_DECL;
                     param->name = dup_cstr(n.parameters[i].name);
                     param->data_type = n.parameters[i].type;
+                    param->row_type = n.parameters[i].row_type;
                     if (n.parameters[i].custom_type.has_value()) {
                         param->return_custom_type = dup_cstr(n.parameters[i].custom_type.value());
                     }

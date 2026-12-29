@@ -946,6 +946,8 @@ if [ "$ACTION" = "suites" ]; then
     # pozitif kontrolunu (kilitsiz kopya cift cevirmek ZORUNDA) kosar.
     if [ -x tests/debox_yaris.sh ]; then
         kapi_seri "debox yaris kapisi basarisiz!" bash tests/debox_yaris.sh ./tulpar
+        # toString/toFloat kisa yolu eski uretecle bit bit ayni mi.
+        kapi_kuyruk "float <-> metin kapisi basarisiz!" bash tests/float_metin.sh ./tulpar 100000
     fi
 
     # typeof() olumsuz dizgi: ayni isaretci, kalici, arena_drop sonrasi
@@ -989,6 +991,8 @@ if [ "$ACTION" = "suites" ]; then
     kapi_kuyruk "Dongu geri almasi basarisiz!" bash tests/dongu_geri.sh ./tulpar
     kapi_kuyruk "Dongu geri almasi anlami degistirdi!" python3 tests/dongu_geri_rastgele.py ./tulpar
     kapi_kuyruk "Metin tamponu anlami degistirdi!" python3 tests/metin_tampon_rastgele.py ./tulpar
+    kapi_kuyruk "Eleman acilimi anlami degistirdi!" python3 tests/eleman_acilim_rastgele.py ./tulpar 1 16
+    kapi_kuyruk "Gundelik kaliplarin hizli yolu anlami degistirdi!" python3 tests/gundelik_rastgele.py ./tulpar
 
     # Yapay zeka yazim olcumunun gorevleri ve denetleyicisi (ucretsiz ayak, API yok).
     kapi_kuyruk "Yapay zeka olcum gorevleri basarisiz!" python3 benchmarks/ai/olc.py --dogrula

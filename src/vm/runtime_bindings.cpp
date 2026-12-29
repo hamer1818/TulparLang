@@ -1784,15 +1784,12 @@ static inline void dongu_kalan(AOTArenaCheckpoint &cp, uint64_t bayt) {
   if (cp.oto && cp.yer->karar.load(std::memory_order_relaxed) == 0)
     gevsek_ekle(cp.yer->kalan, bayt);
 }
-extern "C" void aot_dongu_geri(int32_t idx) {
-  if (idx < 0 || g_arena_checkpoint_top <= idx) return;  // yigin dolu ya da kapandi
+static TULPAR_NOINLINE void dongu_geri_al(int32_t idx) {
   const AOTArenaCheckpoint *cp = &g_arena_checkpoints[idx];
   const AOTArenaBlock *uc = g_aot_string_arena->current;
   size_t nesne = g_region.size() - cp->region_mark;
   const size_t ek = g_region_ek.size();
   const uint64_t arena = (uc ? uc->used : 0) - (cp->block == uc ? cp->used : 0);
-  // Turda hic ayrilmadiysa is yok.
-  if (cp->block == uc && arena == 0 && nesne == 0 && ek == cp->ek_mark) return;
   aot_arena_rewind_to(idx);
   DonguYeri *y = cp->yer;
   if (y->karar.load(std::memory_order_relaxed) == 0) {
@@ -1809,6 +1806,16 @@ extern "C" void aot_dongu_geri(int32_t idx) {
     }
   }
   if (y->karar.load(std::memory_order_relaxed) == 2) g_arena_checkpoint_top = idx;
+}
+extern "C" void aot_dongu_geri(int32_t idx) {
+  if (idx < 0 || g_arena_checkpoint_top <= idx) return;  // yigin dolu ya da kapandi
+  const AOTArenaCheckpoint *cp = &g_arena_checkpoints[idx];
+  // Turda hic ayrilmadiysa is yok (ayri: her turun odedigi yalniz bu sinav).
+  const AOTArenaBlock *uc = g_aot_string_arena->current;
+  if (cp->block == uc && (!uc || cp->used == uc->used) && g_region.size() == cp->region_mark &&
+      g_region_ek.size() == cp->ek_mark)
+    return;
+  dongu_geri_al(idx);
 }
 extern "C" void aot_dongu_kapat(int32_t idx) {
   aot_dongu_geri(idx);
@@ -3707,12 +3714,61 @@ void aot_stringbuilder_append(StringBuilder *sb, const char *str, int len) {
 // geri donusu hic tutmadigi icin dongu 17 haneye kadar bosuna donuyordu.
 // Isaretsiz "nan": Python ve Go da NaN'in isaretini basmaz. -0.0 ise "-0"
 // kalir (geri donen en kisa gosterim; isaret bir bilgi).
+//
+// HIZ (2026-12-29): eskiden 1..17 hanenin HER BIRI snprintf + strtod ile
+// deneniyordu (0.1+0.2 icin 17 cift). `float_kisa_bicim` en cok 15 anlamli haneli
+// sayilari (gundelik degerlerin hemen hepsi) tamsayi aritmetigiyle yazar; kalan
+// 15/16/17 haneyi dener. Metin ayni: 15 haneli ondaliklar double araligindan
+// SEYREK, yani geri donen <= 15 haneli gosterim tektir ve `%.15g` onu (sondaki
+// sifirlari atarak) verir. Eski dongu ile karsilastirma: tests/float_metin.sh.
+static const double k_on_us[23] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
+                                   1e8,  1e9,  1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+                                   1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+static inline int aot_itoa(long long v, char *out);
+
+// a in [1e-4, 1e15), a = m / 10^k (m < 10^15, k en kucuk) ise yazar; yoksa 0.
+static int float_kisa_bicim(char *buf, double value) {
+  const double a = value < 0 ? -value : value;
+  if (!(a >= 1e-4 && a < 1e15)) return 0;
+  char *w = buf;
+  if (value < 0) *w++ = '-';
+  for (int k = 0; k <= 19; k++) {
+    // a * 10^k, m'den en cok m * 2^-52 < 0,23 uzakta: yuvarlama dogru m'yi verir.
+    const double t = a * k_on_us[k];
+    if (t >= 1e15) return 0;
+    const int64_t m = (int64_t)(t + 0.5);
+    const double d = t - (double)m;
+    if ((d < 0 ? -d : d) > t * 4.5e-16) continue;
+    // Tam iki sayinin bolumu DOGRU yuvarlanir: strtod("m / 10^k") ile ayni.
+    if (m >= 1000000000000000LL || (double)m / k_on_us[k] != a) continue;
+    if (k == 0) return (int)(w - buf) + aot_itoa(m, w);
+    char h[24];
+    const int hn = aot_itoa(m, h);
+    const int tam = hn > k ? hn - k : 0;
+    if (tam) memcpy(w, h, (size_t)tam);
+    else *w = '0';
+    w += tam ? tam : 1;
+    *w++ = '.';
+    for (int z = hn; z < k; z++) *w++ = '0';
+    memcpy(w, h + tam, (size_t)(hn - tam));
+    w += hn - tam;
+    *w = '\0';
+    return (int)(w - buf);
+  }
+  return 0;
+}
+
 int aot_format_float(char *buf, size_t n, double value) {
   if (__builtin_expect(!__builtin_isfinite(value), 0)) {
     const char *t = value != value ? "nan" : (value < 0 ? "-inf" : "inf");
     return snprintf(buf, n, "%s", t);
   }
-  for (int prec = 1; prec <= 17; prec++) {  // 17 sig-fig herhangi bir double'i geri dondurur
+  if (n >= 32)
+    if (int len = float_kisa_bicim(buf, value)) return len;
+  // Normal alti (denormal) sayilarda aralik genis, 15 hane kurali tutmaz.
+  const double buyukluk = value < 0 ? -value : value;
+  const int ilk_hane = buyukluk != 0 && buyukluk < 2.2250738585072014e-308 ? 1 : 15;
+  for (int prec = ilk_hane; prec <= 17; prec++) {  // 17 sig-fig herhangi bir double'i geri dondurur
     int len = snprintf(buf, n, "%.*g", prec, value);
     if (strtod(buf, nullptr) != value) continue;
     // `%g` us [-4, prec) araligindan cikinca bilimsele geciyor. En kisa
@@ -4499,12 +4555,62 @@ struct ObjIndex {
 static const int kObjIndexMin = 16;
 static const int32_t kObjIndexBig = 1 << 20; // yuva (8 MB): ustunde x2 buyume
 
-static inline uint32_t obj_key_hash(const char *s, size_t *len_out = nullptr) {
-  uint32_t h = 2166136261u;
-  const char *p = s;
-  for (; *p; p++) { h ^= (unsigned char)*p; h *= 16777619u; }
-  if (len_out) *len_out = (size_t)(p - s);
-  return h;
+// Anahtar karmasi: 8 baytlik adim (2026-12-29; eskiden bayt bayt FNV-1a, 11 harfli anahtarda
+// ~45 cevrim). `*len` girerken dizginin boyu, cikarken anahtarin boyu: gomulu NUL'dan sonrasi
+// anahtarin parcasi degil (arama strcmp anlamli). s[*len] == 0 olmali.
+// a * K'nin 128 bitlik carpimi, iki yarisi XOR'lu: anahtarin HER bayti alt bitlere ulasir.
+// Yalniz alt yariyi `h >> 32` ile katlamak yetmedi: 5-8. harfler tablo indeksine girmiyordu,
+// "g1234" gibi anahtarlarda arama FNV'den uzun yokluyordu (171'e 123 komut).
+static inline uint64_t obj_karistir(uint64_t a) {
+  const uint64_t K = 0x9E3779B97F4A7C15ull;
+#ifdef __SIZEOF_INT128__
+  const unsigned __int128 c = (unsigned __int128)a * K;
+  return (uint64_t)c ^ (uint64_t)(c >> 64);
+#else
+  a *= K;
+  a ^= a >> 32;
+  a *= K;
+  return a ^ (a >> 29);
+#endif
+}
+// Son harf ayri: `k1230..k1239` gibi ardisik anahtarlar tabloda ayni sayfaya duser (FNV'nin son
+// adimi). Son harf de karistirilinca 1M ardisik anahtarda arama %10 yavasladi (TLB).
+static inline uint32_t obj_key_hash(const char *s, size_t *len) {
+  const uint64_t BIR = 0x0101010101010101ull, UST = 0x8080808080808080ull;
+  for (;;) {
+    if (*len == 0) return 0;
+    const size_t n = *len - 1;
+    const unsigned char son = (unsigned char)s[n];
+    uint64_t h = (uint64_t)n << 56, x, sifir = son == 0;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+      memcpy(&x, s + i, 8);
+      sifir |= (x - BIR) & ~x & UST;
+      h = obj_karistir(h ^ x);
+    }
+    if (const size_t r = n - i) {  // 1..7 bayt
+      if (r >= 4) {
+        uint32_t a, b;
+        memcpy(&a, s + i, 4);
+        memcpy(&b, s + n - 4, 4);
+        x = a | (uint64_t)b << 32;
+        sifir |= (x - BIR) & ~x & UST;
+      } else {
+        const unsigned char a = (unsigned char)s[i], b = (unsigned char)s[i + (r >> 1)],
+                            c = (unsigned char)s[n - 1];
+        x = a | (uint64_t)b << 8 | (uint64_t)c << 16;
+        sifir |= (uint64_t)(!a | !b | !c);
+      }
+      h = obj_karistir(h ^ x);
+    }
+    if (__builtin_expect(sifir == 0, 1)) return ((uint32_t)h ^ son) * 16777619u;
+    *len = strlen(s);  // gomulu NUL: anahtar orada biter
+  }
+}
+
+static inline uint32_t obj_string_hash(const ObjString *k) {
+  size_t n = (size_t)k->length;
+  return obj_key_hash(k->chars, &n);
 }
 
 // strcmp(k->chars, key) == 0 ile AYNI sonuc; `len` = strlen(key), hash
@@ -4672,7 +4778,7 @@ static void obj_index_note_h(ObjObject *o, uint32_t last_h, bool has_last) {
     ObjString *k = o->keys[p];
     if (!k) continue;
     obj_index_insert_h(ix, o, p,
-                       (has_last && p == last) ? last_h : obj_key_hash(k->chars));
+                       (has_last && p == last) ? last_h : obj_string_hash(k));
   }
   ix->covered = o->count;
 }
@@ -4698,20 +4804,35 @@ TULPAR_NOINLINE static ObjIndex *kalip_indeksi(ObjString **keys, int n, ObjIndex
 // OKUMA yolu: hicbir sey yazmaz. -1 = yok. `*h_out` verilirse indeks varken
 // hesaplanan hash oraya yazilir (`*h_ok` = 1) — yazma yolu eklemede onu
 // yeniden kullanir. Ikisi de cagiranin YIGIN degiskeni; nesneye yazilmaz.
-static int obj_find_h(const ObjObject *o, const char *key, uint32_t *h_out,
+struct ObjIpucu { const ObjIndex *ix; const char *key; uint32_t yuva; };
+static thread_local ObjIpucu g_obj_ipucu;  // nesneye YAZILMAZ: okuma yolu saf kalir
+// `boy`: anahtar dizgisinin boyu; bilinmiyorsa kBoyYok (indeks varsa strlen).
+static const size_t kBoyYok = (size_t)-1;
+static int obj_find_h(const ObjObject *o, const char *key, size_t boy, uint32_t *h_out,
                       bool *h_ok) {
   const ObjIndex *ix = o->index;
   int start = 0;
   if (obj_index_gecerli(o, ix)) {
-    size_t len;
+    size_t len = boy == kBoyYok ? strlen(key) : boy;
+    // Ayni anahtar NESNESIYLE art arda arama (`contains(d, k)`, `d[k]`, `d[k] = ..`): son
+    // bulunan yuva once denenir, karma yeniden hesaplanmaz. Ipucu bayat olabilir (nesne ya da
+    // anahtar bellegi yeniden kullanildi): anahtar METNI her seferinde karsilastirilir, ve
+    // indeks yinelenen anahtarin yalniz ilkini tuttugu icin eslesen yuva dogru cevaptir.
+    ObjIpucu &ip = g_obj_ipucu;
+    if (ip.ix == ix && ip.key == key && ip.yuva < (uint32_t)ix->cap) {
+      const int32_t p1 = ix->slots[ip.yuva].pos1;
+      if (p1 != 0 && obj_key_eq(o->keys[p1 - 1], key, len)) return p1 - 1;
+    }
     uint32_t h = obj_key_hash(key, &len);
     if (h_out) { *h_out = h; *h_ok = true; }
     uint32_t m = (uint32_t)ix->cap - 1;
     for (uint32_t i = h & m;; i = (i + 1) & m) {
       const ObjIndex::Slot &sl = ix->slots[i];
       if (sl.pos1 == 0) break;
-      if (sl.hash == h && obj_key_eq(o->keys[sl.pos1 - 1], key, len))
+      if (sl.hash == h && obj_key_eq(o->keys[sl.pos1 - 1], key, len)) {
+        ip.ix = ix; ip.key = key; ip.yuva = i;
         return sl.pos1 - 1;
+      }
     }
     start = ix->covered; // indeksin gormedigi kuyruk
   }
@@ -4728,7 +4849,10 @@ static int obj_find_h(const ObjObject *o, const char *key, uint32_t *h_out,
 }
 
 static inline int obj_find(const ObjObject *o, const char *key) {
-  return obj_find_h(o, key, nullptr, nullptr);
+  return obj_find_h(o, key, kBoyYok, nullptr, nullptr);
+}
+static inline int obj_find_str(const ObjObject *o, const ObjString *key) {
+  return obj_find_h(o, key->chars, (size_t)key->length, nullptr, nullptr);
 }
 
 // Object Wrappers
@@ -4853,7 +4977,7 @@ void vm_object_set(VM *vm, ObjObject *obj, char *key, VMValue value) {
   // Anahtar varsa yalniz deger (16+ anahtarda hash indeksi; bkz. yukarisi).
   uint32_t h = 0;
   bool has_h = false;
-  int at = obj_find_h(obj, key, &h, &has_h);
+  int at = obj_find_h(obj, key, kBoyYok, &h, &has_h);
   if (at >= 0) {
     obj->values[at] = value;
     return;
@@ -4893,7 +5017,7 @@ ObjString *vm_object_set_key(ObjObject *obj, ObjString *key, VMValue value) {
   value = wb_persist_escape((Obj *)obj, value);
   uint32_t h = 0;
   bool has_h = false;
-  int at = obj_find_h(obj, key->chars, &h, &has_h);
+  int at = obj_find_h(obj, key->chars, (size_t)key->length, &h, &has_h);
   if (at >= 0) {
     obj->values[at] = value;
     return nullptr;
@@ -5044,7 +5168,9 @@ VMValue vm_get_element(VMValue target, VMValue index) {
     return IS_INT(index) ? dilim_dizgi(AS_DILIM(target), AS_INT(index)) : VM_INT(0);
   } else if (IS_OBJECT(target)) {
     if (IS_STRING(index)) {
-      return vm_object_get(AS_OBJECT(target), AS_STRING(index)->chars);
+      const ObjObject *o = AS_OBJECT(target);
+      int at = obj_find_str(o, AS_STRING(index));
+      return at >= 0 ? o->values[at] : VM_INT(0);
     }
   } else if (IS_STRING(target)) {
     if (IS_INT(index)) {
@@ -5700,6 +5826,34 @@ int64_t aot_to_int_ptr(VMValue *value_ptr) {
   return aot_to_int(*value_ptr);
 }
 
+// atof, siradan ondaliklar icin hizli (Clinger): hane dizisi 2^53'e, kesir 22
+// haneye kadarsa m ve 10^k tam temsil edilir, tek bolme DOGRU yuvarlanir —
+// strtod ile bit bit ayni. Ustel, onaltilik, inf/nan, uzun sayi: atof.
+static double metin_float(const char *p) {
+  const char *s = p;
+  while (*s == ' ') s++;
+  const bool eksi = *s == '-';
+  if (*s == '-' || *s == '+') s++;
+  uint64_t m = 0;
+  const char *bas = s;
+  while ((unsigned)(*s - '0') < 10u && s - bas < 19) m = m * 10 + (uint64_t)(*s++ - '0');
+  ptrdiff_t hane = s - bas;
+  int k = 0;
+  if (*s == '.') {
+    const char *nb = ++s;
+    while ((unsigned)(*s - '0') < 10u && hane + (s - nb) < 19)
+      m = m * 10 + (uint64_t)(*s++ - '0');
+    k = (int)(s - nb);
+    hane += k;
+  }
+  const char c = *s;
+  if (hane == 0 || (unsigned)(c - '0') < 10u || c == 'e' || c == 'E' || c == 'x' || c == 'X' ||
+      m > (1ull << 53))
+    return atof(p);
+  const double d = (double)m / k_on_us[k];
+  return eksi ? -d : d;
+}
+
 // toFloat(VMValue) -> double
 double aot_to_float(VMValue value) {
   switch (value.type) {
@@ -5711,7 +5865,7 @@ double aot_to_float(VMValue value) {
     return AS_BOOL(value) ? 1.0 : 0.0;
   case VM_VAL_OBJ:
     if (IS_STRING(value)) {
-      return atof(AS_STRING(value)->chars);
+      return metin_float(AS_STRING(value)->chars);
     }
     return 0.0;
   default:
@@ -8543,7 +8697,7 @@ int64_t aot_dilim_to_int(VMValue *arr, int64_t i) {
 double aot_dilim_to_float(VMValue *arr, int64_t i) {
   const char *p; int n;
   if (UNLIKELY(!dilim_parca(arr, i, &p, &n))) return aot_to_float(dilim_genel(arr, i));
-  return atof(DilimMetni(p, n).c);
+  return metin_float(DilimMetni(p, n).c);
 }
 
 int64_t aot_dilim_len(VMValue *arr, int64_t i) {
@@ -13784,13 +13938,13 @@ static bool eq_nesne(const ObjObject *a, const ObjObject *b, const EqYolu *yol) 
   if (!a->obj.struct_tag && !b->obj.struct_tag) {
     if (a->count != b->count) return false;
     for (int i = 0; i < a->count; i++)
-      if (a->keys[i] && obj_find(b, a->keys[i]->chars) < 0) return false;
+      if (a->keys[i] && obj_find_str(b, a->keys[i]) < 0) return false;
   }
   for (int i = 0; i < a->count; i++)
     if (a->keys[i] && !eq_icerik(a->values[i], eq_alan(b, a->keys[i]->chars, i), yol))
       return false;
   for (int i = 0; i < b->count; i++)
-    if (b->keys[i] && obj_find(a, b->keys[i]->chars) < 0 &&
+    if (b->keys[i] && obj_find_str(a, b->keys[i]) < 0 &&
         !eq_icerik(b->values[i], VM_INT(0), yol))
       return false;
   return true;
@@ -13904,7 +14058,7 @@ VMValue aot_string_contains(VMValue haystack, VMValue needle) {
     return VM_BOOL(sarr_index_of(AS_STRUCT_ARRAY(haystack), needle) >= 0);
   // Nesnede "bu anahtar var mi". Eskiden sessizce hep false donuyordu.
   if (IS_OBJECT(haystack) && IS_STRING(needle))
-    return VM_BOOL(obj_find(AS_OBJECT(haystack), AS_STRING(needle)->chars) >= 0);
+    return VM_BOOL(obj_find_str(AS_OBJECT(haystack), AS_STRING(needle)) >= 0);
   if (!IS_STRING(haystack) || !IS_STRING(needle))
     return VM_BOOL(0);
   ObjString *h = AS_STRING(haystack);
@@ -14465,7 +14619,7 @@ static VMValue parse_json_number(const char **p, const char *end) {
   buf[len] = '\0';
 
   if (is_float) {
-    return VM_FLOAT(atof(buf));
+    return VM_FLOAT(metin_float(buf));
   }
   return VM_INT(atoll(buf));
 }
@@ -14881,9 +15035,41 @@ static inline bool seq_dogru(VMValue v) {
   return IS_BOOL(v) ? AS_BOOL(v) != 0 : v.as.int_val != 0;
 }
 
-static inline VMValue seq_cagir1(VMValue fn, VMValue x) {
-  return aot_call_dynamic_n(fn, &x, 1);
-}
+// map/filter/reduce geri cagrisi: hedef dongu basinda BIR KEZ cozulur (sort gibi);
+// aot_call_dynamic_n eleman basina havuz/kapanis ayrimi + arite dagitimi yapiyordu.
+// Cozulemeyen (adla gecen, aritesi bilinmeyen) hedef genel yolda kalir.
+struct SeqHedef {
+  VMValue fn;
+  void *fp = nullptr, *env = nullptr;
+  bool kapanis = false;
+  SeqHedef(VMValue f, int argc) : fn(f) {
+    if (!IS_OBJ(f)) return;
+    if (AOTFnRef *e = fnref_of(AS_OBJ(f))) {
+      if (e->arity == argc) fp = (void *)e->fp;
+    } else if (AS_OBJ(f)->type == OBJ_CLOSURE && AS_CLOSURE(f)->arity == argc) {
+      fp = (void *)AS_CLOSURE(f)->func_ptr;
+      env = AS_CLOSURE(f)->env;
+      kapanis = true;
+    }
+  }
+  VMValue cagir1(VMValue x) const {
+    if (UNLIKELY(!fp)) return aot_call_dynamic_n(fn, &x, 1);
+    VMValue r = VM_VOID();
+    if (kapanis) ((void (*)(VMValue *, void *, VMValue *))fp)(&r, env, &x);
+    else ((void (*)(VMValue *, VMValue *))fp)(&r, &x);
+    return r;
+  }
+  VMValue cagir2(VMValue x, VMValue y) const {
+    if (UNLIKELY(!fp)) {
+      VMValue ar[2] = {x, y};
+      return aot_call_dynamic_n(fn, ar, 2);
+    }
+    VMValue r = VM_VOID();
+    if (kapanis) ((void (*)(VMValue *, void *, VMValue *, VMValue *))fp)(&r, env, &x, &y);
+    else ((void (*)(VMValue *, VMValue *, VMValue *))fp)(&r, &x, &y);
+    return r;
+  }
+};
 
 static inline bool seq_fn_mi(VMValue v) {
   return IS_STRING(v) ||
@@ -14917,6 +15103,23 @@ static inline long long seq_uzunluk(VMValue v) {
 static inline VMValue seq_al(VMValue v, long long i) {
   if (IS_ARRAY(v)) return arr_get(AS_ARRAY(v), i);
   return vm_get_element(v, VM_INT(i));
+}
+
+// Sonuc dizisine ekle: deposu secilmis ve yeri olan int/float dizisinde satir ici;
+// gerisi (ilk eleman, buyume, tur degisimi, nesne) aot_array_push.
+static inline void seq_ekle(VMValue *out, VMValue v) {
+  ObjArray *a = AS_ARRAY(*out);
+  if (LIKELY(a->idata != nullptr && a->count < a->capacity)) {
+    if (a->elem_bits == 32 && IS_INT(v) && (long long)(int32_t)AS_INT(v) == AS_INT(v)) {
+      ((int32_t *)a->idata)[a->count++] = (int32_t)AS_INT(v);
+      return;
+    }
+    if (a->elem_bits == ARR_ELEM_F64 && IS_FLOAT(v)) {
+      ((double *)a->idata)[a->count++] = AS_FLOAT(v);
+      return;
+    }
+  }
+  aot_array_push(out, &v);
 }
 
 // Kararli birlestirme siralamasi. `once(a, b)`: a kesin olarak b'den once mi.
@@ -15260,9 +15463,9 @@ VMValue aot_map_ptr(VMValue *dizi, VMValue *fnp) {
   const VMValue d = *dizi, fn = *fnp;
   if (!seq_giris(yer, d, fn, "map", 1)) return VM_VOID();
   VMValue out = VM_OBJ((Obj *)vm_allocate_array_aot_wrapper(nullptr));
+  const SeqHedef h(fn, 1);
   for (long long i = 0; i < seq_uzunluk(d); i++) {
-    VMValue r = seq_cagir1(fn, seq_al(d, i));
-    aot_array_push(&out, &r);
+    seq_ekle(&out, h.cagir1(seq_al(d, i)));
   }
   return out;
 }
@@ -15272,6 +15475,7 @@ VMValue aot_filter_ptr(VMValue *dizi, VMValue *fnp) {
   aot_hata_yeri = nullptr;
   const VMValue d = *dizi, fn = *fnp;
   if (!seq_giris(yer, d, fn, "filter", 1)) return VM_VOID();
+  const SeqHedef h(fn, 1);
   if (IS_STRUCT_ARRAY(d)) {  // sonuc da ayni yerlesimde struct dizisi
     ObjStructArray *sa = AS_STRUCT_ARRAY(d);
     VMValue out = sa->elem_size > 0
@@ -15279,14 +15483,14 @@ VMValue aot_filter_ptr(VMValue *dizi, VMValue *fnp) {
                                             sa->field_types, sa->elem_size)
                       : aot_sarr_new(sa->type_name, sa->field_count, sa->field_names, sa->field_types);
     for (long long i = 0; i < sa->count; i++)
-      if (seq_dogru(seq_cagir1(fn, seq_al(d, i))) && i < sa->count)
+      if (seq_dogru(h.cagir1(seq_al(d, i))) && i < sa->count)
         aot_sarr_push_ptr(&out, (const int64_t *)sarr_elem_at(sa, i));
     return out;
   }
   VMValue out = VM_OBJ((Obj *)vm_allocate_array_aot_wrapper(nullptr));
   for (long long i = 0; i < seq_uzunluk(d); i++) {
     VMValue x = seq_al(d, i);
-    if (seq_dogru(seq_cagir1(fn, x))) aot_array_push(&out, &x);
+    if (seq_dogru(h.cagir1(x))) seq_ekle(&out, x);
   }
   return out;
 }
@@ -15296,12 +15500,10 @@ VMValue aot_reduce_ptr(VMValue *dizi, VMValue *fnp, VMValue *ilk) {
   aot_hata_yeri = nullptr;
   const VMValue d = *dizi, fn = *fnp;
   if (!seq_giris(yer, d, fn, "reduce", 2)) return VM_VOID();
-  VMValue ar[2] = {*ilk, VM_VOID()};
-  for (long long i = 0; i < seq_uzunluk(d); i++) {
-    ar[1] = seq_al(d, i);
-    ar[0] = aot_call_dynamic_n(fn, ar, 2);
-  }
-  return ar[0];
+  const SeqHedef h(fn, 2);
+  VMValue birikim = *ilk;
+  for (long long i = 0; i < seq_uzunluk(d); i++) birikim = h.cagir2(birikim, seq_al(d, i));
+  return birikim;
 }
 
 #ifdef __cplusplus

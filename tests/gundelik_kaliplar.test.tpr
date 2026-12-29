@@ -1,0 +1,199 @@
+// 2026-12-29 hiz paketinin (benchmarks/genis) DAVRANIS testi: hizlanan yollar
+// eski yolla ayni degeri, ayni hatayi vermeli. Uzerlerinden gecilen yollar:
+// program duzeyinde metin ekleme, sozluk karmasi, map/filter/reduce cagrisi,
+// t[i] ile t[j] kiyasi, `a[i] += e` / `a[i]++`, `d[i][j]`, toString/toFloat.
+import "test";
+
+func hata_var(fn): bool {
+    try { fn(); } catch (e) { return true; }
+    return false;
+}
+
+// --- program duzeyinde / var / golgelenen metin ---------------------------
+str duz = "";
+str eski_hali = "";
+for (int i = 0; i < 20000; i++) {
+    duz = duz + toString(i % 10);
+    if (i == 4) { eski_hali = duz; }
+}
+var serbest = "";
+for (int i = 0; i < 5000; i++) { serbest += "ab"; }
+// Hicbir fonksiyonun gormedigi program duzeyi metin yerinde buyur (kopya = 200 MB+).
+int bellek0 = mem_stats()["arena_used"];
+str uzun = "";
+var uzun2 = "";
+for (int i = 0; i < 20000; i++) { uzun = uzun + toString(i % 10); uzun2 += "z"; }
+int metin_bellek = mem_stats()["arena_used"] - bellek0;
+int uzun_boy = len(uzun) + len(uzun2);
+str ad = "dis";
+func golge(): str {
+    str ad = "";
+    for (int i = 0; i < 300; i++) { ad = ad + "x"; }
+    return ad;
+}
+
+func metin_ekle() {
+    assert_eq_int(len(duz), 20000);
+    assert_eq_int(uzun_boy, 40000);
+    assert_eq_bool(metin_bellek < 4000000, true);
+    assert_eq_str(eski_hali, "01234");
+    assert_eq_str(substring(duz, 19995, 20000), "56789");
+    assert_eq_int(len(serbest), 10000);
+    assert_eq_int(len(golge()), 300);
+    assert_eq_str(ad, "dis");
+}
+
+// --- sozluk ---------------------------------------------------------------
+func boyda(int n, str son): str {
+    str s = "";
+    for (int i = 0; i < n; i++) { s = s + "k"; }
+    return s + son;
+}
+
+func sozluk() {
+    // Boylari 0..40: karmanin 8'lik adim, 4-7 ve 1-3 baytlik kuyruk kollari.
+    json d = {};
+    for (int n = 0; n <= 40; n++) { d[boyda(n, "a")] = n; d[boyda(n, "b")] = 1000 + n; }
+    assert_eq_int(len(keys(d)), 82);
+    int kotu = 0;
+    for (int n = 0; n <= 40; n++) {
+        if (d[boyda(n, "a")] != n || d[boyda(n, "b")] != 1000 + n) { kotu++; }
+        if (contains(d, boyda(n, "c"))) { kotu++; }
+    }
+    assert_eq_int(kotu, 0);
+    d[""] = "bos"; assert_eq_str(d[""], "bos"); assert_eq_int(len(keys(d)), 83);
+
+    // Ayni anahtar nesnesi iki sozlukte, araya buyume girince.
+    json a = {}; json b = {};
+    for (int i = 0; i < 50; i++) { a["n" + i] = i; b["n" + i] = -i; }
+    str k = "n" + 37;
+    assert_eq_int(a[k], 37); assert_eq_int(b[k], -37);
+    for (int i = 50; i < 500; i++) { a["n" + i] = i; }
+    assert_eq_int(a[k], 37); a[k] = 5; assert_eq_int(a["n" + 37], 5); assert_eq_int(b[k], -37);
+    assert_eq_bool(contains(a, k), true);
+
+    // JSON'da yinelenen anahtar ve gomulu NUL.
+    str m = "{";
+    for (int i = 0; i < 30; i++) { m = m + "\"a" + i + "\":" + i + ","; }
+    json y = fromJson(m + "\"a7\":70}");
+    json z = fromJson(m + "\"son\":1}");
+    assert_eq_int(z["a7"], 7); assert_eq_int(z["a29"], 29);
+    assert_eq_bool(contains(y, "a7"), true);
+}
+
+// --- map / filter / reduce ------------------------------------------------
+func iki_kat(int x): int { return x * 2; }
+func topla(int t, int x): int { return t + x; }
+
+func dizi_islemleri() {
+    int[] xs = range(0, 1000);
+    int c = 3;
+    assert_eq_int(reduce(xs.map((x) => x * c).filter((x) => x % 2 == 0), (t, x) => t + x, 0), 748500);
+    assert_eq_int(reduce(map(xs, iki_kat), topla, 1), 999001);
+    json adla = map([1, 2], "iki_kat");
+    assert_eq_int(adla[1], 4);
+    json kar = map([1, "a", 2.5, null, true], (v) => toString(v));
+    assert_eq_str(join("|", kar), "1|a|2.5|null|true");
+    // Geri cagri firlatirsa disari cikar; dizi buyutulurse sonuc bozulmaz.
+    str yakalanan = "";
+    try { map([1, 2, 3], (x) => { if (x == 2) { throw "iki"; } return x; }); } catch (e) { yakalanan = e; }
+    assert_eq_str(yakalanan, "iki");
+    assert_eq_int(len(filter([], (x) => true)), 0);
+}
+
+// --- t[i] op u[j] ---------------------------------------------------------
+func harf_kiyas() {
+    str t = "abcaZ"; str u = "bacé";
+    int s = 0;
+    for (int i = 0; i < len(t); i++) {
+        for (int j = 0; j < len(u); j++) {
+            bool esit = t[i] == u[j]; str p = t[i]; str q = u[j];
+            if (esit != (p == q)) { s++; }
+            if ((t[i] != u[j]) != (p != q)) { s++; }
+            if ((t[i] < u[j]) != (p < q)) { s++; }
+            if ((t[i] <= u[j]) != (p <= q)) { s++; }
+            if ((t[i] > u[j]) != (p > q)) { s++; }
+            if ((t[i] >= u[j]) != (p >= q)) { s++; }
+        }
+    }
+    assert_eq_int(s, 0);
+    // Sinir disi harf: hata yok, hicbir harfe esit degil; bozuk deger de degil.
+    int dis = 5;
+    str o = t[dis + 4]; bool k = o == u[0];
+    assert_eq_bool(t[dis + 4] == u[0], k); assert_eq_bool(u[0] == t[dis + 4], k);
+    assert_eq_bool(t[dis + 4] == u[dis + 9], o == u[dis + 9]);
+    assert_eq_bool(t[-1] == t[0], false);
+}
+
+// --- eleman hedefli bilesik atama ----------------------------------------
+func yan(int[] s, int d): int { s[0] = s[0] + 1; return d; }
+
+func eleman() {
+    int[] a = [1, 2, 3]; int[] say = [0];
+    a[0] += 5; a[1] -= 7; a[2] *= 4; a[0]++; a[1]--;
+    assert_eq_bool(a == [7, -6, 12], true);
+    a[yan(say, 1)] += 1; assert_eq_int(say[0], 1); assert_eq_int(a[1], -5);
+    a[2] += 1; assert_eq_int(a[2], 13);
+    a[0] /= 2; assert_eq_int(a[0], 3); a[0] %= 2; assert_eq_int(a[0], 1);
+    a[0] += 2147483647; assert_eq_int(a[0], 2147483648); a[0]++; assert_eq_int(a[0], 2147483649);
+    int[] buyuk = [9223372036854775807]; buyuk[0]++; assert_eq_bool(buyuk[0] < 0, true);
+    assert_eq_bool(hata_var(() => { int[] q = [1]; q[3] += 1; }), true);
+    assert_eq_bool(hata_var(() => { int[] q = [1]; q[-1] += 1; }), true);
+    assert_eq_bool(hata_var(() => { int[] q = [1]; q[1]++; }), true);
+    assert_eq_bool(hata_var(() => { int[] q = [1]; q[0] /= 0; }), true);
+
+    float[] f = [1.5, 2.0]; f[0] += 1; f[1] *= 0.25; f[0]++;
+    assert_eq_float(f[0], 3.5); assert_eq_float(f[1], 0.5);
+    assert_eq_bool(hata_var(() => { float[] q = [1.0]; q[1] += 1.0; }), true);
+
+    int[][] d = [[1, 2], [3, 4]]; d[1][0] += 10; d[0][1]++;
+    assert_eq_int(d[1][0], 13); assert_eq_int(d[0][1], 3);
+    float[][] g = [[0.5], [1.5]]; float t = 0.0;
+    for (int i = 0; i < 2; i++) { g[i][0] += 1.0; t += g[i][0]; }
+    assert_eq_float(t, 4.0);
+    str[] s = ["a"]; s[0] += "b"; assert_eq_str(s[0], "ab");
+    json o = {"n": [1, "x"]}; o["n"][0] += 4; o["n"][1] += "y";
+    assert_eq_int(o["n"][0], 5); assert_eq_str(o["n"][1], "xy");
+    // Bildirimle uyusmayan icerik (fromJson): birlestirme / hata eskisi gibi.
+    int[] kar = fromJson("[1, \"s\"]"); kar[1] += 2.0; assert_eq_str(kar[1], "s2");
+    assert_eq_bool(hata_var(() => { int[] q = fromJson("[1, \"s\"]"); q[1]++; }), true);
+}
+
+// --- d[i][j] okuma --------------------------------------------------------
+func satir_okuma() {
+    int[][] d = [];
+    for (int i = 0; i < 4; i++) { int[] r = array_fill(5, 0); for (int j = 0; j < 5; j++) { r[j] = i * 10 + j; } push(d, r); }
+    int s = 0;
+    for (int j = 0; j < 5; j++) { for (int i = 0; i < 4; i++) { s += d[i][j]; } }
+    assert_eq_int(s, 340);
+    d[2][1] = 5000000000; assert_eq_int(d[2][1], 5000000000);
+    assert_eq_bool(hata_var(() => { int[][] q = [[1]]; print(q[1][0]); }), true);
+    assert_eq_bool(hata_var(() => { int[][] q = [[1]]; print(q[0][1]); }), true);
+    // Bildirim yalniz ipucu: icerik baska turdeyse deger yine dogru.
+    int[][] k = fromJson("[[1, 2.5], [\"a\", null], {\"b\": 3}, 7]");
+    assert_eq_float(k[0][1], 2.5); assert_eq_str(k[1][0], "a"); assert_eq_bool(k[1][1] == null, true);
+    float[][] f = [[1.5, 2.5], [3.5]]; assert_eq_float(f[0][1] + f[1][0], 6.0);
+    str[][] m = [["a", "b"], ["c"]]; assert_eq_str(m[0][1] + m[1][0], "bc");
+    bool[][] b = [[true, false]]; assert_eq_bool(b[0][0], true); assert_eq_bool(b[0][1], false);
+    int[][][] u = [[[1, 2]], [[3], [4, 5]]]; assert_eq_int(u[1][1][1], 5);
+}
+
+// --- sayi <-> metin -------------------------------------------------------
+func sayi_metin() {
+    json c = [[0.1, "0.1"], [0.1 + 0.2, "0.30000000000000004"], [100.0, "100"], [1234.5, "1234.5"], [-0.25, "-0.25"],
+              [0.0001, "0.0001"], [0.00001, "1e-05"], [1000000000000000.0, "1000000000000000"], [1e16, "1e+16"],
+              [123456789.123456, "123456789.123456"], [1e300, "1e+300"], [-3.0, "-3"]];
+    for (x in c) { assert_eq_str(toString(x[0]), x[1]); assert_eq_float(toFloat(x[1]), x[0]); }
+    assert_eq_float(toFloat("  12.50abc"), 12.5); assert_eq_float(toFloat("-.5"), -0.5);
+    assert_eq_float(toFloat("1e3"), 1000.0); assert_eq_float(toFloat(""), 0.0);
+    assert_eq_float(toFloat("x"), 0.0); assert_eq_float(toFloat("7."), 7.0);
+}
+
+test("metin ekleme", "metin_ekle");
+test("sozluk", "sozluk");
+test("map/filter/reduce", "dizi_islemleri");
+test("harf kiyasi", "harf_kiyas");
+test("eleman bilesik atama", "eleman");
+test("satir okuma", "satir_okuma");
+test("sayi metin", "sayi_metin");
+test_summary();

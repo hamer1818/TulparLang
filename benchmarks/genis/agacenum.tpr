@@ -1,0 +1,19 @@
+// Ikili agac kurma + gezme (binary-trees); dugum veri tasiyan `enum`.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 16; }
+enum Agac { Yaprak, Dal(Agac sol, Agac sag) }
+func kur(int d): Agac {
+    if (d == 0) { return Agac.Yaprak; }
+    return Agac.Dal(kur(d - 1), kur(d - 1));
+}
+func say(Agac t): int {
+    return match t { Agac.Yaprak => 1, Agac.Dal(l, r) => 1 + say(l) + say(r) };
+}
+@frame func tur(int d): int { return say(kur(d)); }
+Agac uzun = kur(n);
+int s = 0;
+for (int d = 4; d <= n; d += 4) {
+    int tekrar_say = 1 << (n - d + 4);
+    for (int i = 0; i < tekrar_say; i++) { s += tur(d); }
+}
+print(s, say(uzun));

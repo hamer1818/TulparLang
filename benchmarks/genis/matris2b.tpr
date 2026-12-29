@@ -1,0 +1,29 @@
+// Matris carpimi, float[][] satir dizileriyle.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 300; }
+func olustur(int n, float k): float[][] {
+    float[][] m = [];
+    for (int i = 0; i < n; i++) {
+        float[] r = [];
+        for (int j = 0; j < n; j++) { push(r, (i * j % 10) * k); }
+        push(m, r);
+    }
+    return m;
+}
+func carp(float[][] a, float[][] b, int n): float[][] {
+    float[][] c = [];
+    for (int i = 0; i < n; i++) {
+        float[] r = [];
+        for (int j = 0; j < n; j++) {
+            float t = 0.0;
+            for (int k = 0; k < n; k++) { t += a[i][k] * b[k][j]; }
+            push(r, t);
+        }
+        push(c, r);
+    }
+    return c;
+}
+float[][] c = carp(olustur(n, 0.5), olustur(n, 0.25), n);
+float iz = 0.0;
+for (int i = 0; i < n; i++) { iz += c[i][i]; }
+print(iz);

@@ -1,0 +1,28 @@
+// Cizge: komsuluk listeleri (int[][]) uzerinde BFS, birkac baslangictan.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 300000; }
+func bfs(int[][] g, int bas, int n): int {
+    int[] uzak = array_fill(n, 0 - 1);
+    int[] kuyruk = [bas];
+    uzak[bas] = 0;
+    int i = 0; int s = 0;
+    while (i < len(kuyruk)) {
+        int u = kuyruk[i]; i++;
+        s += uzak[u];
+        for (v in g[u]) {
+            if (uzak[v] < 0) { uzak[v] = uzak[u] + 1; push(kuyruk, v); }
+        }
+    }
+    return s;
+}
+int[][] g = [];
+for (int i = 0; i < n; i++) { int[] bos = []; push(g, bos); }
+int x = 3;
+for (int i = 0; i < n * 4; i++) {
+    x = (x * 1103515245 + 12345) % 2147483648; int a = (x >> 4) % n;
+    x = (x * 1103515245 + 12345) % 2147483648; int b = (x >> 4) % n;
+    push(g[a], b); push(g[b], a);
+}
+int t = 0;
+for (int k = 0; k < 5; k++) { t += bfs(g, k * 17, n); }
+print(t);

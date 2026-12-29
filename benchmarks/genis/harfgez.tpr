@@ -1,0 +1,24 @@
+// Metni harf harf gezme: kelime, unlu, rakam ve satir sayma.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 200; }
+func tara(str t): int {
+    int kelime = 0; int unlu = 0; int rakam = 0; int satir = 0;
+    bool icinde_mi = false;
+    for (int i = 0; i < len(t); i++) {
+        str c = t[i];
+        if (c == " " || c == "\n" || c == ",") {
+            icinde_mi = false;
+            if (c == "\n") { satir++; }
+        } else {
+            if (!icinde_mi) { kelime++; icinde_mi = true; }
+            if (c == "a" || c == "e" || c == "i" || c == "o" || c == "u") { unlu++; }
+            else if (c >= "0" && c <= "9") { rakam++; }
+        }
+    }
+    return kelime * 7 + unlu * 5 + rakam * 3 + satir;
+}
+str metin1 = "";
+for (int i = 0; i < 20000; i++) { metin1 += "merhaba dunya, satir " + i + " burada\n"; }
+int s = 0;
+for (int k = 0; k < n; k++) { s = (s * 31 + tara(metin1) + k) % 1000000007; }
+print(len(metin1), s);

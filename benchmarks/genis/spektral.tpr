@@ -1,0 +1,18 @@
+// spectral-norm: float agirlikli ic ice dongu + kucuk fonksiyon.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 700; }
+func a(int i, int j): float { return 1.0 / ((i + j) * (i + j + 1) / 2 + i + 1); }
+func av(float[] x, float[] y, int n) {
+    for (int i = 0; i < n; i++) { float t = 0.0; for (int j = 0; j < n; j++) { t += a(i, j) * x[j]; } y[i] = t; }
+}
+func atv(float[] x, float[] y, int n) {
+    for (int i = 0; i < n; i++) { float t = 0.0; for (int j = 0; j < n; j++) { t += a(j, i) * x[j]; } y[i] = t; }
+}
+func coz(int n): float {
+    float[] u = array_fill(n, 1.0); float[] v = array_fill(n, 0.0); float[] w = array_fill(n, 0.0);
+    for (int k = 0; k < 10; k++) { av(u, w, n); atv(w, v, n); av(v, w, n); atv(w, u, n); }
+    float vbv = 0.0; float vv = 0.0;
+    for (int i = 0; i < n; i++) { vbv += u[i] * v[i]; vv += v[i] * v[i]; }
+    return sqrt(vbv / vv);
+}
+print(toInt(coz(n) * 1000000000.0));

@@ -1,0 +1,11 @@
+// CSV uretimi: karisik turden parcalari += ile tek metne ekleme.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 1000000; }
+func satir(int i): str {
+    return i + ",urun" + i % 100 + "," + i * 3 + "\n";
+}
+str cikti = "id,ad,fiyat\n";
+for (int i = 0; i < n; i++) { cikti += satir(i); }
+int s = 0;
+for (int i = 0; i < len(cikti); i += 97) { s = (s * 31 + ord(cikti[i])) % 1000000007; }
+print(len(cikti), s);

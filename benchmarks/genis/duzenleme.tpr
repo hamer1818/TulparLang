@@ -1,0 +1,33 @@
+// Levenshtein uzakligi: kisa kelime ciftleri, iki satirlik tablo.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 1000; }
+func uzaklik(str a, str b): int {
+    int nb = len(b);
+    int[] once = range(0, nb + 1);
+    for (int i = 1; i <= len(a); i++) {
+        int[] simdi = [i];
+        for (int j = 1; j <= nb; j++) {
+            int bedel = a[i - 1] == b[j - 1] ? 0 : 1;
+            int m = once[j] + 1;
+            if (simdi[j - 1] + 1 < m) { m = simdi[j - 1] + 1; }
+            if (once[j - 1] + bedel < m) { m = once[j - 1] + bedel; }
+            push(simdi, m);
+        }
+        once = simdi;
+    }
+    return once[nb];
+}
+str[] ks = [];
+int x = 23;
+for (int i = 0; i < n; i++) {
+    str k = "";
+    x = (x * 1103515245 + 12345) % 2147483648;
+    int boy = 5 + (x >> 8) % 8;
+    for (int j = 0; j < boy; j++) { x = (x * 1103515245 + 12345) % 2147483648; k += chr(97 + (x >> 8) % 6); }
+    push(ks, k);
+}
+int s = 0; int yakin = 0;
+for (int i = 0; i < n; i++) {
+    for (int j = i + 1; j < n; j++) { int u = uzaklik(ks[i], ks[j]); s += u; if (u <= 3) { yakin++; } }
+}
+print(s, yakin);

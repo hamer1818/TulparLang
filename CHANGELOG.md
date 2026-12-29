@@ -13,6 +13,19 @@ tag still works;
 
 ## [Unreleased]
 
+### Hızlandı — gündelik kalıplar (metin ekleme, `a[i] += e`, `d[i][j]`, sayı↔metin, sözlük, `map`/`filter`)
+
+- Program düzeyinde ya da `var` ile bildirilen metne ekleme (`s = s + x`) artık yerinde büyüyor: 20 bin ekleme
+  1035 → 2 ms, 2,5 GB → 3,5 MB. Eskiden yalnız fonksiyon içindeki `str` böyleydi.
+- `a[i] += e`, `a[i]++`, `d[i][j] += e` her turda runtime çağrısı yapıyordu; artık `a[i] = a[i] + e` kadar hızlı
+  (sayaç dizisi 215 → 32 ms). Dizgi elemanda birleştirme ve hata davranışı aynı.
+- `int[][]` / `float[][]` okuması ~2 kat, `t[i] == u[j]` karşılaştırması ~1,5 kat, büyük `json` sözlüğü %25'e kadar,
+  `map`/`filter`/`reduce` 1,7 kat hızlı.
+- `toString(float)` ve `toFloat(metin)` 18 kat, `toJson` 2 kat hızlı; yazılan metin ve okunan değer bit bit aynı.
+- Yeni kıyas takımı `benchmarks/genis` (26 gündelik kalıp; Tulpar, C, Rust, Go). Kapılar:
+  `tests/gundelik_kaliplar.test.tpr`, `tests/gundelik_rastgele.py`, `tests/eleman_acilim_rastgele.py`,
+  `tests/float_metin.sh`.
+
 ### Düzeltildi — `clone` ve sayı olmayanda `++`
 
 - **Davranış değişikliği:** `clone(v)` artık her kattaki dizi, `json` nesnesi ve struct'ı kopyalıyor. Eskiden

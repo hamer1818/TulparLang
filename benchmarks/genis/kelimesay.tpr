@@ -1,0 +1,15 @@
+// Kelime sayma: az sayida (1000) farkli dizgi anahtar, cok guncelleme.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 5000000; }
+str[] kelimeler = [];
+for (int i = 0; i < 1000; i++) { push(kelimeler, "kelime" + i * 13); }
+json sayac = {};
+int x = 42;
+for (int i = 0; i < n; i++) {
+    x = (x * 1103515245 + 12345) % 2147483648;
+    str k = kelimeler[(x >> 8) % 1000];
+    if (contains(sayac, k)) { sayac[k] = sayac[k] + 1; } else { sayac[k] = 1; }
+}
+int s = 0;
+for (k in kelimeler) { s = (s * 31 + sayac[k]) % 1000000007; }
+print(len(sayac), s);

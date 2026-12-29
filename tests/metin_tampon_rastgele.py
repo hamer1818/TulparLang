@@ -83,13 +83,14 @@ def prog(seed):
          'func sar(str a): str { return "<" + a + ">"; }',
          'func buyut(json l, int i): int { push(l, "b"); return i; }',
          'func patla(int i, str s): str { if (i % 3 == 2) { throw s; } return "p"; }']
+    yb = 'h' if seed % 3 == 0 else 'b'  # program duzeyi `h`yi golgeleyen yerel
     for k in range(2):
-        f += [f'func f{k}(str p, int n): str {{', '    str a = ""; str b = "bas";',
-              '    for (int i = 0; i < n; i++) {'] + blok(3, ['a', 'b', 'p'], ['i'], 2, True)
-        f += ['    }', '    push(L, a); push(L, b);', '    return p + "|" + a + "|" + b;', '}']
+        f += [f'func f{k}(str p, int n): str {{', f'    str a = ""; str {yb} = "bas";',
+              '    for (int i = 0; i < n; i++) {'] + blok(3, ['a', yb, 'p'], ['i'], 2, True)
+        f += ['    }', f'    push(L, a); push(L, {yb});', f'    return p + "|" + a + "|" + {yb};', '}']
     f += ['func isci(str x) { json w = []; ' + 'for (int i = 0; i < 9; i++) { str z = x; '
           'for (int j = 0; j < 40; j++) { z = z + toString(j); if (j == 20) { push(w, z); } } push(w, z); } return toString(w); }']
-    f += ['str g = "g"; str h = "";', 'for (int i = 0; i < 20; i++) {'] + blok(3, ['g', 'h'], ['i'], 1, False) + ['}']
+    f += ['str g = "g"; ' + ('var' if seed % 2 else 'str') + ' h = "";', 'for (int i = 0; i < 20; i++) {'] + blok(3, ['g', 'h'], ['i'], 1, False) + ['}']
     f += ['str r = "";', 'for (int q = 0; q < 6; q++) { r = r + f0("x" + toString(q), 12) + f1(g, 10); print(r); }',
           'print(g); print(h); print(toString(L)); print(toString(D));',
           'var t = thread_create("isci", "w"); print(thread_join(t));']

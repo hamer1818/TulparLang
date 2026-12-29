@@ -1,0 +1,18 @@
+// fromJson ile gelen kayit listesini tekrar tekrar okuma (sorgu/rapor kalibi).
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 100; }
+str[] satirlar = [];
+for (int i = 0; i < 20000; i++) {
+    push(satirlar, t"\{\"id\":{i},\"ad\":\"kisi{i % 97}\",\"yas\":{i % 80},\"puan\":{(i * 37) % 1000},\"sehir\":\"{i % 3 == 0 ? "ankara" : "izmir"}\"\}");
+}
+json liste = fromJson("[" + join(",", satirlar) + "]");
+int toplam = 0;
+int ankara = 0;
+for (int k = 0; k < n; k++) {
+    for (int i = 0; i < len(liste); i++) {
+        json r = liste[i];
+        if (r["sehir"] == "ankara") { ankara++; }
+        if (r["yas"] > 18) { toplam += r["puan"] + r["id"] % 10; }
+    }
+}
+print(len(liste), toplam, ankara);

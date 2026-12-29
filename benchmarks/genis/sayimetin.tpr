@@ -1,0 +1,12 @@
+// Sayi <-> metin: int ve float'i yaziya cevirip geri okuma.
+int n = toInt(env("BENCH_N"));
+if (n <= 0) { n = 1000000; }
+int s = 0; float f = 0.0;
+for (int i = 0; i < n; i++) {
+    str a = toString(i * 7919);
+    s += toInt(a) % 1000 + len(a);
+    str b = toString(i / 8.0);
+    f += toFloat(b);
+    s += len(b);
+}
+print(s, toInt(f));
